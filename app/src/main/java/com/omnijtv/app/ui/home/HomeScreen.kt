@@ -57,6 +57,7 @@ import com.omnijtv.app.core.model.ChannelCategory
 import com.omnijtv.app.core.model.ChannelSourceType
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
+import com.omnijtv.app.server.EmbeddedServerState
 import com.omnijtv.app.ui.theme.LocalIsTablet
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -68,6 +69,7 @@ fun HomeScreen(
     homeState: HomeUiState,
     preferences: UserPreferences,
     activeChannel: Channel?,
+    embeddedServerState: EmbeddedServerState = EmbeddedServerState.Stopped,
     onSelectChannel: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onSelectCategory: (ChannelCategory) -> Unit,
@@ -316,14 +318,36 @@ fun HomeScreen(
 
                     // Clear notice when running on sample demo test streams
                     if (preferences.channelSourceType == ChannelSourceType.DEMO) {
+                        val (bannerText, actionLabel, accentColor) = when (embeddedServerState) {
+                            is EmbeddedServerState.Running -> Triple(
+                                "Built-in JioTV Go ready • Tap to sign in with your Jio number",
+                                "LOGIN",
+                                OmniColors.AccentGreen
+                            )
+                            is EmbeddedServerState.Starting -> Triple(
+                                "Starting built-in JioTV Go server on this device...",
+                                "STATUS",
+                                OmniColors.PrimaryGold
+                            )
+                            is EmbeddedServerState.Error -> Triple(
+                                "Built-in server needs attention • Tap to view details or retry",
+                                "CHECK",
+                                OmniColors.DangerRed
+                            )
+                            EmbeddedServerState.Stopped -> Triple(
+                                "Demo test streams active • Tap to start built-in server & sign in",
+                                "SETUP",
+                                OmniColors.PrimaryGold
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(onClick = onOpenSettings),
                             shape = RoundedCornerShape(12.dp),
-                            color = OmniColors.PrimaryGold.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, OmniColors.PrimaryGold)
+                            color = accentColor.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, accentColor)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -331,16 +355,16 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Demo test streams active • Tap to sign in via JioTV Go or add M3U URL",
-                                    color = OmniColors.PrimaryGold,
+                                    text = bannerText,
+                                    color = OmniColors.TextPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = scaledSp(12.5f),
                                     modifier = Modifier.weight(1f)
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "SETUP",
-                                    color = OmniColors.TextPrimary,
+                                    text = actionLabel,
+                                    color = accentColor,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = scaledSp(12.5f)
                                 )

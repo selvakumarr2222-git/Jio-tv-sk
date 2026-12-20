@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +54,8 @@ import com.omnijtv.app.core.model.RemoteDpadMode
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
+import com.omnijtv.app.server.EmbeddedJioTvGoService
+import com.omnijtv.app.server.EmbeddedServerState
 import com.omnijtv.app.ui.components.FocusableCard
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -65,6 +68,10 @@ fun SettingsScreen(
     statusMessage: String?,
     isSourceBusy: Boolean,
     otpSentForNumber: String?,
+    embeddedServerState: EmbeddedServerState,
+    embeddedServerLog: String,
+    onStartEmbeddedServer: () -> Unit,
+    onStopEmbeddedServer: () -> Unit,
     onDismissStatus: () -> Unit,
     onSendJioOtp: (serverUrl: String, mobileNumber: String) -> Unit,
     onVerifyJioOtp: (serverUrl: String, mobileNumber: String, otp: String) -> Unit,
@@ -92,8 +99,9 @@ fun SettingsScreen(
     var showM3uDialog by remember { mutableStateOf(false) }
     var m3uDraft by remember { mutableStateOf("") }
     var serverUrlInput by remember(preferences.jiotvGoServerUrl) {
-        mutableStateOf(preferences.jiotvGoServerUrl)
+        mutableStateOf(preferences.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL })
     }
+    var showAdvancedServerOptions by remember { mutableStateOf(false) }
     var mobileInput by remember { mutableStateOf("") }
     var otpInput by remember { mutableStateOf("") }
     var customM3uUrlInput by remember(preferences.customM3uUrl) {
@@ -218,39 +226,83 @@ fun SettingsScreen(
                         )
                     }
 
-                    Text(
-                        text = "Official JioTV channels require logging in with your Jio account. Connect to your running JioTV Go server (same setup as Fenyx JTV) to sign in with OTP and stream live channels, or load any M3U playlist URL.",
-                        color = OmniColors.TextSecondary,
-                        fontSize = scaledSp(13.5f)
-                    )
-
-                    OutlinedTextField(
-                        value = serverUrlInput,
-                        onValueChange = { serverUrlInput = it },
-                        singleLine = true,
+                    // Built-in JioTV Go Server status (runs directly inside this app — no Termux/PC needed)
+                    val (serverStatusText, serverColor) = when (embeddedServerState) {
+                        is EmbeddedServerState.Running -> "Built-in Server: Running (${embeddedServerState.url})" to OmniColors.AccentGreen
+                        is EmbeddedServerState.Starting -> "Built-in Server: Starting on this device..." to OmniColors.PrimaryGold
+                        is EmbeddedServerState.Error -> "Built-in Server Error: ${embeddedServerState.message}" to OmniColors.DangerRed
+                        EmbeddedServerState.Stopped -> "Built-in Server: Stopped" to OmniColors.TextMuted
+                    }
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("JioTV Go Server URL") },
-                        placeholder = { Text("http://127.0.0.1:5001 or http://192.168.x.x:5001") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        colors = fieldColors
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        color = serverColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, serverColor)
                     ) {
-                        OutlinedButton(
-                            onClick = { serverUrlInput = "http://127.0.0.1:5001" },
-                            border = BorderStroke(1.dp, OmniColors.SecondaryCyan)
-                        ) {
-                            Text("Use This Phone (127.0.0.1:5001)", color = OmniColors.TextPrimary, fontSize = scaledSp(13f))
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (embeddedServerState is EmbeddedServerState.Starting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = OmniColors.PrimaryGold,
+                                        strokeWidth = 2.dp
+                                    )
+                                }
+                                Text(
+                                    text = serverStatusText,
+                                    color = OmniColors.TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = scaledSp(13.5f)
+                                )
+                            }
+                            if (embeddedServerState is EmbeddedServerState.Error && embeddedServerLog.isNotBlank()) {
+                                Text(
+                                    text = embeddedServerLog.lines().takeLast(3).joinToString("\n"),
+                                    color = OmniColors.TextSecondary,
+                                    fontSize = scaledSp(11.5f)
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        serverUrlInput = EmbeddedJioTvGoService.LOCAL_SERVER_URL
+                                        onStartEmbeddedServer()
+                                    },
+                                    border = BorderStroke(1.dp, OmniColors.AccentGreen)
+                                ) {
+                                    Text(
+                                        text = if (embeddedServerState is EmbeddedServerState.Running) "Restart Server" else "Start Built-in Server",
+                                        color = OmniColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = scaledSp(13f)
+                                    )
+                                }
+                                if (embeddedServerState is EmbeddedServerState.Running || embeddedServerState is EmbeddedServerState.Starting) {
+                                    OutlinedButton(
+                                        onClick = onStopEmbeddedServer,
+                                        border = BorderStroke(1.dp, OmniColors.DangerRed)
+                                    ) {
+                                        Text(
+                                            text = "Stop",
+                                            color = OmniColors.TextPrimary,
+                                            fontSize = scaledSp(13f)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
                     Text(
-                        text = "Tip: A JioTV Go server must already be running at that address (for example in Termux on this phone at 127.0.0.1:5001, or on a PC/TV box on the same Wi-Fi — mobile data/VPN cannot reach a home 192.168.x.x IP).",
-                        color = OmniColors.TextMuted,
-                        fontSize = scaledSp(12.5f)
+                        text = "Enter your 10-digit Jio mobile number below and tap Send Jio OTP. No Termux, PC, or external server is required.",
+                        color = OmniColors.TextSecondary,
+                        fontSize = scaledSp(13.5f)
                     )
 
                     OutlinedTextField(
@@ -277,6 +329,10 @@ fun SettingsScreen(
                         )
                     }
 
+                    val targetServerUrl = serverUrlInput.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+                    val canSendToBuiltIn = targetServerUrl != EmbeddedJioTvGoService.LOCAL_SERVER_URL ||
+                        embeddedServerState is EmbeddedServerState.Running
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -284,9 +340,9 @@ fun SettingsScreen(
                         if (otpSentForNumber != null) {
                             Button(
                                 onClick = {
-                                    onVerifyJioOtp(serverUrlInput, otpSentForNumber, otpInput)
+                                    onVerifyJioOtp(targetServerUrl, otpSentForNumber, otpInput)
                                 },
-                                enabled = !isSourceBusy && otpInput.length >= 4,
+                                enabled = !isSourceBusy && otpInput.length >= 4 && canSendToBuiltIn,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = OmniColors.AccentGreen,
                                     contentColor = Color.Black
@@ -296,8 +352,8 @@ fun SettingsScreen(
                             }
                         }
                         Button(
-                            onClick = { onSendJioOtp(serverUrlInput, mobileInput) },
-                            enabled = !isSourceBusy && serverUrlInput.isNotBlank() && mobileInput.length == 10,
+                            onClick = { onSendJioOtp(targetServerUrl, mobileInput) },
+                            enabled = !isSourceBusy && mobileInput.length == 10 && canSendToBuiltIn,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold
@@ -309,33 +365,57 @@ fun SettingsScreen(
                             )
                         }
                         OutlinedButton(
-                            onClick = { onSyncJioTvGo(serverUrlInput) },
-                            enabled = !isSourceBusy && serverUrlInput.isNotBlank(),
+                            onClick = { onSyncJioTvGo(targetServerUrl) },
+                            enabled = !isSourceBusy && canSendToBuiltIn,
                             border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
                         ) {
                             Text("Sync Existing Login", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
                         }
                     }
 
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = customM3uUrlInput,
-                        onValueChange = { customM3uUrlInput = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Or Custom M3U Playlist URL") },
-                        placeholder = { Text("https://example.com/playlist.m3u") },
-                        colors = fieldColors
-                    )
-                    Button(
-                        onClick = { onSyncCustomM3uUrl(customM3uUrlInput) },
-                        enabled = !isSourceBusy && customM3uUrlInput.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = OmniColors.SecondaryCyan,
-                            contentColor = OmniColors.OnPrimaryGold
-                        )
+                    // Advanced toggle for external server or custom M3U URL
+                    OutlinedButton(
+                        onClick = { showAdvancedServerOptions = !showAdvancedServerOptions },
+                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
-                        Text("Load M3U URL", fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            text = if (showAdvancedServerOptions) "Hide Advanced Server / M3U Options" else "Advanced: External Server or M3U URL",
+                            color = OmniColors.TextSecondary,
+                            fontSize = scaledSp(13f)
+                        )
+                    }
+
+                    if (showAdvancedServerOptions) {
+                        OutlinedTextField(
+                            value = serverUrlInput,
+                            onValueChange = { serverUrlInput = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("JioTV Go Server URL") },
+                            placeholder = { Text("http://127.0.0.1:5001") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            colors = fieldColors
+                        )
+
+                        OutlinedTextField(
+                            value = customM3uUrlInput,
+                            onValueChange = { customM3uUrlInput = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Or Custom M3U Playlist URL") },
+                            placeholder = { Text("https://example.com/playlist.m3u") },
+                            colors = fieldColors
+                        )
+                        Button(
+                            onClick = { onSyncCustomM3uUrl(customM3uUrlInput) },
+                            enabled = !isSourceBusy && customM3uUrlInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.SecondaryCyan,
+                                contentColor = OmniColors.OnPrimaryGold
+                            )
+                        ) {
+                            Text("Load M3U URL", fontWeight = FontWeight.ExtraBold)
+                        }
                     }
 
                     if (isSourceBusy) {

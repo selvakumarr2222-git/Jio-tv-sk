@@ -9,3 +9,4 @@ app/build/
 *.aab
 *.keystore
 *.jks
+app/src/main/jniLibs/**/libjiotv_go.so

@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.omnijtv.app.core.model.UiMode
+import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.ui.components.TouchNumberDialpadDialog
 import com.omnijtv.app.ui.components.TvNumberDialerOsd
 import com.omnijtv.app.ui.home.HomeScreen
@@ -62,6 +63,9 @@ class MainActivity : ComponentActivity() {
 
         val isTvDevice = detectTelevisionMode()
 
+        // Automatically start the bundled JioTV Go server on this device (no Termux/PC required)
+        EmbeddedJioTvGoService.start(this)
+
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val isTablet = !isTvDevice && windowSizeClass.widthSizeClass >= WindowWidthSizeClass.Medium
@@ -79,6 +83,8 @@ class MainActivity : ComponentActivity() {
             val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
             val isSourceBusy by viewModel.isSourceBusy.collectAsStateWithLifecycle()
             val otpSentForNumber by viewModel.otpSentForNumber.collectAsStateWithLifecycle()
+            val embeddedServerState by EmbeddedJioTvGoService.state.collectAsStateWithLifecycle()
+            val embeddedServerLog by EmbeddedJioTvGoService.logTail.collectAsStateWithLifecycle()
 
             BackHandler(
                 enabled = dialerState.isTvOsdVisible ||
@@ -127,6 +133,7 @@ class MainActivity : ComponentActivity() {
                                     homeState = homeState,
                                     preferences = preferences,
                                     activeChannel = activeChannel,
+                                    embeddedServerState = embeddedServerState,
                                     onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onSelectCategory = viewModel::selectCategory,
@@ -188,6 +195,10 @@ class MainActivity : ComponentActivity() {
                                     statusMessage = statusMessage,
                                     isSourceBusy = isSourceBusy,
                                     otpSentForNumber = otpSentForNumber,
+                                    embeddedServerState = embeddedServerState,
+                                    embeddedServerLog = embeddedServerLog,
+                                    onStartEmbeddedServer = { EmbeddedJioTvGoService.start(this@MainActivity) },
+                                    onStopEmbeddedServer = { EmbeddedJioTvGoService.stop(this@MainActivity) },
                                     onDismissStatus = viewModel::clearStatusMessage,
                                     onSendJioOtp = viewModel::sendJioOtp,
                                     onVerifyJioOtp = viewModel::verifyJioOtpAndSync,

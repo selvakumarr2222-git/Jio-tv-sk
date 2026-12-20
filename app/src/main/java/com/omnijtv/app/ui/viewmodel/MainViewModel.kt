@@ -20,6 +20,7 @@ import com.omnijtv.app.data.local.PreferencesRepository
 import com.omnijtv.app.data.remote.ApiResult
 import com.omnijtv.app.data.remote.JioTvGoClient
 import com.omnijtv.app.data.repository.ChannelRepository
+import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.player.AudioTrackOption
 import com.omnijtv.app.player.OmniPlayerManager
 import com.omnijtv.app.player.PlaybackUiState
@@ -580,12 +581,13 @@ class MainViewModel(
     fun sendJioOtp(serverUrl: String, mobileNumber: String) {
         viewModelScope.launch {
             _isSourceBusy.value = true
-            when (val result = JioTvGoClient.sendOtp(serverUrl, mobileNumber)) {
+            val effectiveUrl = serverUrl.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+            when (val result = JioTvGoClient.sendOtp(effectiveUrl, mobileNumber)) {
                 is ApiResult.Success -> {
                     val clean = mobileNumber.filter { it.isDigit() }
                     _otpSentForNumber.value = clean
                     preferencesRepository.setJioTvGoConfig(
-                        serverUrl = JioTvGoClient.normalizeServerUrl(serverUrl),
+                        serverUrl = JioTvGoClient.normalizeServerUrl(effectiveUrl),
                         loggedIn = false
                     )
                     _statusMessage.value = "OTP sent to Jio number ending in ${clean.takeLast(4)}. Enter it below to complete sign-in."
@@ -601,7 +603,8 @@ class MainViewModel(
     fun verifyJioOtpAndSync(serverUrl: String, mobileNumber: String, otp: String) {
         viewModelScope.launch {
             _isSourceBusy.value = true
-            val normalizedUrl = JioTvGoClient.normalizeServerUrl(serverUrl)
+            val effectiveUrl = serverUrl.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+            val normalizedUrl = JioTvGoClient.normalizeServerUrl(effectiveUrl)
             when (val verify = JioTvGoClient.verifyOtp(normalizedUrl, mobileNumber, otp)) {
                 is ApiResult.Success -> {
                     val last4 = mobileNumber.filter { it.isDigit() }.takeLast(4)
@@ -617,7 +620,7 @@ class MainViewModel(
                             _statusMessage.value = if (count > 0) {
                                 "Signed in! Synced $count live channels from JioTV Go with exact JioTV+ numbers."
                             } else {
-                                "Signed in, but playlist returned no valid channels. Tap Sync Channels to retry."
+                                "Signed in, but playlist returned no valid channels. Tap Sync Existing Login to retry."
                             }
                         }
                         is ApiResult.Error -> {
@@ -636,7 +639,8 @@ class MainViewModel(
     fun syncJioTvGoPlaylist(serverUrl: String) {
         viewModelScope.launch {
             _isSourceBusy.value = true
-            val normalizedUrl = JioTvGoClient.normalizeServerUrl(serverUrl)
+            val effectiveUrl = serverUrl.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+            val normalizedUrl = JioTvGoClient.normalizeServerUrl(effectiveUrl)
             when (val result = JioTvGoClient.fetchJioTvGoPlaylist(normalizedUrl)) {
                 is ApiResult.Success -> {
                     val count = channelRepository.importM3uPlaylist(result.data)
