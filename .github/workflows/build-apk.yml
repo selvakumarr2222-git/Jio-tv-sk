@@ -40,7 +40,7 @@ jobs:
           gradle-version: "8.10.2"
 
       - name: Run unit tests & assemble debug APK
-        run: gradle testDebugUnitTest assembleDebug --stacktrace --no-daemon --refresh-dependencies
+        run: gradle testDebugUnitTest assembleDebug --stacktrace --no-daemon
 
       - name: Upload debug APK artifact
         if: success()
