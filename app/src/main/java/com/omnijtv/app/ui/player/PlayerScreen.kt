@@ -91,7 +91,8 @@ private enum class PlayerDrawerPanel {
     QUALITY_ASPECT
 }
 
-@OptIn(UnstableApi::class, ExperimentalLayoutApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     exoPlayer: ExoPlayer,

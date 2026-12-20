@@ -75,10 +75,12 @@ class OmniPlayerManager(private val context: Context) {
 
     private fun buildPlayer(preferences: UserPreferences): ExoPlayer {
         val selector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory()).apply {
-            parameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
-                base = buildUponParameters().build(),
-                quality = _playbackState.value.activeQualityOverride ?: preferences.defaultQuality,
-                audioPriorityOrder = preferences.audioPriorityOrder
+            setParameters(
+                PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
+                    base = buildUponParameters().build(),
+                    quality = _playbackState.value.activeQualityOverride ?: preferences.defaultQuality,
+                    audioPriorityOrder = preferences.audioPriorityOrder
+                )
             )
         }
         trackSelector = selector
