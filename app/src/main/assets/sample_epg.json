@@ -1,0 +1,122 @@
+[
+  {
+    "channelId": "jtv_dd_podhigai",
+    "currentTitle": "Thamizhisai Morning Classic",
+    "currentDesc": "Traditional Carnatic & folk showcase",
+    "nextTitle": "Doordarshan Evening News",
+    "offsetMinutes": -15,
+    "durationMinutes": 60
+  },
+  {
+    "channelId": "jtv_sun_tv_hd",
+    "currentTitle": "Kayal (Family Drama)",
+    "currentDesc": "Prime family series in Tamil HD",
+    "nextTitle": "Sun News Evening Bulletin",
+    "offsetMinutes": -20,
+    "durationMinutes": 45
+  },
+  {
+    "channelId": "jtv_vijay_tv_hd",
+    "currentTitle": "Super Singer Junior",
+    "currentDesc": "Live musical talent showcase",
+    "nextTitle": "Siragadikka Aasai",
+    "offsetMinutes": -10,
+    "durationMinutes": 60
+  },
+  {
+    "channelId": "jtv_zee_tamil_hd",
+    "currentTitle": "Karthigai Deepam",
+    "currentDesc": "Popular Tamil drama series",
+    "nextTitle": "Sa Re Ga Ma Pa",
+    "offsetMinutes": -25,
+    "durationMinutes": 60
+  },
+  {
+    "channelId": "jtv_ktv_hd",
+    "currentTitle": "Classic Tamil Blockbuster",
+    "currentDesc": "Restored HD feature film",
+    "nextTitle": "Evening Matinee Special",
+    "offsetMinutes": -40,
+    "durationMinutes": 150
+  },
+  {
+    "channelId": "jtv_sun_news",
+    "currentTitle": "Live Tamil Headline News",
+    "currentDesc": "Hourly state and national updates",
+    "nextTitle": "Prime Time Debate",
+    "offsetMinutes": -15,
+    "durationMinutes": 30
+  },
+  {
+    "channelId": "jtv_puthiya_thalaimurai",
+    "currentTitle": "Nerpada Pesu",
+    "currentDesc": "Current affairs & public discussion",
+    "nextTitle": "Evening News Round-up",
+    "offsetMinutes": -20,
+    "durationMinutes": 60
+  },
+  {
+    "channelId": "jtv_star_plus_hd",
+    "currentTitle": "Anupamaa",
+    "currentDesc": "Popular Hindi family drama",
+    "nextTitle": "Yeh Rishta Kya Kehlata Hai",
+    "offsetMinutes": -15,
+    "durationMinutes": 45
+  },
+  {
+    "channelId": "jtv_aaj_tak_hd",
+    "currentTitle": "Desh Tak Live",
+    "currentDesc": "Breaking news & analysis in Hindi",
+    "nextTitle": "Special Report",
+    "offsetMinutes": -10,
+    "durationMinutes": 45
+  },
+  {
+    "channelId": "jtv_star_sports_1_hd",
+    "currentTitle": "Live Cricket: India vs Australia",
+    "currentDesc": "Test Series Highlights & Live Coverage",
+    "nextTitle": "Post-Match Analysis",
+    "offsetMinutes": -35,
+    "durationMinutes": 120
+  },
+  {
+    "channelId": "jtv_jiotv_uhd_sports_4k",
+    "currentTitle": "4K UHD Stadium Feed: Championship",
+    "currentDesc": "Native 2160p Ultra HD sports broadcast",
+    "nextTitle": "4K Match Replay",
+    "offsetMinutes": -20,
+    "durationMinutes": 90
+  },
+  {
+    "channelId": "jtv_times_now",
+    "currentTitle": "India Upfront",
+    "currentDesc": "National news & live debate",
+    "nextTitle": "The Newshour",
+    "offsetMinutes": -15,
+    "durationMinutes": 60
+  },
+  {
+    "channelId": "jtv_bbc_world_news",
+    "currentTitle": "BBC Global News Hour",
+    "currentDesc": "International news and business",
+    "nextTitle": "Click: Tech Review",
+    "offsetMinutes": -10,
+    "durationMinutes": 60
+  },
+  {
+    "channelId": "jtv_nat_geo_4k",
+    "currentTitle": "Secrets of the Oceans (4K UHD)",
+    "currentDesc": "Ultra HD wildlife documentary",
+    "nextTitle": "Cosmos: Possible Worlds",
+    "offsetMinutes": -25,
+    "durationMinutes": 60
+  },
+  {
+    "channelId": "jtv_travelxp_4k_uhd",
+    "currentTitle": "Heritage India in 4K HDR",
+    "currentDesc": "Ultra HD travel exploration",
+    "nextTitle": "Coastal Temples 4K",
+    "offsetMinutes": -15,
+    "durationMinutes": 60
+  }
+]

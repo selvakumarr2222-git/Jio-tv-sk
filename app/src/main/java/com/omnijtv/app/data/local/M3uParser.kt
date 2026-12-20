@@ -1,0 +1,122 @@
+package com.omnijtv.app.data.local
+
+import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.core.model.ChannelCategory
+
+/**
+ * Parses standard IPTV #EXTM3U playlists while preserving exact JioTV+ channel numbering
+ * via [ChannelNumberMapper].
+ */
+object M3uParser {
+
+    private val attrRegex = Regex("""([a-zA-Z0-9_-]+)="([^"]*)"""")
+
+    fun parse(
+        m3uContent: String,
+        mapper: ChannelNumberMapper,
+        existingFavorites: Set<String> = emptySet()
+    ): List<Channel> {
+        val lines = m3uContent.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+
+        val result = mutableListOf<Channel>()
+        var pendingMeta: ExtInfMeta? = null
+        var fallbackCounter = 1001
+
+        for (line in lines) {
+            if (line.startsWith("#EXTINF:", ignoreCase = true)) {
+                pendingMeta = parseExtInf(line)
+            } else if (!line.startsWith("#") && pendingMeta != null) {
+                val meta = pendingMeta
+                val canonicalId = mapper.resolveCanonicalId(meta.tvgId, meta.name)
+                val number = mapper.resolveChannelNumber(
+                    canonicalId = canonicalId,
+                    channelName = meta.name,
+                    fallbackSeed = fallbackCounter
+                )
+                if (!mapper.isExactMapped(canonicalId)) {
+                    fallbackCounter = number + 1
+                }
+
+                val is4k = meta.name.contains("4K", ignoreCase = true) ||
+                    meta.name.contains("UHD", ignoreCase = true) ||
+                    meta.name.contains("2160", ignoreCase = true)
+                val isHd = is4k || meta.name.contains("HD", ignoreCase = true)
+
+                result += Channel(
+                    id = canonicalId,
+                    channelNumber = number,
+                    name = meta.name,
+                    logoUrl = meta.tvgLogo,
+                    streamUrl = line,
+                    language = inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name),
+                    category = inferCategory(meta.groupTitle),
+                    isHd = isHd,
+                    isUhd4k = is4k,
+                    isFreeToAir = !meta.groupTitle.contains("pay", ignoreCase = true),
+                    isFavorite = canonicalId in existingFavorites,
+                    availableAudioLanguages = listOf(
+                        inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name).isoCode
+                    )
+                )
+                pendingMeta = null
+            }
+        }
+        return result.sortedBy { it.channelNumber }
+    }
+
+    private fun parseExtInf(line: String): ExtInfMeta {
+        val attrs = attrRegex.findAll(line).associate {
+            it.groupValues[1].lowercase() to it.groupValues[2]
+        }
+        val displayName = line.substringAfterLast(',', "").trim().ifEmpty {
+            attrs["tvg-name"].orEmpty().ifEmpty { "Unknown Channel" }
+        }
+        return ExtInfMeta(
+            tvgId = attrs["tvg-id"],
+            tvgLogo = attrs["tvg-logo"].orEmpty(),
+            tvgLanguage = attrs["tvg-language"].orEmpty(),
+            groupTitle = attrs["group-title"].orEmpty(),
+            name = displayName
+        )
+    }
+
+    private fun inferLanguage(tvgLang: String, group: String, name: String): AppLanguage {
+        val combined = "$tvgLang $group $name".lowercase()
+        return when {
+            combined.contains("tamil") || combined.contains("ta") && tvgLang.equals("ta", true) -> AppLanguage.TAMIL
+            combined.contains("hindi") || tvgLang.equals("hi", true) -> AppLanguage.HINDI
+            combined.contains("malayalam") || tvgLang.equals("ml", true) -> AppLanguage.MALAYALAM
+            combined.contains("telugu") || tvgLang.equals("te", true) -> AppLanguage.TELUGU
+            combined.contains("kannada") || tvgLang.equals("kn", true) -> AppLanguage.KANNADA
+            combined.contains("bengali") || tvgLang.equals("bn", true) -> AppLanguage.BENGALI
+            combined.contains("marathi") || tvgLang.equals("mr", true) -> AppLanguage.MARATHI
+            else -> AppLanguage.ENGLISH
+        }
+    }
+
+    private fun inferCategory(group: String): ChannelCategory {
+        val normalized = group.lowercase()
+        return when {
+            normalized.contains("sport") -> ChannelCategory.SPORTS
+            normalized.contains("news") -> ChannelCategory.NEWS
+            normalized.contains("movie") -> ChannelCategory.MOVIES
+            normalized.contains("kid") -> ChannelCategory.KIDS
+            normalized.contains("music") -> ChannelCategory.MUSIC
+            normalized.contains("info") || normalized.contains("doc") -> ChannelCategory.INFOTAINMENT
+            normalized.contains("devot") -> ChannelCategory.DEVOTIONAL
+            else -> ChannelCategory.ENTERTAINMENT
+        }
+    }
+
+    private data class ExtInfMeta(
+        val tvgId: String?,
+        val tvgLogo: String,
+        val tvgLanguage: String,
+        val groupTitle: String,
+        val name: String
+    )
+}

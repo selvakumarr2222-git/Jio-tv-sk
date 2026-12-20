@@ -1,0 +1,5 @@
+-keep class com.omnijtv.app.core.model.** { *; }
+-keep class com.omnijtv.app.data.local.** { *; }
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.**
+-keepclassmembers class kotlinx.serialization.json.** { *; }

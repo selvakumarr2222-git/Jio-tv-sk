@@ -1,0 +1,69 @@
+package com.omnijtv.app.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Channel(
+    val id: String,
+    val channelNumber: Int,
+    val name: String,
+    val logoUrl: String,
+    val streamUrl: String,
+    val language: AppLanguage,
+    val category: ChannelCategory,
+    val isHd: Boolean = false,
+    val isUhd4k: Boolean = false,
+    val isFreeToAir: Boolean = true,
+    val isFavorite: Boolean = false,
+    val availableAudioLanguages: List<String> = listOf("orig")
+) {
+    val qualityBadge: String?
+        get() = when {
+            isUhd4k -> "4K UHD"
+            isHd -> "HD"
+            else -> null
+        }
+}
+
+@Serializable
+data class EpgProgram(
+    val id: String,
+    val channelId: String,
+    val title: String,
+    val description: String = "",
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val category: String = ""
+) {
+    fun progressFraction(nowMs: Long): Float {
+        val duration = (endTimeMs - startTimeMs).coerceAtLeast(1L)
+        return ((nowMs - startTimeMs).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun isAiringAt(nowMs: Long): Boolean = nowMs in startTimeMs until endTimeMs
+}
+
+data class ChannelWithEpg(
+    val channel: Channel,
+    val currentProgram: EpgProgram? = null,
+    val nextProgram: EpgProgram? = null
+)
+
+data class UserPreferences(
+    val onboardingCompleted: Boolean = false,
+    val appLanguage: AppLanguage = AppLanguage.TAMIL,
+    val uiMode: UiMode = UiMode.OMNI,
+    val defaultQuality: VideoQuality = VideoQuality.AUTO,
+    val audioPriorityOrder: List<String> = listOf("ta", "en", "hi", "orig"),
+    val aspectRatioMode: AspectRatioMode = AspectRatioMode.AUTO,
+    val remoteDpadMode: RemoteDpadMode = RemoteDpadMode.BOTH,
+    val invertChannelDirection: Boolean = false,
+    val preferHardwareDecoding: Boolean = true,
+    val showEpg: Boolean = true,
+    val freeToAirOnly: Boolean = false,
+    val autoPlayLastChannel: Boolean = true,
+    val lastWatchedChannelNumber: Int? = null,
+    val bufferProfile: BufferProfile = BufferProfile.BALANCED,
+    val maxRetryCount: Int = 5,
+    val accessibilityScale: AccessibilityScale = AccessibilityScale.LARGE
+)

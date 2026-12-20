@@ -1,0 +1,404 @@
+package com.omnijtv.app.player
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.BufferProfile
+import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.core.model.UserPreferences
+import com.omnijtv.app.core.model.VideoQuality
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class PlaybackUiState(
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val errorMessage: String? = null,
+    val retryAttempt: Int = 0,
+    val videoInfo: VideoStreamInfo = VideoStreamInfo(),
+    val activeQualityOverride: VideoQuality? = null,
+    val audioTracks: List<AudioTrackOption> = emptyList(),
+    val subtitleTracks: List<SubtitleTrackOption> = emptyList(),
+    val subtitlesDisabled: Boolean = true
+)
+
+/**
+ * Wraps Media3 ExoPlayer with 4K UHD track selection, adaptive buffering,
+ * hardware decoder fallback, multi-audio priority switching, and live stream auto-recovery.
+ */
+@OptIn(UnstableApi::class)
+class OmniPlayerManager(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var trackSelector: DefaultTrackSelector? = null
+    private var exoPlayer: ExoPlayer? = null
+    private var currentPreferences: UserPreferences = UserPreferences()
+    private var currentChannel: Channel? = null
+    private var retryJob: Job? = null
+
+    private val _playbackState = MutableStateFlow(PlaybackUiState())
+    val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
+
+    fun getOrCreatePlayer(preferences: UserPreferences): ExoPlayer {
+        val existing = exoPlayer
+        if (existing != null) {
+            updatePreferences(preferences)
+            return existing
+        }
+        currentPreferences = preferences
+        return buildPlayer(preferences).also { exoPlayer = it }
+    }
+
+    private fun buildPlayer(preferences: UserPreferences): ExoPlayer {
+        val selector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory()).apply {
+            parameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
+                base = buildUponParameters().build(),
+                quality = _playbackState.value.activeQualityOverride ?: preferences.defaultQuality,
+                audioPriorityOrder = preferences.audioPriorityOrder
+            )
+        }
+        trackSelector = selector
+
+        val renderersFactory = DefaultRenderersFactory(context).apply {
+            setEnableDecoderFallback(true)
+            setExtensionRendererMode(
+                if (preferences.preferHardwareDecoding) {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                } else {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                }
+            )
+        }
+
+        val loadControl = buildLoadControl(preferences.bufferProfile)
+
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setTrackSelector(selector)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                playWhenReady = true
+                addListener(playerListener)
+            }
+    }
+
+    private fun buildLoadControl(profile: BufferProfile): DefaultLoadControl {
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                profile.minBufferMs,
+                profile.maxBufferMs,
+                profile.playbackStartMs,
+                profile.rebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    }
+
+    fun updatePreferences(preferences: UserPreferences) {
+        val needsRebuild = (preferences.bufferProfile != currentPreferences.bufferProfile) ||
+            (preferences.preferHardwareDecoding != currentPreferences.preferHardwareDecoding)
+
+        currentPreferences = preferences
+        val player = exoPlayer ?: return
+
+        if (needsRebuild) {
+            val channelToResume = currentChannel
+            releasePlayerOnly()
+            val rebuilt = buildPlayer(preferences)
+            exoPlayer = rebuilt
+            if (channelToResume != null) {
+                playChannel(channelToResume, preferences)
+            }
+            return
+        }
+
+        val effectiveQuality = _playbackState.value.activeQualityOverride ?: preferences.defaultQuality
+        player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
+            base = player.trackSelectionParameters,
+            quality = effectiveQuality,
+            audioPriorityOrder = preferences.audioPriorityOrder
+        )
+    }
+
+    fun playChannel(channel: Channel, preferences: UserPreferences) {
+        currentPreferences = preferences
+        currentChannel = channel
+        retryJob?.cancel()
+
+        val player = getOrCreatePlayer(preferences)
+        _playbackState.update {
+            it.copy(
+                isBuffering = true,
+                errorMessage = null,
+                retryAttempt = 0,
+                activeQualityOverride = null,
+                videoInfo = VideoStreamInfo(),
+                audioTracks = emptyList(),
+                subtitleTracks = emptyList()
+            )
+        }
+
+        // Reset to global quality + audio priority on channel change
+        player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
+            base = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .build(),
+            quality = preferences.defaultQuality,
+            audioPriorityOrder = preferences.audioPriorityOrder
+        )
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.parse(channel.streamUrl))
+            .setMediaId(channel.id)
+            .build()
+
+        player.setMediaItem(mediaItem)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    fun setSessionQualityOverride(quality: VideoQuality?) {
+        val player = exoPlayer ?: return
+        _playbackState.update { it.copy(activeQualityOverride = quality) }
+        val target = quality ?: currentPreferences.defaultQuality
+        player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
+            base = player.trackSelectionParameters,
+            quality = target,
+            audioPriorityOrder = currentPreferences.audioPriorityOrder
+        )
+    }
+
+    fun selectAudioTrack(option: AudioTrackOption) {
+        val player = exoPlayer ?: return
+        val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val targetGroup = groups.getOrNull(option.groupIndex) ?: return
+
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(targetGroup.mediaTrackGroup, option.trackIndex))
+            .build()
+    }
+
+    fun selectSubtitleTrack(option: SubtitleTrackOption?) {
+        val player = exoPlayer ?: return
+        if (option == null) {
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
+            _playbackState.update { it.copy(subtitlesDisabled = true) }
+            return
+        }
+
+        val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val targetGroup = groups.getOrNull(option.groupIndex) ?: return
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(targetGroup.mediaTrackGroup, option.trackIndex))
+            .build()
+        _playbackState.update { it.copy(subtitlesDisabled = false) }
+    }
+
+    fun togglePlayPause() {
+        val player = exoPlayer ?: return
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            player.play()
+        }
+    }
+
+    fun retryCurrentChannel() {
+        val channel = currentChannel ?: return
+        playChannel(channel, currentPreferences)
+    }
+
+    fun stopPlayback() {
+        retryJob?.cancel()
+        currentChannel = null
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+    }
+
+    fun release() {
+        retryJob?.cancel()
+        currentChannel = null
+        releasePlayerOnly()
+    }
+
+    private fun releasePlayerOnly() {
+        exoPlayer?.removeListener(playerListener)
+        exoPlayer?.release()
+        exoPlayer = null
+        trackSelector = null
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _playbackState.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            _playbackState.update {
+                it.copy(
+                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                    errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage,
+                    retryAttempt = if (playbackState == Player.STATE_READY) 0 else it.retryAttempt
+                )
+            }
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            _playbackState.update { state ->
+                state.copy(
+                    videoInfo = state.videoInfo.copy(
+                        width = videoSize.width,
+                        height = videoSize.height,
+                        pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                    )
+                )
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            val audioList = mutableListOf<AudioTrackOption>()
+            val subtitleList = mutableListOf<SubtitleTrackOption>()
+
+            val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            audioGroups.forEachIndexed { gIdx, group ->
+                for (tIdx in 0 until group.length) {
+                    if (!group.isTrackSupported(tIdx)) continue
+                    val format = group.getTrackFormat(tIdx)
+                    val lang = format.language?.takeIf { it.isNotBlank() } ?: "und"
+                    audioList += AudioTrackOption(
+                        id = "aud_${gIdx}_${tIdx}",
+                        groupIndex = gIdx,
+                        trackIndex = tIdx,
+                        label = formatAudioLabel(format, lang, tIdx),
+                        languageCode = lang,
+                        channelCount = format.channelCount.coerceAtLeast(2),
+                        isSelected = group.isTrackSelected(tIdx)
+                    )
+                }
+            }
+
+            val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            var anySubtitleSelected = false
+            textGroups.forEachIndexed { gIdx, group ->
+                for (tIdx in 0 until group.length) {
+                    if (!group.isTrackSupported(tIdx)) continue
+                    val format = group.getTrackFormat(tIdx)
+                    val selected = group.isTrackSelected(tIdx)
+                    if (selected) anySubtitleSelected = true
+                    val lang = format.language?.takeIf { it.isNotBlank() } ?: "und"
+                    subtitleList += SubtitleTrackOption(
+                        id = "sub_${gIdx}_${tIdx}",
+                        groupIndex = gIdx,
+                        trackIndex = tIdx,
+                        label = formatSubtitleLabel(format, lang, tIdx),
+                        languageCode = lang,
+                        isSelected = selected
+                    )
+                }
+            }
+
+            val activeVideoBitrate = tracks.groups
+                .asSequence()
+                .filter { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                .flatMap { group ->
+                    (0 until group.length).asSequence()
+                        .filter { group.isTrackSelected(it) }
+                        .map { group.getTrackFormat(it).bitrate }
+                }
+                .maxOrNull()
+                ?.takeIf { it > 0 } ?: 0
+
+            _playbackState.update { state ->
+                state.copy(
+                    audioTracks = audioList,
+                    subtitleTracks = subtitleList,
+                    subtitlesDisabled = !anySubtitleSelected,
+                    videoInfo = state.videoInfo.copy(bitrateBps = activeVideoBitrate)
+                )
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val attempt = _playbackState.value.retryAttempt + 1
+            val maxRetries = currentPreferences.maxRetryCount
+            if (attempt <= maxRetries && currentChannel != null) {
+                _playbackState.update {
+                    it.copy(
+                        isBuffering = true,
+                        retryAttempt = attempt,
+                        errorMessage = "Reconnecting stream (attempt $attempt/$maxRetries)..."
+                    )
+                }
+                retryJob?.cancel()
+                retryJob = scope.launch {
+                    val backoffMs = (attempt * 1_500L).coerceAtMost(6_000L)
+                    delay(backoffMs)
+                    val player = exoPlayer ?: return@launch
+                    val channel = currentChannel ?: return@launch
+                    player.setMediaItem(MediaItem.fromUri(Uri.parse(channel.streamUrl)))
+                    player.prepare()
+                    player.playWhenReady = true
+                }
+            } else {
+                _playbackState.update {
+                    it.copy(
+                        isBuffering = false,
+                        errorMessage = "Stream unavailable (${error.errorCodeName}). Press Retry or switch channels."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun formatAudioLabel(format: Format, lang: String, index: Int): String {
+        val known = AppLanguage.entries.firstOrNull { it.isoCode.equals(lang, true) }
+        val langName = known?.let { "${it.displayName} (${it.nativeName})" }
+            ?: format.label
+            ?: if (lang == "und") "Audio Track ${index + 1}" else lang.uppercase()
+        val chSuffix = when (format.channelCount) {
+            6 -> " • 5.1"
+            8 -> " • 7.1"
+            else -> ""
+        }
+        return "$langName$chSuffix"
+    }
+
+    private fun formatSubtitleLabel(format: Format, lang: String, index: Int): String {
+        val known = AppLanguage.entries.firstOrNull { it.isoCode.equals(lang, true) }
+        return known?.displayName
+            ?: format.label
+            ?: if (lang == "und") "Subtitles ${index + 1}" else lang.uppercase()
+    }
+}

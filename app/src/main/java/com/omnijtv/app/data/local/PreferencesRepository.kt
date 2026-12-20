@@ -1,0 +1,108 @@
+package com.omnijtv.app.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.omnijtv.app.core.model.AccessibilityScale
+import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.AspectRatioMode
+import com.omnijtv.app.core.model.BufferProfile
+import com.omnijtv.app.core.model.RemoteDpadMode
+import com.omnijtv.app.core.model.UiMode
+import com.omnijtv.app.core.model.UserPreferences
+import com.omnijtv.app.core.model.VideoQuality
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "omni_jtv_prefs")
+
+class PreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val UI_MODE = stringPreferencesKey("ui_mode")
+        val DEFAULT_QUALITY = stringPreferencesKey("default_quality")
+        val AUDIO_PRIORITY = stringPreferencesKey("audio_priority")
+        val ASPECT_RATIO = stringPreferencesKey("aspect_ratio")
+        val REMOTE_DPAD_MODE = stringPreferencesKey("remote_dpad_mode")
+        val INVERT_DIRECTION = booleanPreferencesKey("invert_direction")
+        val PREFER_HW_DECODE = booleanPreferencesKey("prefer_hw_decode")
+        val SHOW_EPG = booleanPreferencesKey("show_epg")
+        val FTA_ONLY = booleanPreferencesKey("fta_only")
+        val AUTO_PLAY_LAST = booleanPreferencesKey("auto_play_last")
+        val LAST_CHANNEL_NUMBER = intPreferencesKey("last_channel_number")
+        val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
+        val MAX_RETRY_COUNT = intPreferencesKey("max_retry_count")
+        val ACCESSIBILITY_SCALE = stringPreferencesKey("accessibility_scale")
+    }
+
+    val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
+        UserPreferences(
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            appLanguage = enumOrDefault(prefs[Keys.APP_LANGUAGE], AppLanguage.TAMIL),
+            uiMode = enumOrDefault(prefs[Keys.UI_MODE], UiMode.OMNI),
+            defaultQuality = enumOrDefault(prefs[Keys.DEFAULT_QUALITY], VideoQuality.AUTO),
+            audioPriorityOrder = prefs[Keys.AUDIO_PRIORITY]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.ifEmpty { null }
+                ?: listOf("ta", "en", "hi", "orig"),
+            aspectRatioMode = enumOrDefault(prefs[Keys.ASPECT_RATIO], AspectRatioMode.AUTO),
+            remoteDpadMode = enumOrDefault(prefs[Keys.REMOTE_DPAD_MODE], RemoteDpadMode.BOTH),
+            invertChannelDirection = prefs[Keys.INVERT_DIRECTION] ?: false,
+            preferHardwareDecoding = prefs[Keys.PREFER_HW_DECODE] ?: true,
+            showEpg = prefs[Keys.SHOW_EPG] ?: true,
+            freeToAirOnly = prefs[Keys.FTA_ONLY] ?: false,
+            autoPlayLastChannel = prefs[Keys.AUTO_PLAY_LAST] ?: true,
+            lastWatchedChannelNumber = prefs[Keys.LAST_CHANNEL_NUMBER],
+            bufferProfile = enumOrDefault(prefs[Keys.BUFFER_PROFILE], BufferProfile.BALANCED),
+            maxRetryCount = prefs[Keys.MAX_RETRY_COUNT] ?: 5,
+            accessibilityScale = enumOrDefault(prefs[Keys.ACCESSIBILITY_SCALE], AccessibilityScale.LARGE)
+        )
+    }
+
+    suspend fun completeOnboarding(
+        language: AppLanguage,
+        quality: VideoQuality,
+        audioPriority: List<String>
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ONBOARDING_COMPLETED] = true
+            prefs[Keys.APP_LANGUAGE] = language.name
+            prefs[Keys.DEFAULT_QUALITY] = quality.name
+            prefs[Keys.AUDIO_PRIORITY] = audioPriority.joinToString(",")
+        }
+    }
+
+    suspend fun setAppLanguage(language: AppLanguage) = update { it[Keys.APP_LANGUAGE] = language.name }
+    suspend fun setUiMode(mode: UiMode) = update { it[Keys.UI_MODE] = mode.name }
+    suspend fun setDefaultQuality(quality: VideoQuality) = update { it[Keys.DEFAULT_QUALITY] = quality.name }
+    suspend fun setAudioPriority(order: List<String>) = update {
+        it[Keys.AUDIO_PRIORITY] = order.joinToString(",")
+    }
+    suspend fun setAspectRatioMode(mode: AspectRatioMode) = update { it[Keys.ASPECT_RATIO] = mode.name }
+    suspend fun setRemoteDpadMode(mode: RemoteDpadMode) = update { it[Keys.REMOTE_DPAD_MODE] = mode.name }
+    suspend fun setInvertChannelDirection(invert: Boolean) = update { it[Keys.INVERT_DIRECTION] = invert }
+    suspend fun setPreferHardwareDecoding(preferHw: Boolean) = update { it[Keys.PREFER_HW_DECODE] = preferHw }
+    suspend fun setShowEpg(show: Boolean) = update { it[Keys.SHOW_EPG] = show }
+    suspend fun setFreeToAirOnly(ftaOnly: Boolean) = update { it[Keys.FTA_ONLY] = ftaOnly }
+    suspend fun setAutoPlayLastChannel(autoPlay: Boolean) = update { it[Keys.AUTO_PLAY_LAST] = autoPlay }
+    suspend fun setLastWatchedChannelNumber(number: Int) = update { it[Keys.LAST_CHANNEL_NUMBER] = number }
+    suspend fun setBufferProfile(profile: BufferProfile) = update { it[Keys.BUFFER_PROFILE] = profile.name }
+    suspend fun setMaxRetryCount(count: Int) = update { it[Keys.MAX_RETRY_COUNT] = count.coerceIn(0, 15) }
+    suspend fun setAccessibilityScale(scale: AccessibilityScale) = update { it[Keys.ACCESSIBILITY_SCALE] = scale.name }
+
+    private suspend fun update(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        context.dataStore.edit { block(it) }
+    }
+
+    private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =
+        raw?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: default
+}

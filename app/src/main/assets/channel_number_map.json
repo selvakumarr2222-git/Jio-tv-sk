@@ -1,0 +1,75 @@
+{
+  "version": 20261201,
+  "provider": "JioTV+",
+  "channels": {
+    "jtv_dd_podhigai": 101,
+    "jtv_sun_tv_hd": 102,
+    "jtv_vijay_tv_hd": 103,
+    "jtv_zee_tamil_hd": 104,
+    "jtv_colors_tamil_hd": 105,
+    "jtv_kalaignar_tv": 106,
+    "jtv_jaya_tv_hd": 107,
+    "jtv_ktv_hd": 112,
+    "jtv_sun_news": 121,
+    "jtv_puthiya_thalaimurai": 122,
+    "jtv_polimer_news": 123,
+    "jtv_thanthi_tv": 124,
+    "jtv_sun_music_hd": 131,
+    "jtv_chutti_tv": 141,
+
+    "jtv_star_plus_hd": 201,
+    "jtv_sony_sab_hd": 202,
+    "jtv_zee_tv_hd": 203,
+    "jtv_colors_hd": 204,
+    "jtv_set_max_hd": 211,
+    "jtv_aaj_tak_hd": 221,
+    "jtv_ndtv_india": 222,
+    "jtv_dd_news": 223,
+
+    "jtv_star_sports_1_hd": 301,
+    "jtv_star_sports_1_tamil": 302,
+    "jtv_sony_ten_1_hd": 305,
+    "jtv_sports18_1_hd": 308,
+    "jtv_jiotv_uhd_sports_4k": 399,
+
+    "jtv_times_now": 401,
+    "jtv_cnn_news18": 402,
+    "jtv_ndtv_24x7": 403,
+    "jtv_bbc_world_news": 404,
+    "jtv_al_jazeera_english": 405,
+    "jtv_hbo_hd": 421,
+    "jtv_star_movies_hd": 422,
+    "jtv_nat_geo_4k": 451,
+    "jtv_discovery_hd": 452,
+    "jtv_cartoon_network_hd": 471,
+
+    "jtv_asianet_hd": 501,
+    "jtv_mazhavil_manorama_hd": 502,
+    "jtv_asianet_news": 521,
+
+    "jtv_etv_hd": 601,
+    "jtv_star_maa_hd": 602,
+    "jtv_tv9_telugu": 621,
+
+    "jtv_colors_kannada_hd": 701,
+    "jtv_zee_kannada_hd": 702,
+    "jtv_tv9_kannada": 721,
+
+    "jtv_travelxp_4k_uhd": 901,
+    "jtv_love_nature_4k": 902
+  },
+  "aliases": {
+    "sun tv hd": "jtv_sun_tv_hd",
+    "sun tv": "jtv_sun_tv_hd",
+    "star vijay hd": "jtv_vijay_tv_hd",
+    "vijay tv": "jtv_vijay_tv_hd",
+    "zee tamil hd": "jtv_zee_tamil_hd",
+    "puthiya thalaimurai": "jtv_puthiya_thalaimurai",
+    "times now": "jtv_times_now",
+    "bbc world news": "jtv_bbc_world_news",
+    "star sports 1 hd": "jtv_star_sports_1_hd",
+    "travelxp 4k": "jtv_travelxp_4k_uhd",
+    "nat geo 4k": "jtv_nat_geo_4k",
+    "aaj tak": "jtv_aaj_tak_hd"
+  }
+}

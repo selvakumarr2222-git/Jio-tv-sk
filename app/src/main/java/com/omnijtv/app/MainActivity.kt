@@ -1,0 +1,250 @@
+package com.omnijtv.app
+
+import android.app.PictureInPictureParams
+import android.app.UiModeManager
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
+import com.omnijtv.app.core.model.UiMode
+import com.omnijtv.app.ui.components.TouchNumberDialpadDialog
+import com.omnijtv.app.ui.components.TvNumberDialerOsd
+import com.omnijtv.app.ui.home.HomeScreen
+import com.omnijtv.app.ui.onboarding.OnboardingWizardScreen
+import com.omnijtv.app.ui.player.PlayerScreen
+import com.omnijtv.app.ui.settings.SettingsScreen
+import com.omnijtv.app.ui.theme.OmniJtvTheme
+import com.omnijtv.app.ui.viewmodel.AppScreen
+import com.omnijtv.app.ui.viewmodel.MainViewModel
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels {
+        val app = application as OmniJtvApplication
+        MainViewModel.Factory(
+            channelRepository = app.container.channelRepository,
+            preferencesRepository = app.container.preferencesRepository,
+            playerManager = app.container.createPlayerManager(app)
+        )
+    }
+
+    @kotlin.OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+    @OptIn(UnstableApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val isTvDevice = detectTelevisionMode()
+
+        setContent {
+            val windowSizeClass = calculateWindowSizeClass(this)
+            val isTablet = !isTvDevice && windowSizeClass.widthSizeClass >= WindowWidthSizeClass.Medium
+
+            val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+            val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
+            val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+            val activeChannel by viewModel.activeChannel.collectAsStateWithLifecycle()
+            val activeChannelWithEpg by viewModel.activeChannelWithEpg.collectAsStateWithLifecycle()
+            val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+            val crossLanguageBadge by viewModel.crossLanguageBadge.collectAsStateWithLifecycle()
+            val dialerState by viewModel.dialerState.collectAsStateWithLifecycle()
+            val hudVisible by viewModel.playerHudVisible.collectAsStateWithLifecycle()
+            val quickDrawerOpen by viewModel.quickChannelDrawerOpen.collectAsStateWithLifecycle()
+            val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+
+            BackHandler(
+                enabled = dialerState.isTvOsdVisible ||
+                    dialerState.isTouchDialpadOpen ||
+                    quickDrawerOpen ||
+                    currentScreen == AppScreen.PLAYER ||
+                    currentScreen == AppScreen.SETTINGS
+            ) {
+                when {
+                    dialerState.isTvOsdVisible || dialerState.isTouchDialpadOpen -> viewModel.dismissDialer()
+                    quickDrawerOpen -> viewModel.setQuickChannelDrawerOpen(false)
+                    currentScreen == AppScreen.PLAYER -> viewModel.exitPlayerToHome()
+                    currentScreen == AppScreen.SETTINGS -> viewModel.navigateTo(AppScreen.HOME)
+                }
+            }
+
+            OmniJtvTheme(
+                isTv = isTvDevice,
+                isTablet = isTablet,
+                accessibilityScale = preferences.accessibilityScale
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (currentScreen) {
+                        AppScreen.ONBOARDING -> {
+                            OnboardingWizardScreen(
+                                initialLanguage = preferences.appLanguage,
+                                initialQuality = preferences.defaultQuality,
+                                initialAudioPriority = preferences.audioPriorityOrder,
+                                onComplete = viewModel::completeOnboarding
+                            )
+                        }
+
+                        AppScreen.HOME -> {
+                            HomeScreen(
+                                homeState = homeState,
+                                preferences = preferences,
+                                activeChannel = activeChannel,
+                                onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onSelectCategory = viewModel::selectCategory,
+                                onSearchQueryChange = viewModel::updateSearchQuery,
+                                onChangeLanguage = viewModel::setAppLanguage,
+                                onToggleUiMode = {
+                                    val nextMode = if (preferences.uiMode == UiMode.OMNI) {
+                                        UiMode.CLASSIC
+                                    } else {
+                                        UiMode.OMNI
+                                    }
+                                    viewModel.setUiMode(nextMode)
+                                },
+                                onOpenDialpad = viewModel::openTouchDialpad,
+                                onResumePlayer = { viewModel.navigateTo(AppScreen.PLAYER) },
+                                onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) }
+                            )
+                        }
+
+                        AppScreen.PLAYER -> {
+                            val exoPlayer = viewModel.playerManager.getOrCreatePlayer(preferences)
+                            PlayerScreen(
+                                exoPlayer = exoPlayer,
+                                activeChannelWithEpg = activeChannelWithEpg,
+                                allChannels = homeState.displayedChannels.ifEmpty {
+                                    homeState.allChannels.map {
+                                        com.omnijtv.app.core.model.ChannelWithEpg(it)
+                                    }
+                                },
+                                playbackState = playbackState,
+                                preferences = preferences,
+                                crossLanguageBadge = crossLanguageBadge,
+                                hudVisible = hudVisible,
+                                quickChannelDrawerOpen = quickDrawerOpen,
+                                onToggleHud = viewModel::togglePlayerHud,
+                                onKeepHudAlive = viewModel::showHudTemporarily,
+                                onStepChannel = viewModel::stepChannel,
+                                onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onTogglePlayPause = { viewModel.playerManager.togglePlayPause() },
+                                onRetry = { viewModel.playerManager.retryCurrentChannel() },
+                                onOpenDialpad = viewModel::openTouchDialpad,
+                                onCloseQuickDrawer = { viewModel.setQuickChannelDrawerOpen(false) },
+                                onOpenQuickDrawer = { viewModel.setQuickChannelDrawerOpen(true) },
+                                onSelectAudioTrack = viewModel::selectAudioTrack,
+                                onSelectSubtitleTrack = viewModel::selectSubtitleTrack,
+                                onSelectQualityOverride = viewModel::setSessionQualityOverride,
+                                onSelectAspectRatio = viewModel::setAspectRatioMode,
+                                onBackToHome = viewModel::exitPlayerToHome
+                            )
+                        }
+
+                        AppScreen.SETTINGS -> {
+                            SettingsScreen(
+                                preferences = preferences,
+                                statusMessage = statusMessage,
+                                onDismissStatus = viewModel::clearStatusMessage,
+                                onSetUiMode = viewModel::setUiMode,
+                                onSetAccessibilityScale = viewModel::setAccessibilityScale,
+                                onSetAppLanguage = viewModel::setAppLanguage,
+                                onSetDefaultQuality = viewModel::setDefaultQuality,
+                                onSetAspectRatioMode = viewModel::setAspectRatioMode,
+                                onSetRemoteDpadMode = viewModel::setRemoteDpadMode,
+                                onSetInvertChannelDirection = viewModel::setInvertChannelDirection,
+                                onSetPreferHardwareDecoding = viewModel::setPreferHardwareDecoding,
+                                onSetShowEpg = viewModel::setShowEpg,
+                                onSetFreeToAirOnly = viewModel::setFreeToAirOnly,
+                                onSetAutoPlayLastChannel = viewModel::setAutoPlayLastChannel,
+                                onSetBufferProfile = viewModel::setBufferProfile,
+                                onSetMaxRetryCount = viewModel::setMaxRetryCount,
+                                onSetAudioPriority = viewModel::setAudioPriority,
+                                onImportM3u = viewModel::importM3uPlaylist,
+                                onResetCatalog = viewModel::resetBundledCatalog,
+                                onBack = { viewModel.navigateTo(AppScreen.HOME) }
+                            )
+                        }
+                    }
+
+                    // Global TV Remote Top-Right Numeric Dialer OSD
+                    TvNumberDialerOsd(
+                        state = dialerState,
+                        activeLanguageFilter = preferences.appLanguage,
+                        modifier = Modifier.align(Alignment.TopEnd)
+                    )
+
+                    // Phone / Tablet Elderly Touch Dialpad Modal
+                    TouchNumberDialpadDialog(
+                        state = dialerState,
+                        activeLanguageFilter = preferences.appLanguage,
+                        onDigit = { digit -> viewModel.onDialerDigit(digit, fromTvRemote = false) },
+                        onBackspace = { viewModel.onDialerBackspace(fromTvRemote = false) },
+                        onClear = {
+                            viewModel.dismissDialer()
+                            viewModel.openTouchDialpad()
+                        },
+                        onConfirm = viewModel::confirmDialer,
+                        onSelectChannel = { channel ->
+                            viewModel.dismissDialer()
+                            viewModel.tuneToChannel(channel, openPlayer = true)
+                        },
+                        onDismiss = viewModel::dismissDialer
+                    )
+                }
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (viewModel.handleKeyEvent(event.keyCode, event.action)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!detectTelevisionMode() &&
+            viewModel.currentScreen.value == AppScreen.PLAYER &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        ) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!isChangingConfigurations && !inPip && viewModel.currentScreen.value == AppScreen.PLAYER) {
+            viewModel.playerManager.stopPlayback()
+        }
+    }
+
+    private fun detectTelevisionMode(): Boolean {
+        val uiModeManager = getSystemService(UI_MODE_SERVICE) as? UiModeManager
+        val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        return isTvUiMode || hasLeanback
+    }
+}

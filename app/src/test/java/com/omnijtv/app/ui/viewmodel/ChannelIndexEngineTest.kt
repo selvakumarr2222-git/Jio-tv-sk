@@ -1,0 +1,57 @@
+package com.omnijtv.app.ui.viewmodel
+
+import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.core.model.ChannelCategory
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChannelIndexEngineTest {
+
+    private val channels = listOf(
+        Channel("jtv_sun_tv_hd", 102, "Sun TV HD", "", "https://a", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT, isFavorite = true),
+        Channel("jtv_sun_news", 121, "Sun News", "", "https://b", AppLanguage.TAMIL, ChannelCategory.NEWS, isFreeToAir = true),
+        Channel("jtv_times_now", 401, "Times Now", "", "https://c", AppLanguage.ENGLISH, ChannelCategory.NEWS, isFreeToAir = true),
+        Channel("jtv_aaj_tak_hd", 221, "Aaj Tak HD", "", "https://d", AppLanguage.HINDI, ChannelCategory.NEWS, isFreeToAir = true)
+    )
+
+    @Test
+    fun `global O(1) dialer finds English and Hindi channels even when browsing filter is Tamil`() {
+        val lookupMap = ChannelIndexEngine.buildNumberLookupMap(channels)
+        val displayedTamil = ChannelIndexEngine.filterChannels(
+            allChannels = channels,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false
+        )
+
+        assertEquals(2, displayedTamil.size)
+        assertTrue(displayedTamil.all { it.channel.language == AppLanguage.TAMIL })
+
+        val dialedEnglish = ChannelIndexEngine.findByChannelNumber(lookupMap, 401)
+        assertNotNull(dialedEnglish)
+        assertEquals("Times Now", dialedEnglish?.name)
+        assertTrue(ChannelIndexEngine.isCrossLanguageSwitch(dialedEnglish!!, AppLanguage.TAMIL))
+
+        val dialedTamil = ChannelIndexEngine.findByChannelNumber(lookupMap, 102)!!
+        assertFalse(ChannelIndexEngine.isCrossLanguageSwitch(dialedTamil, AppLanguage.TAMIL))
+    }
+
+    @Test
+    fun `category counts accurately reflect favorites and categories within active language`() {
+        val counts = ChannelIndexEngine.computeCategoryCounts(
+            allChannels = channels,
+            languageFilter = AppLanguage.TAMIL,
+            freeToAirOnly = false
+        )
+
+        assertEquals(2, counts[ChannelCategory.ALL])
+        assertEquals(1, counts[ChannelCategory.FAVORITES])
+        assertEquals(1, counts[ChannelCategory.NEWS])
+        assertEquals(1, counts[ChannelCategory.ENTERTAINMENT])
+    }
+}

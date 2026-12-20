@@ -1,0 +1,271 @@
+package com.omnijtv.app.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
+import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.core.model.EpgProgram
+import com.omnijtv.app.ui.theme.OmniColors
+import com.omnijtv.app.ui.theme.scaledSp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun FocusableCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
+    containerColor: Color = OmniColors.SurfaceElevated,
+    focusedColor: Color = OmniColors.CardFocused,
+    cornerRadius: Dp = 16.dp,
+    content: @Composable (isFocused: Boolean) -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (isFocused) 1.035f else 1.0f, label = "cardScale")
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> focusedColor
+            isSelected -> focusedColor.copy(alpha = 0.85f)
+            else -> containerColor
+        },
+        label = "cardBg"
+    )
+    val borderStroke = when {
+        isFocused -> BorderStroke(3.5.dp, OmniColors.PrimaryGold)
+        isSelected -> BorderStroke(2.dp, OmniColors.SecondaryCyan)
+        else -> BorderStroke(1.dp, OmniColors.BorderSubtle)
+    }
+
+    Surface(
+        modifier = modifier
+            .scale(scale)
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(cornerRadius),
+        color = bgColor,
+        border = borderStroke,
+        tonalElevation = if (isFocused) 8.dp else 2.dp
+    ) {
+        content(isFocused)
+    }
+}
+
+@Composable
+fun ChannelLogoBox(
+    channel: Channel,
+    size: Dp = 64.dp,
+    modifier: Modifier = Modifier
+) {
+    val initials = remember(channel.name) {
+        channel.name
+            .split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifEmpty { "TV" }
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFF8FAFC))
+            .border(1.dp, OmniColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .padding(6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (channel.logoUrl.isNotBlank()) {
+            SubcomposeAsyncImage(
+                model = channel.logoUrl,
+                contentDescription = channel.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(size - 12.dp),
+                error = {
+                    Text(
+                        text = initials,
+                        color = OmniColors.Background,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = scaledSp(18f)
+                    )
+                },
+                loading = {
+                    Text(
+                        text = initials,
+                        color = OmniColors.Background.copy(alpha = 0.6f),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = scaledSp(16f)
+                    )
+                }
+            )
+        } else {
+            Text(
+                text = initials,
+                color = OmniColors.Background,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = scaledSp(18f)
+            )
+        }
+    }
+}
+
+@Composable
+fun ChannelNumberPill(
+    number: Int,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) OmniColors.PrimaryGold else OmniColors.Background,
+        border = BorderStroke(1.5.dp, if (highlighted) OmniColors.PrimaryGold else OmniColors.SecondaryCyan)
+    ) {
+        Text(
+            text = number.toString(),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            color = if (highlighted) OmniColors.OnPrimaryGold else OmniColors.PrimaryGold,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = scaledSp(17f)
+        )
+    }
+}
+
+@Composable
+fun QualityBadgePill(
+    badge: String,
+    modifier: Modifier = Modifier
+) {
+    val is4k = badge.contains("4K", ignoreCase = true)
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = if (is4k) OmniColors.Badge4kBg else OmniColors.BadgeHdBg
+    ) {
+        Text(
+            text = badge,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            color = if (is4k) OmniColors.OnPrimaryGold else Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = scaledSp(11f)
+        )
+    }
+}
+
+@Composable
+fun CrossLanguageBadge(
+    channelLanguage: AppLanguage,
+    channelNumber: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = OmniColors.CrossLangBg
+    ) {
+        Text(
+            text = "Dialed #$channelNumber • ${channelLanguage.displayName}",
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = scaledSp(13f)
+        )
+    }
+}
+
+@Composable
+fun EpgProgramSummary(
+    current: EpgProgram?,
+    next: EpgProgram?,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    if (current == null && next == null) return
+    val nowMs = System.currentTimeMillis()
+    val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (current != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "NOW: ${current.title}",
+                    color = OmniColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = scaledSp(if (compact) 13f else 15f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "${timeFormatter.format(Date(current.startTimeMs))}–${timeFormatter.format(Date(current.endTimeMs))}",
+                    color = OmniColors.SecondaryCyan,
+                    fontSize = scaledSp(12f),
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { current.progressFraction(nowMs) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = OmniColors.PrimaryGold,
+                trackColor = OmniColors.BorderSubtle
+            )
+        }
+        if (next != null && !compact) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "NEXT: ${next.title} (${timeFormatter.format(Date(next.startTimeMs))})",
+                color = OmniColors.TextMuted,
+                fontSize = scaledSp(13f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}

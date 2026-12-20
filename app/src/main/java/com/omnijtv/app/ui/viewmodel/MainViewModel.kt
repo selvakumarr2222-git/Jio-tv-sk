@@ -1,0 +1,603 @@
+package com.omnijtv.app.ui.viewmodel
+
+import android.view.KeyEvent
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.omnijtv.app.core.model.AccessibilityScale
+import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.AspectRatioMode
+import com.omnijtv.app.core.model.BufferProfile
+import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.core.model.ChannelCategory
+import com.omnijtv.app.core.model.ChannelWithEpg
+import com.omnijtv.app.core.model.RemoteDpadMode
+import com.omnijtv.app.core.model.UiMode
+import com.omnijtv.app.core.model.UserPreferences
+import com.omnijtv.app.core.model.VideoQuality
+import com.omnijtv.app.data.local.PreferencesRepository
+import com.omnijtv.app.data.repository.ChannelRepository
+import com.omnijtv.app.player.AudioTrackOption
+import com.omnijtv.app.player.OmniPlayerManager
+import com.omnijtv.app.player.PlaybackUiState
+import com.omnijtv.app.player.RemoteAction
+import com.omnijtv.app.player.RemoteKeyInterceptor
+import com.omnijtv.app.player.SubtitleTrackOption
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class AppScreen {
+    ONBOARDING,
+    HOME,
+    PLAYER,
+    SETTINGS
+}
+
+data class DialerUiState(
+    val digits: String = "",
+    val matchedChannel: Channel? = null,
+    val prefixMatches: List<Channel> = emptyList(),
+    val isTvOsdVisible: Boolean = false,
+    val isTouchDialpadOpen: Boolean = false,
+    val notFoundMessage: String? = null
+)
+
+data class HomeUiState(
+    val allChannels: List<Channel> = emptyList(),
+    val displayedChannels: List<ChannelWithEpg> = emptyList(),
+    val categoryCounts: Map<ChannelCategory, Int> = emptyMap(),
+    val selectedCategory: ChannelCategory = ChannelCategory.ALL,
+    val searchQuery: String = "",
+    val isInitialized: Boolean = false
+)
+
+class MainViewModel(
+    private val channelRepository: ChannelRepository,
+    private val preferencesRepository: PreferencesRepository,
+    val playerManager: OmniPlayerManager
+) : ViewModel() {
+
+    val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserPreferences()
+        )
+
+    private val allChannelsFlow: StateFlow<List<Channel>> = channelRepository.observeAllChannels()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    /**
+     * O(1) master lookup across ALL languages so channel dialing works regardless of UI filter.
+     */
+    val channelByNumber: StateFlow<Map<Int, Channel>> = allChannelsFlow
+        .combine(MutableStateFlow(Unit)) { channels, _ ->
+            ChannelIndexEngine.buildNumberLookupMap(channels)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyMap()
+        )
+
+    private val selectedCategory = MutableStateFlow(ChannelCategory.ALL)
+    private val searchQuery = MutableStateFlow("")
+    private val isInitialized = MutableStateFlow(false)
+
+    val homeUiState: StateFlow<HomeUiState> = combine(
+        allChannelsFlow,
+        channelRepository.observeAllEpg(),
+        preferences,
+        selectedCategory,
+        searchQuery
+    ) { allChannels, epgMap, prefs, category, query ->
+        val displayed = ChannelIndexEngine.filterChannels(
+            allChannels = allChannels,
+            epgByChannel = epgMap,
+            languageFilter = prefs.appLanguage,
+            categoryFilter = category,
+            freeToAirOnly = prefs.freeToAirOnly,
+            searchQuery = query
+        )
+        val counts = ChannelIndexEngine.computeCategoryCounts(
+            allChannels = allChannels,
+            languageFilter = prefs.appLanguage,
+            freeToAirOnly = prefs.freeToAirOnly
+        )
+        HomeUiState(
+            allChannels = allChannels,
+            displayedChannels = displayed,
+            categoryCounts = counts,
+            selectedCategory = category,
+            searchQuery = query,
+            isInitialized = isInitialized.value
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = HomeUiState()
+    )
+
+    val playbackState: StateFlow<PlaybackUiState> = playerManager.playbackState
+
+    private val _currentScreen = MutableStateFlow(AppScreen.HOME)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _activeChannel = MutableStateFlow<Channel?>(null)
+    val activeChannel: StateFlow<Channel?> = _activeChannel.asStateFlow()
+
+    private val _activeChannelWithEpg = MutableStateFlow<ChannelWithEpg?>(null)
+    val activeChannelWithEpg: StateFlow<ChannelWithEpg?> = _activeChannelWithEpg.asStateFlow()
+
+    private val _crossLanguageBadge = MutableStateFlow<AppLanguage?>(null)
+    val crossLanguageBadge: StateFlow<AppLanguage?> = _crossLanguageBadge.asStateFlow()
+
+    private val _dialerState = MutableStateFlow(DialerUiState())
+    val dialerState: StateFlow<DialerUiState> = _dialerState.asStateFlow()
+
+    private val _playerHudVisible = MutableStateFlow(true)
+    val playerHudVisible: StateFlow<Boolean> = _playerHudVisible.asStateFlow()
+
+    private val _quickChannelDrawerOpen = MutableStateFlow(false)
+    val quickChannelDrawerOpen: StateFlow<Boolean> = _quickChannelDrawerOpen.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private var dialerTimeoutJob: Job? = null
+    private var hudAutoHideJob: Job? = null
+    private var didAttemptStartupAutoPlay = false
+
+    init {
+        viewModelScope.launch {
+            channelRepository.ensureInitialized()
+            isInitialized.value = true
+        }
+
+        // Sync onboarding gate & startup auto-play once preferences and channels are ready
+        viewModelScope.launch {
+            combine(preferences, channelByNumber, isInitialized) { prefs, map, ready ->
+                Triple(prefs, map, ready)
+            }.collect { (prefs, map, ready) ->
+                if (!ready) return@collect
+
+                playerManager.updatePreferences(prefs)
+
+                if (!prefs.onboardingCompleted) {
+                    _currentScreen.value = AppScreen.ONBOARDING
+                } else if (!didAttemptStartupAutoPlay) {
+                    didAttemptStartupAutoPlay = true
+                    if (_currentScreen.value == AppScreen.ONBOARDING) {
+                        _currentScreen.value = AppScreen.HOME
+                    }
+                    if (prefs.autoPlayLastChannel) {
+                        val lastNum = prefs.lastWatchedChannelNumber
+                        val lastChannel = lastNum?.let { map[it] }
+                        if (lastChannel != null) {
+                            tuneToChannel(lastChannel, openPlayer = true)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Keep activeChannelWithEpg synchronized when EPG or favorite state changes
+        viewModelScope.launch {
+            combine(_activeChannel, channelRepository.observeAllEpg(), allChannelsFlow) { ch, epgMap, all ->
+                val latestChannel = ch?.let { c -> all.firstOrNull { it.id == c.id } ?: c }
+                latestChannel?.let { channel ->
+                    val now = System.currentTimeMillis()
+                    val programs = epgMap[channel.id].orEmpty()
+                    ChannelWithEpg(
+                        channel = channel,
+                        currentProgram = programs.firstOrNull { it.isAiringAt(now) },
+                        nextProgram = programs.firstOrNull { it.startTimeMs > now }
+                    )
+                }
+            }.collect { updated ->
+                _activeChannelWithEpg.value = updated
+            }
+        }
+    }
+
+    fun completeOnboarding(
+        language: AppLanguage,
+        quality: VideoQuality,
+        audioPriority: List<String>
+    ) {
+        viewModelScope.launch {
+            preferencesRepository.completeOnboarding(language, quality, audioPriority)
+            _currentScreen.value = AppScreen.HOME
+        }
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        _currentScreen.value = screen
+        if (screen == AppScreen.HOME) {
+            _quickChannelDrawerOpen.value = false
+        }
+    }
+
+    fun selectCategory(category: ChannelCategory) {
+        selectedCategory.value = category
+    }
+
+    fun updateSearchQuery(query: String) {
+        searchQuery.value = query
+    }
+
+    fun toggleFavorite(channel: Channel) {
+        viewModelScope.launch {
+            channelRepository.toggleFavorite(channel.id, channel.isFavorite)
+            if (_activeChannel.value?.id == channel.id) {
+                _activeChannel.value = channel.copy(isFavorite = !channel.isFavorite)
+            }
+        }
+    }
+
+    /**
+     * Tunes directly to [channel] (preserving user's browsing language filter) and displays
+     * a subtle cross-language badge if the channel differs from the active browsing filter.
+     */
+    fun tuneToChannel(channel: Channel, openPlayer: Boolean = true) {
+        val prefs = preferences.value
+        _activeChannel.value = channel
+        _crossLanguageBadge.value = if (
+            ChannelIndexEngine.isCrossLanguageSwitch(channel, prefs.appLanguage)
+        ) {
+            channel.language
+        } else {
+            null
+        }
+        if (openPlayer) {
+            _currentScreen.value = AppScreen.PLAYER
+        }
+        _quickChannelDrawerOpen.value = false
+        showHudTemporarily()
+        playerManager.playChannel(channel, prefs)
+
+        viewModelScope.launch {
+            preferencesRepository.setLastWatchedChannelNumber(channel.channelNumber)
+        }
+    }
+
+    /**
+     * O(1) global channel lookup by exact JioTV+ number across ALL languages.
+     */
+    fun tuneToChannelNumber(channelNumber: Int): Boolean {
+        val channel = ChannelIndexEngine.findByChannelNumber(channelByNumber.value, channelNumber)
+        return if (channel != null) {
+            dismissDialer()
+            tuneToChannel(channel, openPlayer = true)
+            true
+        } else {
+            _dialerState.update { it.copy(notFoundMessage = "Channel #$channelNumber not found") }
+            false
+        }
+    }
+
+    fun stepChannel(delta: Int) {
+        val displayed = homeUiState.value.displayedChannels.map { it.channel }
+        val next = ChannelIndexEngine.resolveNextChannel(
+            currentChannel = _activeChannel.value,
+            displayed = displayed,
+            allChannels = allChannelsFlow.value,
+            delta = delta
+        ) ?: return
+        tuneToChannel(next, openPlayer = true)
+    }
+
+    // region Global Number Dialer (TV OSD + Touch Modal)
+
+    fun openTouchDialpad() {
+        dialerTimeoutJob?.cancel()
+        _dialerState.value = DialerUiState(
+            digits = "",
+            matchedChannel = null,
+            prefixMatches = emptyList(),
+            isTvOsdVisible = false,
+            isTouchDialpadOpen = true
+        )
+    }
+
+    fun dismissDialer() {
+        dialerTimeoutJob?.cancel()
+        _dialerState.value = DialerUiState()
+    }
+
+    fun onDialerDigit(digit: Int, fromTvRemote: Boolean) {
+        val current = _dialerState.value.digits
+        if (current.length >= 4) return
+        val updatedDigits = current + digit.toString()
+        updateDialerMatches(updatedDigits, fromTvRemote)
+    }
+
+    fun onDialerBackspace(fromTvRemote: Boolean) {
+        val current = _dialerState.value.digits
+        if (current.isEmpty()) {
+            dismissDialer()
+            return
+        }
+        val updatedDigits = current.dropLast(1)
+        if (updatedDigits.isEmpty() && fromTvRemote) {
+            dismissDialer()
+        } else {
+            updateDialerMatches(updatedDigits, fromTvRemote)
+        }
+    }
+
+    fun confirmDialer() {
+        val number = _dialerState.value.digits.toIntOrNull() ?: return
+        val matched = ChannelIndexEngine.findByChannelNumber(channelByNumber.value, number)
+        if (matched != null) {
+            dismissDialer()
+            tuneToChannel(matched, openPlayer = true)
+        } else {
+            _dialerState.update { it.copy(notFoundMessage = "Channel #$number not found") }
+            scheduleDialerAutoTune(fromTvRemote = true, clearOnly = true)
+        }
+    }
+
+    private fun updateDialerMatches(digits: String, fromTvRemote: Boolean) {
+        val number = digits.toIntOrNull()
+        val exact = number?.let { ChannelIndexEngine.findByChannelNumber(channelByNumber.value, it) }
+        val prefixes = ChannelIndexEngine.findPrefixMatches(allChannelsFlow.value, digits)
+
+        _dialerState.update {
+            it.copy(
+                digits = digits,
+                matchedChannel = exact,
+                prefixMatches = prefixes,
+                isTvOsdVisible = fromTvRemote,
+                isTouchDialpadOpen = !fromTvRemote || it.isTouchDialpadOpen,
+                notFoundMessage = null
+            )
+        }
+
+        if (fromTvRemote) {
+            scheduleDialerAutoTune(fromTvRemote = true, clearOnly = (exact == null))
+        }
+    }
+
+    private fun scheduleDialerAutoTune(fromTvRemote: Boolean, clearOnly: Boolean) {
+        dialerTimeoutJob?.cancel()
+        if (!fromTvRemote) return
+        dialerTimeoutJob = viewModelScope.launch {
+            delay(1_500L)
+            val number = _dialerState.value.digits.toIntOrNull()
+            val exact = number?.let { ChannelIndexEngine.findByChannelNumber(channelByNumber.value, it) }
+            if (!clearOnly && exact != null) {
+                dismissDialer()
+                tuneToChannel(exact, openPlayer = true)
+            } else {
+                _dialerState.update {
+                    it.copy(notFoundMessage = number?.let { n -> "No channel #$n" })
+                }
+                delay(1_000L)
+                dismissDialer()
+            }
+        }
+    }
+
+    // endregion
+
+    // region Remote Control Key Interception
+
+    fun handleKeyEvent(keyCode: Int, action: Int): Boolean {
+        if (_currentScreen.value == AppScreen.ONBOARDING) return false
+
+        val prefs = preferences.value
+        val mapped = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = keyCode,
+            action = action,
+            dpadMode = prefs.remoteDpadMode,
+            invertChannelDirection = prefs.invertChannelDirection,
+            isPlayerFullscreen = _currentScreen.value == AppScreen.PLAYER && !_quickChannelDrawerOpen.value,
+            hasActiveDialerDigits = _dialerState.value.digits.isNotEmpty()
+        )
+
+        return when (mapped) {
+            RemoteAction.None -> false
+            is RemoteAction.DigitPressed -> {
+                onDialerDigit(mapped.digit, fromTvRemote = true)
+                true
+            }
+            is RemoteAction.ChannelStep -> {
+                stepChannel(mapped.delta)
+                true
+            }
+            RemoteAction.OpenMiniEpgOrDrawer -> {
+                _quickChannelDrawerOpen.value = !_quickChannelDrawerOpen.value
+                showHudTemporarily()
+                true
+            }
+            RemoteAction.ConfirmDialerOrToggleHud -> {
+                if (_dialerState.value.digits.isNotEmpty()) {
+                    confirmDialer()
+                } else {
+                    togglePlayerHud()
+                }
+                true
+            }
+            RemoteAction.BackspaceDialer -> {
+                onDialerBackspace(fromTvRemote = true)
+                true
+            }
+            RemoteAction.CancelDialerOrBack -> {
+                dismissDialer()
+                true
+            }
+            RemoteAction.OpenQuickControls -> {
+                _playerHudVisible.value = true
+                hudAutoHideJob?.cancel()
+                true
+            }
+            RemoteAction.TogglePlayPause -> {
+                playerManager.togglePlayPause()
+                showHudTemporarily()
+                true
+            }
+        }
+    }
+
+    // endregion
+
+    // region Player Controls & HUD
+
+    fun togglePlayerHud() {
+        val next = !_playerHudVisible.value
+        _playerHudVisible.value = next
+        if (next) {
+            showHudTemporarily()
+        } else {
+            hudAutoHideJob?.cancel()
+        }
+    }
+
+    fun showHudTemporarily() {
+        _playerHudVisible.value = true
+        hudAutoHideJob?.cancel()
+        hudAutoHideJob = viewModelScope.launch {
+            delay(5_000L)
+            _playerHudVisible.value = false
+        }
+    }
+
+    fun setQuickChannelDrawerOpen(open: Boolean) {
+        _quickChannelDrawerOpen.value = open
+    }
+
+    fun setSessionQualityOverride(quality: VideoQuality?) {
+        playerManager.setSessionQualityOverride(quality)
+    }
+
+    fun selectAudioTrack(option: AudioTrackOption) {
+        playerManager.selectAudioTrack(option)
+    }
+
+    fun selectSubtitleTrack(option: SubtitleTrackOption?) {
+        playerManager.selectSubtitleTrack(option)
+    }
+
+    fun exitPlayerToHome() {
+        playerManager.stopPlayback()
+        _quickChannelDrawerOpen.value = false
+        _currentScreen.value = AppScreen.HOME
+    }
+
+    // endregion
+
+    // region Settings Actions
+
+    fun setAppLanguage(language: AppLanguage) = viewModelScope.launch {
+        preferencesRepository.setAppLanguage(language)
+    }
+
+    fun setUiMode(mode: UiMode) = viewModelScope.launch {
+        preferencesRepository.setUiMode(mode)
+    }
+
+    fun setDefaultQuality(quality: VideoQuality) = viewModelScope.launch {
+        preferencesRepository.setDefaultQuality(quality)
+    }
+
+    fun setAudioPriority(order: List<String>) = viewModelScope.launch {
+        preferencesRepository.setAudioPriority(order)
+    }
+
+    fun setAspectRatioMode(mode: AspectRatioMode) = viewModelScope.launch {
+        preferencesRepository.setAspectRatioMode(mode)
+    }
+
+    fun setRemoteDpadMode(mode: RemoteDpadMode) = viewModelScope.launch {
+        preferencesRepository.setRemoteDpadMode(mode)
+    }
+
+    fun setInvertChannelDirection(invert: Boolean) = viewModelScope.launch {
+        preferencesRepository.setInvertChannelDirection(invert)
+    }
+
+    fun setPreferHardwareDecoding(preferHw: Boolean) = viewModelScope.launch {
+        preferencesRepository.setPreferHardwareDecoding(preferHw)
+    }
+
+    fun setShowEpg(show: Boolean) = viewModelScope.launch {
+        preferencesRepository.setShowEpg(show)
+    }
+
+    fun setFreeToAirOnly(ftaOnly: Boolean) = viewModelScope.launch {
+        preferencesRepository.setFreeToAirOnly(ftaOnly)
+    }
+
+    fun setAutoPlayLastChannel(autoPlay: Boolean) = viewModelScope.launch {
+        preferencesRepository.setAutoPlayLastChannel(autoPlay)
+    }
+
+    fun setBufferProfile(profile: BufferProfile) = viewModelScope.launch {
+        preferencesRepository.setBufferProfile(profile)
+    }
+
+    fun setMaxRetryCount(count: Int) = viewModelScope.launch {
+        preferencesRepository.setMaxRetryCount(count)
+    }
+
+    fun setAccessibilityScale(scale: AccessibilityScale) = viewModelScope.launch {
+        preferencesRepository.setAccessibilityScale(scale)
+    }
+
+    fun importM3uPlaylist(m3uContent: String) {
+        viewModelScope.launch {
+            val imported = channelRepository.importM3uPlaylist(m3uContent)
+            _statusMessage.value = if (imported > 0) {
+                "Imported $imported channels with exact JioTV+ numbers preserved."
+            } else {
+                "No valid #EXTINF channels found in playlist."
+            }
+        }
+    }
+
+    fun resetBundledCatalog() {
+        viewModelScope.launch {
+            channelRepository.resetToBundledCatalog()
+            _statusMessage.value = "Restored bundled JioTV+ channel catalog."
+        }
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    // endregion
+
+    override fun onCleared() {
+        super.onCleared()
+        playerManager.release()
+    }
+
+    class Factory(
+        private val channelRepository: ChannelRepository,
+        private val preferencesRepository: PreferencesRepository,
+        private val playerManager: OmniPlayerManager
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(
+                channelRepository = channelRepository,
+                preferencesRepository = preferencesRepository,
+                playerManager = playerManager
+            ) as T
+        }
+    }
+}
