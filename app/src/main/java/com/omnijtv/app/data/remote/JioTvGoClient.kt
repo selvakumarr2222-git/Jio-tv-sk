@@ -39,34 +39,44 @@ object JioTvGoClient {
         }
     }
 
+    fun normalizeJioNumber(rawNumber: String): String? {
+        val digits = rawNumber.filter { it.isDigit() }
+        val tenDigits = when {
+            digits.length == 10 -> digits
+            digits.length == 12 && digits.startsWith("91") -> digits.substring(2)
+            else -> return null
+        }
+        return "+91$tenDigits"
+    }
+
     suspend fun sendOtp(serverUrl: String, mobileNumber: String): ApiResult<String> =
         withContext(Dispatchers.IO) {
             val base = normalizeServerUrl(serverUrl)
-            val cleanedNumber = mobileNumber.filter { it.isDigit() }
-            if (base.isEmpty()) return@withContext ApiResult.Error("Enter your JioTV Go server URL first (e.g. http://192.168.1.10:5001).")
-            if (cleanedNumber.length != 10) return@withContext ApiResult.Error("Enter a valid 10-digit Jio mobile number.")
+            val e164Number = normalizeJioNumber(mobileNumber)
+            if (base.isEmpty()) return@withContext ApiResult.Error("Enter your JioTV Go server URL first (e.g. http://127.0.0.1:5001).")
+            if (e164Number == null) return@withContext ApiResult.Error("Enter a valid 10-digit Jio mobile number.")
 
-            val payload = json.encodeToString(SendOtpRequest.serializer(), SendOtpRequest(cleanedNumber))
+            val payload = json.encodeToString(SendOtpRequest.serializer(), SendOtpRequest(e164Number))
             executePost("$base/login/sendOTP", payload)
         }
 
     suspend fun verifyOtp(serverUrl: String, mobileNumber: String, otp: String): ApiResult<String> =
         withContext(Dispatchers.IO) {
             val base = normalizeServerUrl(serverUrl)
-            val cleanedNumber = mobileNumber.filter { it.isDigit() }
+            val e164Number = normalizeJioNumber(mobileNumber)
             val cleanedOtp = otp.filter { it.isDigit() }
             if (base.isEmpty()) return@withContext ApiResult.Error("Enter your JioTV Go server URL first.")
-            if (cleanedNumber.length != 10) return@withContext ApiResult.Error("Enter a valid 10-digit Jio mobile number.")
+            if (e164Number == null) return@withContext ApiResult.Error("Enter a valid 10-digit Jio mobile number.")
             if (cleanedOtp.length < 4) return@withContext ApiResult.Error("Enter the OTP code sent to your Jio number.")
 
-            val payload = json.encodeToString(VerifyOtpRequest.serializer(), VerifyOtpRequest(cleanedNumber, cleanedOtp))
+            val payload = json.encodeToString(VerifyOtpRequest.serializer(), VerifyOtpRequest(e164Number, cleanedOtp))
             executePost("$base/login/verifyOTP", payload)
         }
 
     suspend fun fetchJioTvGoPlaylist(serverUrl: String): ApiResult<String> {
         val base = normalizeServerUrl(serverUrl)
         if (base.isEmpty()) return ApiResult.Error("Enter your JioTV Go server URL first.")
-        return fetchUrlText("$base/playlist.m3u?c=split")
+        return fetchUrlText("$base/channels?type=m3u&c=split")
     }
 
     suspend fun fetchUrlText(rawUrl: String): ApiResult<String> = withContext(Dispatchers.IO) {

@@ -310,8 +310,9 @@ fun SettingsScreen(
                         onValueChange = { mobileInput = it.filter { ch -> ch.isDigit() }.take(10) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Jio Mobile Number (10 digits)") },
-                        placeholder = { Text("Enter 10-digit Jio number") },
+                        label = { Text("Jio Mobile Number (+91)") },
+                        prefix = { Text("+91 ", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold) },
+                        placeholder = { Text("10-digit Jio number") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         colors = fieldColors
                     )

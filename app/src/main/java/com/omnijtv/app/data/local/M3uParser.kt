@@ -53,7 +53,7 @@ object M3uParser {
                     logoUrl = meta.tvgLogo,
                     streamUrl = line,
                     language = inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name),
-                    category = inferCategory(meta.groupTitle),
+                    category = inferCategory(meta.tvgType.ifBlank { meta.groupTitle }),
                     isHd = isHd,
                     isUhd4k = is4k,
                     isFreeToAir = !meta.groupTitle.contains("pay", ignoreCase = true),
@@ -79,6 +79,7 @@ object M3uParser {
             tvgId = attrs["tvg-id"],
             tvgLogo = attrs["tvg-logo"].orEmpty(),
             tvgLanguage = attrs["tvg-language"].orEmpty(),
+            tvgType = attrs["tvg-type"].orEmpty(),
             groupTitle = attrs["group-title"].orEmpty(),
             name = displayName
         )
@@ -116,6 +117,7 @@ object M3uParser {
         val tvgId: String?,
         val tvgLogo: String,
         val tvgLanguage: String,
+        val tvgType: String,
         val groupTitle: String,
         val name: String
     )
