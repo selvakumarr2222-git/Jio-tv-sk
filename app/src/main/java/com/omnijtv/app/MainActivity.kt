@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
@@ -85,6 +87,8 @@ class MainActivity : ComponentActivity() {
             val otpSentForNumber by viewModel.otpSentForNumber.collectAsStateWithLifecycle()
             val embeddedServerState by EmbeddedJioTvGoService.state.collectAsStateWithLifecycle()
             val embeddedServerLog by EmbeddedJioTvGoService.logTail.collectAsStateWithLifecycle()
+            val classicListState = rememberLazyListState()
+            val omniGridState = rememberLazyGridState()
 
             BackHandler(
                 enabled = dialerState.isTvOsdVisible ||
@@ -150,7 +154,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenDialpad = viewModel::openTouchDialpad,
                                     onResumePlayer = { viewModel.navigateTo(AppScreen.PLAYER) },
-                                    onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) }
+                                    onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
+                                    classicListState = classicListState,
+                                    omniGridState = omniGridState
                                 )
                             }
                         }
@@ -214,7 +220,10 @@ class MainActivity : ComponentActivity() {
                                     onSetPreferHardwareDecoding = viewModel::setPreferHardwareDecoding,
                                     onSetShowEpg = viewModel::setShowEpg,
                                     onSetFreeToAirOnly = viewModel::setFreeToAirOnly,
+                                    onSetGroupLanguagesTogether = viewModel::setGroupLanguagesTogether,
+                                    onSetIncludeMultiAudioInFilter = viewModel::setIncludeMultiAudioInFilter,
                                     onSetAutoPlayLastChannel = viewModel::setAutoPlayLastChannel,
+                                    onSetLaunchOnBoot = viewModel::setLaunchOnBoot,
                                     onSetBufferProfile = viewModel::setBufferProfile,
                                     onSetMaxRetryCount = viewModel::setMaxRetryCount,
                                     onSetAudioPriority = viewModel::setAudioPriority,

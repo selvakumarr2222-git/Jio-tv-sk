@@ -33,17 +33,77 @@ object ChannelIndexEngine {
             .toList()
     }
 
-    fun matchesLanguage(channel: Channel, languageFilter: AppLanguage): Boolean {
+    private val languageTokenRegex = Regex(
+        """\b(tamil|telugu|hindi|english|malayalam|kannada|bengali|marathi|gujarati|punjabi|odia|assamese|bhojpuri|urdu|hd\+|hd|sd|4k|uhd|plus|\+)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun normalizeGroupKey(channel: Channel): String {
+        val base = channel.name
+            .replace(languageTokenRegex, " ")
+            .replace(Regex("[^a-zA-Z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+        return base.ifEmpty { channel.name.lowercase().trim() }
+    }
+
+    /**
+     * Collapses duplicate language/quality variants of the same network (e.g., "Discovery Kids",
+     * "Discovery Kids Tamil", "Discovery Kids Hindi") into ONE representative card, preferring:
+     * 1. Channel matching [preferredLanguage]
+     * 2. Favorite channel
+     * 3. Higher quality (4K > HD > SD)
+     * 4. Lower channel number
+     */
+    fun groupDuplicateChannels(
+        channels: List<Channel>,
+        preferredLanguage: AppLanguage
+    ): List<Channel> {
+        if (channels.isEmpty()) return emptyList()
+        return channels
+            .groupBy { normalizeGroupKey(it) }
+            .values
+            .map { group ->
+                if (group.size == 1) {
+                    group.first()
+                } else {
+                    val mergedAudio = group
+                        .flatMap { it.availableAudioLanguages + it.language.isoCode }
+                        .map { it.lowercase() }
+                        .distinct()
+                    val best = group.sortedWith(
+                        compareByDescending<Channel> {
+                            preferredLanguage != AppLanguage.ALL && it.language == preferredLanguage
+                        }
+                            .thenByDescending { it.isFavorite }
+                            .thenByDescending { it.isUhd4k }
+                            .thenByDescending { it.isHd }
+                            .thenBy { it.channelNumber }
+                    ).first()
+                    best.copy(availableAudioLanguages = mergedAudio)
+                }
+            }
+            .sortedBy { it.channelNumber }
+    }
+
+    fun matchesLanguage(
+        channel: Channel,
+        languageFilter: AppLanguage,
+        includeMultiAudio: Boolean = false
+    ): Boolean {
         if (languageFilter == AppLanguage.ALL) return true
-        return channel.language == languageFilter ||
+        if (channel.language == languageFilter) return true
+        return includeMultiAudio &&
             channel.availableAudioLanguages.any { it.equals(languageFilter.isoCode, ignoreCase = true) }
     }
 
     fun isCrossLanguageSwitch(
         channel: Channel,
-        activeBrowsingFilter: AppLanguage
+        activeBrowsingFilter: AppLanguage,
+        includeMultiAudio: Boolean = false
     ): Boolean {
-        return !matchesLanguage(channel, activeBrowsingFilter)
+        return !matchesLanguage(channel, activeBrowsingFilter, includeMultiAudio)
     }
 
     fun filterChannels(
@@ -53,6 +113,8 @@ object ChannelIndexEngine {
         categoryFilter: ChannelCategory,
         freeToAirOnly: Boolean,
         searchQuery: String = "",
+        groupLanguagesTogether: Boolean = true,
+        includeMultiAudio: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ): List<ChannelWithEpg> {
         val normalizedQuery = searchQuery.trim().lowercase()
@@ -60,13 +122,13 @@ object ChannelIndexEngine {
         // If user types a numeric search query in the search bar, also match across ALL languages
         val numericQuery = normalizedQuery.toIntOrNull()
 
-        return allChannels
+        val filtered = allChannels
             .asSequence()
             .filter { channel ->
                 if (numericQuery != null) {
                     channel.channelNumber.toString().contains(normalizedQuery)
                 } else {
-                    val langMatches = matchesLanguage(channel, languageFilter)
+                    val langMatches = matchesLanguage(channel, languageFilter, includeMultiAudio)
                     val ftaMatches = !freeToAirOnly || channel.isFreeToAir
                     val categoryMatches = when (categoryFilter) {
                         ChannelCategory.ALL -> true
@@ -80,27 +142,41 @@ object ChannelIndexEngine {
                     langMatches && ftaMatches && categoryMatches && textMatches
                 }
             }
-            .map { channel ->
-                val programs = epgByChannel[channel.id].orEmpty()
-                val current = programs.firstOrNull { it.isAiringAt(nowMs) }
-                val next = programs.firstOrNull { it.startTimeMs > nowMs }
-                ChannelWithEpg(
-                    channel = channel,
-                    currentProgram = current,
-                    nextProgram = next
-                )
-            }
             .toList()
+
+        val finalPool = if (groupLanguagesTogether && numericQuery == null) {
+            groupDuplicateChannels(filtered, languageFilter)
+        } else {
+            filtered
+        }
+
+        return finalPool.map { channel ->
+            val programs = epgByChannel[channel.id].orEmpty()
+            val current = programs.firstOrNull { it.isAiringAt(nowMs) }
+            val next = programs.firstOrNull { it.startTimeMs > nowMs }
+            ChannelWithEpg(
+                channel = channel,
+                currentProgram = current,
+                nextProgram = next
+            )
+        }
     }
 
     fun computeCategoryCounts(
         allChannels: List<Channel>,
         languageFilter: AppLanguage,
-        freeToAirOnly: Boolean
+        freeToAirOnly: Boolean,
+        groupLanguagesTogether: Boolean = true,
+        includeMultiAudio: Boolean = false
     ): Map<ChannelCategory, Int> {
-        val scoped = allChannels.filter { channel ->
-            matchesLanguage(channel, languageFilter) &&
+        val rawScoped = allChannels.filter { channel ->
+            matchesLanguage(channel, languageFilter, includeMultiAudio) &&
                 (!freeToAirOnly || channel.isFreeToAir)
+        }
+        val scoped = if (groupLanguagesTogether) {
+            groupDuplicateChannels(rawScoped, languageFilter)
+        } else {
+            rawScoped
         }
         val counts = mutableMapOf<ChannelCategory, Int>()
         counts[ChannelCategory.ALL] = scoped.size

@@ -46,6 +46,9 @@ class PreferencesRepository(private val context: Context) {
         val CUSTOM_M3U_URL = stringPreferencesKey("custom_m3u_url")
         val IS_JIO_LOGGED_IN = booleanPreferencesKey("is_jio_logged_in")
         val JIO_PHONE_LAST4 = stringPreferencesKey("jio_phone_last4")
+        val GROUP_LANGUAGES_TOGETHER = booleanPreferencesKey("group_languages_together")
+        val INCLUDE_MULTI_AUDIO_IN_FILTER = booleanPreferencesKey("include_multi_audio_in_filter")
+        val LAUNCH_ON_BOOT = booleanPreferencesKey("launch_on_boot")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -75,7 +78,10 @@ class PreferencesRepository(private val context: Context) {
             jiotvGoServerUrl = prefs[Keys.JIOTV_GO_SERVER_URL].orEmpty(),
             customM3uUrl = prefs[Keys.CUSTOM_M3U_URL].orEmpty(),
             isJioLoggedIn = prefs[Keys.IS_JIO_LOGGED_IN] ?: false,
-            jioPhoneLast4 = prefs[Keys.JIO_PHONE_LAST4].orEmpty()
+            jioPhoneLast4 = prefs[Keys.JIO_PHONE_LAST4].orEmpty(),
+            groupLanguagesTogether = prefs[Keys.GROUP_LANGUAGES_TOGETHER] ?: true,
+            includeMultiAudioInFilter = prefs[Keys.INCLUDE_MULTI_AUDIO_IN_FILTER] ?: false,
+            launchOnBoot = prefs[Keys.LAUNCH_ON_BOOT] ?: false
         )
     }
 
@@ -124,6 +130,25 @@ class PreferencesRepository(private val context: Context) {
         if (sourceType == ChannelSourceType.DEMO) {
             it[Keys.IS_JIO_LOGGED_IN] = false
         }
+    }
+    suspend fun setGroupLanguagesTogether(group: Boolean) = update {
+        it[Keys.GROUP_LANGUAGES_TOGETHER] = group
+    }
+    suspend fun setIncludeMultiAudioInFilter(include: Boolean) = update {
+        it[Keys.INCLUDE_MULTI_AUDIO_IN_FILTER] = include
+    }
+    suspend fun setLaunchOnBoot(enabled: Boolean) {
+        update { it[Keys.LAUNCH_ON_BOOT] = enabled }
+        // Mirror synchronously into SharedPreferences so BootReceiver can read instantaneously
+        context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(BOOT_PREFS_KEY_LAUNCH, enabled)
+            .apply()
+    }
+
+    companion object {
+        const val BOOT_PREFS_NAME = "omni_jtv_boot"
+        const val BOOT_PREFS_KEY_LAUNCH = "launch_on_boot"
     }
 
     private suspend fun update(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {

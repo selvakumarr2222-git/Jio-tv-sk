@@ -73,5 +73,8 @@ data class UserPreferences(
     val jiotvGoServerUrl: String = "",
     val customM3uUrl: String = "",
     val isJioLoggedIn: Boolean = false,
-    val jioPhoneLast4: String = ""
+    val jioPhoneLast4: String = "",
+    val groupLanguagesTogether: Boolean = true,
+    val includeMultiAudioInFilter: Boolean = false,
+    val launchOnBoot: Boolean = false
 )

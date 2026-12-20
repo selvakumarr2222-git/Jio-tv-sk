@@ -113,12 +113,16 @@ class MainViewModel(
             languageFilter = prefs.appLanguage,
             categoryFilter = category,
             freeToAirOnly = prefs.freeToAirOnly,
-            searchQuery = query
+            searchQuery = query,
+            groupLanguagesTogether = prefs.groupLanguagesTogether,
+            includeMultiAudio = prefs.includeMultiAudioInFilter
         )
         val counts = ChannelIndexEngine.computeCategoryCounts(
             allChannels = allChannels,
             languageFilter = prefs.appLanguage,
-            freeToAirOnly = prefs.freeToAirOnly
+            freeToAirOnly = prefs.freeToAirOnly,
+            groupLanguagesTogether = prefs.groupLanguagesTogether,
+            includeMultiAudio = prefs.includeMultiAudioInFilter
         )
         HomeUiState(
             allChannels = allChannels,
@@ -267,7 +271,7 @@ class MainViewModel(
         val prefs = preferences.value
         _activeChannel.value = channel
         _crossLanguageBadge.value = if (
-            ChannelIndexEngine.isCrossLanguageSwitch(channel, prefs.appLanguage)
+            ChannelIndexEngine.isCrossLanguageSwitch(channel, prefs.appLanguage, prefs.includeMultiAudioInFilter)
         ) {
             channel.language
         } else {
@@ -564,6 +568,18 @@ class MainViewModel(
 
     fun setAutoPlayLastChannel(autoPlay: Boolean) = viewModelScope.launch {
         preferencesRepository.setAutoPlayLastChannel(autoPlay)
+    }
+
+    fun setGroupLanguagesTogether(group: Boolean) = viewModelScope.launch {
+        preferencesRepository.setGroupLanguagesTogether(group)
+    }
+
+    fun setIncludeMultiAudioInFilter(include: Boolean) = viewModelScope.launch {
+        preferencesRepository.setIncludeMultiAudioInFilter(include)
+    }
+
+    fun setLaunchOnBoot(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setLaunchOnBoot(enabled)
     }
 
     fun setBufferProfile(profile: BufferProfile) = viewModelScope.launch {

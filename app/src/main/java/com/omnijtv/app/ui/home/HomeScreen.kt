@@ -14,8 +14,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Dialpad
@@ -79,7 +83,9 @@ fun HomeScreen(
     onToggleUiMode: () -> Unit,
     onOpenDialpad: () -> Unit,
     onResumePlayer: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    classicListState: LazyListState = rememberLazyListState(),
+    omniGridState: LazyGridState = rememberLazyGridState()
 ) {
     val isTv = LocalIsTv.current
     val isTablet = LocalIsTablet.current
@@ -530,14 +536,16 @@ fun HomeScreen(
                         activeChannelId = activeChannel?.id,
                         showEpg = preferences.showEpg,
                         onChannelClick = onSelectChannel,
-                        onToggleFavorite = onToggleFavorite
+                        onToggleFavorite = onToggleFavorite,
+                        gridState = omniGridState
                     )
                     UiMode.CLASSIC -> ClassicListUi(
                         channels = homeState.displayedChannels,
                         activeChannelId = activeChannel?.id,
                         showEpg = preferences.showEpg,
                         onChannelClick = onSelectChannel,
-                        onToggleFavorite = onToggleFavorite
+                        onToggleFavorite = onToggleFavorite,
+                        listState = classicListState
                     )
                 }
             }

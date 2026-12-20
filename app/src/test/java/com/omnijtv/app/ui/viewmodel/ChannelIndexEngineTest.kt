@@ -56,7 +56,7 @@ class ChannelIndexEngineTest {
     }
 
     @Test
-    fun `multilingual channels appear under Tamil filter when Tamil audio track is available`() {
+    fun `multilingual channels appear under Tamil filter when includeMultiAudio is enabled and stay strict when disabled`() {
         val mixed = channels + Channel(
             id = "jtv_super_hungama",
             channelNumber = 1405,
@@ -68,22 +68,47 @@ class ChannelIndexEngineTest {
             availableAudioLanguages = listOf("hi", "en", "ta", "te")
         )
 
-        val tamilList = ChannelIndexEngine.filterChannels(
+        val strictTamil = ChannelIndexEngine.filterChannels(
             allChannels = mixed,
             epgByChannel = emptyMap(),
             languageFilter = AppLanguage.TAMIL,
             categoryFilter = ChannelCategory.ALL,
-            freeToAirOnly = false
+            freeToAirOnly = false,
+            includeMultiAudio = false
         )
-        assertTrue(tamilList.any { it.channel.name == "Super Hungama" })
-        assertFalse(tamilList.any { it.channel.name == "Aaj Tak HD" })
+        assertFalse(strictTamil.any { it.channel.name == "Super Hungama" })
+
+        val tamilWithMultiAudio = ChannelIndexEngine.filterChannels(
+            allChannels = mixed,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            includeMultiAudio = true
+        )
+        assertTrue(tamilWithMultiAudio.any { it.channel.name == "Super Hungama" })
+        assertFalse(tamilWithMultiAudio.any { it.channel.name == "Aaj Tak HD" })
 
         val counts = ChannelIndexEngine.computeCategoryCounts(
             allChannels = mixed,
             languageFilter = AppLanguage.TAMIL,
-            freeToAirOnly = false
+            freeToAirOnly = false,
+            includeMultiAudio = true
         )
         assertEquals(3, counts[ChannelCategory.ALL])
         assertEquals(1, counts[ChannelCategory.KIDS])
+    }
+
+    @Test
+    fun `groupDuplicateChannels collapses duplicate language variants into one channel preferring active language`() {
+        val dupes = listOf(
+            Channel("dk_hi", 1401, "Discovery Kids Hindi", "", "https://1", AppLanguage.HINDI, ChannelCategory.KIDS),
+            Channel("dk_ta", 1402, "Discovery Kids Tamil", "", "https://2", AppLanguage.TAMIL, ChannelCategory.KIDS),
+            Channel("dk_en", 1403, "Discovery Kids", "", "https://3", AppLanguage.ENGLISH, ChannelCategory.KIDS)
+        )
+        val grouped = ChannelIndexEngine.groupDuplicateChannels(dupes, AppLanguage.TAMIL)
+        assertEquals(1, grouped.size)
+        assertEquals("dk_ta", grouped.first().id)
+        assertTrue(grouped.first().availableAudioLanguages.containsAll(listOf("hi", "ta", "en")))
     }
 }

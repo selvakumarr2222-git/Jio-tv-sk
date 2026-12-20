@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
@@ -23,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,11 +55,26 @@ fun ClassicListUi(
     showEpg: Boolean,
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTv.current
 
+    // Keep the last played channel scrolled into view when returning from the player
+    LaunchedEffect(activeChannelId, channels.size) {
+        if (activeChannelId != null) {
+            val targetIdx = channels.indexOfFirst { it.channel.id == activeChannelId }
+            if (targetIdx >= 0) {
+                val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                if (!visible) {
+                    listState.scrollToItem(index = targetIdx, scrollOffset = -80)
+                }
+            }
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = if (isTv) 28.dp else 12.dp,

@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -20,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +52,7 @@ fun OmniGridUi(
     showEpg: Boolean,
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    gridState: LazyGridState = rememberLazyGridState(),
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTv.current
@@ -59,7 +63,21 @@ fun OmniGridUi(
         else -> 2
     }
 
+    // Keep the last played channel scrolled into view when returning from the player
+    LaunchedEffect(activeChannelId, channels.size) {
+        if (activeChannelId != null) {
+            val targetIdx = channels.indexOfFirst { it.channel.id == activeChannelId }
+            if (targetIdx >= 0) {
+                val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                if (!visible) {
+                    gridState.scrollToItem(index = targetIdx, scrollOffset = -80)
+                }
+            }
+        }
+    }
+
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(columns),
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(

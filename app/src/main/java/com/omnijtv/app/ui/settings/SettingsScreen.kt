@@ -87,7 +87,10 @@ fun SettingsScreen(
     onSetPreferHardwareDecoding: (Boolean) -> Unit,
     onSetShowEpg: (Boolean) -> Unit,
     onSetFreeToAirOnly: (Boolean) -> Unit,
+    onSetGroupLanguagesTogether: (Boolean) -> Unit,
+    onSetIncludeMultiAudioInFilter: (Boolean) -> Unit,
     onSetAutoPlayLastChannel: (Boolean) -> Unit,
+    onSetLaunchOnBoot: (Boolean) -> Unit,
     onSetBufferProfile: (BufferProfile) -> Unit,
     onSetMaxRetryCount: (Int) -> Unit,
     onSetAudioPriority: (List<String>) -> Unit,
@@ -559,10 +562,40 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(10.dp))
                     ToggleSettingRow(
+                        title = "Group Languages Together",
+                        subtitle = "Combine duplicate multi-language channels (e.g. Discovery Kids, Cartoon Network) into one card",
+                        checked = preferences.groupLanguagesTogether,
+                        onCheckedChange = onSetGroupLanguagesTogether
+                    )
+                    ToggleSettingRow(
+                        title = "Include Multi-Audio Kids Feeds in Language Filter",
+                        subtitle = "Off keeps Tamil/Hindi/English strictly single-language; On also shows multi-audio kids networks",
+                        checked = preferences.includeMultiAudioInFilter,
+                        onCheckedChange = onSetIncludeMultiAudioInFilter
+                    )
+                    ToggleSettingRow(
                         title = "Free-to-Air Channels Only",
                         subtitle = "Hide subscription channels from the guide",
                         checked = preferences.freeToAirOnly,
                         onCheckedChange = onSetFreeToAirOnly
+                    )
+                }
+            }
+
+            // 3b. Startup & TV Power-On
+            item {
+                SettingsSectionCard(title = "Startup & TV Power-On") {
+                    ToggleSettingRow(
+                        title = "Play Last Played Channel When Opening App",
+                        subtitle = "Resume your last watched channel automatically when Omni JTV starts",
+                        checked = preferences.autoPlayLastChannel,
+                        onCheckedChange = onSetAutoPlayLastChannel
+                    )
+                    ToggleSettingRow(
+                        title = "Open App When TV Turns On",
+                        subtitle = "Automatically launch Omni JTV when your Android TV or set-top box powers on",
+                        checked = preferences.launchOnBoot,
+                        onCheckedChange = onSetLaunchOnBoot
                     )
                 }
             }
@@ -613,12 +646,6 @@ fun SettingsScreen(
                         subtitle = "Recommended for smooth 4K 2160p playback & battery efficiency",
                         checked = preferences.preferHardwareDecoding,
                         onCheckedChange = onSetPreferHardwareDecoding
-                    )
-                    ToggleSettingRow(
-                        title = "Auto-Play Last Channel on Startup",
-                        subtitle = "Immediately resume your last watched channel when opening the app",
-                        checked = preferences.autoPlayLastChannel,
-                        onCheckedChange = onSetAutoPlayLastChannel
                     )
 
                     Spacer(Modifier.height(10.dp))

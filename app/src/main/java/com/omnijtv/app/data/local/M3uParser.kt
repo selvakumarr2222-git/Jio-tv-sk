@@ -141,26 +141,31 @@ object M3uParser {
      */
     fun inferAudioLanguages(channelName: String, primary: AppLanguage): List<String> {
         val n = channelName.lowercase()
-        val panIndiaMultiAudio = listOf(
-            "hungama", "super hungama", "disney", "marvel hq",
+        val excludedEnglishOnly = listOf(
+            "international", "science", "turbo", "people", "music", "select", "prime", "world"
+        )
+        if (excludedEnglishOnly.any { n.contains(it) }) {
+            return listOf(primary.isoCode)
+        }
+        val panIndiaKidsMultiAudio = listOf(
+            "hungama", "super hungama", "disney channel", "disney junior", "marvel hq",
             "cartoon network", "pogo", "nickelodeon", "nick jr", "nick hd", "sonic", "sony yay",
-            "discovery", "animal planet", "nat geo", "national geographic",
-            "history tv18", "sony bbc earth", "bbc earth", "tlc", "travelxp", "love nature",
-            "star sports 1", "star sports 2", "star sports select", "sports18"
+            "discovery kids"
         )
         val southMultiAudio = listOf(
             "etv bal bharat", "gubbare", "chutti"
         )
         val base = mutableListOf(primary.isoCode)
+        val hasExplicitRegionalName = listOf(
+            "tamil", "telugu", "kannada", "malayalam", "bengali", "marathi", "hindi", "english"
+        ).any { n.contains(it) }
         when {
-            panIndiaMultiAudio.any { n.contains(it) } &&
-                !n.contains("tamil") && !n.contains("telugu") && !n.contains("kannada") &&
-                !n.contains("malayalam") && !n.contains("bengali") && !n.contains("marathi") -> {
+            !hasExplicitRegionalName && panIndiaKidsMultiAudio.any { n.contains(it) } -> {
                 listOf("en", "hi", "ta", "te", "ml", "kn", "bn", "mr").forEach {
                     if (it !in base) base.add(it)
                 }
             }
-            southMultiAudio.any { n.contains(it) } -> {
+            !hasExplicitRegionalName && southMultiAudio.any { n.contains(it) } -> {
                 listOf("ta", "te", "ml", "kn", "hi", "en").forEach {
                     if (it !in base) base.add(it)
                 }

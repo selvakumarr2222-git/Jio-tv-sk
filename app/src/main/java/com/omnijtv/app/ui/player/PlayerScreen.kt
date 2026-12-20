@@ -1,5 +1,6 @@
 package com.omnijtv.app.ui.player
 
+import android.content.res.Configuration
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Button
@@ -64,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +96,7 @@ import com.omnijtv.app.ui.theme.scaledSp
 
 private enum class PlayerDrawerPanel {
     NONE,
+    OPTIONS_MENU,
     AUDIO_SUBTITLES,
     QUALITY_ASPECT
 }
@@ -127,6 +131,7 @@ fun PlayerScreen(
 ) {
     var activeDrawer by remember { mutableStateOf(PlayerDrawerPanel.NONE) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val channel = activeChannelWithEpg?.channel
 
     val computedResizeMode = PlayerTrackAndAspectHelper.resolveResizeMode(
@@ -252,7 +257,162 @@ fun PlayerScreen(
                 .safeDrawingPadding()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Modern Top Bar: Guide & Dial # strictly single-line pills; cross-language badge sits cleanly below
+                if (isLandscape) {
+                    // Ultra-compact Landscape HUD: keeps 85%+ of live video unobstructed
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onBackToHome,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.Surface.copy(alpha = 0.85f),
+                                contentColor = OmniColors.TextPrimary
+                            ),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(40.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Guide", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Guide", fontWeight = FontWeight.Bold, fontSize = scaledSp(13f), maxLines = 1, softWrap = false)
+                        }
+
+                        if (channel != null) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = OmniColors.Surface.copy(alpha = 0.82f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                                modifier = Modifier
+                                    .padding(horizontal = 10.dp)
+                                    .weight(1f, fill = false)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "#${channel.channelNumber}",
+                                        color = OmniColors.PrimaryGold,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = scaledSp(13f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        text = channel.name,
+                                        color = OmniColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = scaledSp(13.5f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = OmniColors.PrimaryGold
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onOpenDialpad()
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Dialpad, contentDescription = "Dial #", tint = OmniColors.OnPrimaryGold, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = OmniColors.Surface.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        activeDrawer = PlayerDrawerPanel.OPTIONS_MENU
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = "Player Options", tint = OmniColors.TextPrimary, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Slim single-row bottom transport pill
+                    if (channel != null) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            shape = RoundedCornerShape(50),
+                            color = OmniColors.Surface.copy(alpha = 0.86f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            shadowElevation = 10.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TransportPillButton(
+                                    icon = Icons.Rounded.KeyboardArrowDown,
+                                    label = "CH -",
+                                    isPrimary = false,
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onStepChannel(-1)
+                                    }
+                                )
+                                TransportPillButton(
+                                    icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    label = if (playbackState.isPlaying) "Pause" else "Play",
+                                    isPrimary = true,
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onTogglePlayPause()
+                                    }
+                                )
+                                TransportPillButton(
+                                    icon = Icons.Rounded.KeyboardArrowUp,
+                                    label = "CH +",
+                                    isPrimary = false,
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onStepChannel(1)
+                                    }
+                                )
+                                TransportPillButton(
+                                    icon = Icons.AutoMirrored.Rounded.List,
+                                    label = "Channels",
+                                    isPrimary = false,
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onOpenQuickDrawer()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                // Modern Portrait Top Bar: Guide & Dial # strictly single-line pills; cross-language badge sits cleanly below
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -516,6 +676,7 @@ fun PlayerScreen(
                         }
                     }
                 }
+                }
             }
         }
 
@@ -600,6 +761,46 @@ fun PlayerScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Compact Landscape Options / Settings Drawer
+        if (activeDrawer == PlayerDrawerPanel.OPTIONS_MENU && channel != null) {
+            PlayerOverlayDrawer(
+                title = "Player Settings",
+                onDismiss = { activeDrawer = PlayerDrawerPanel.NONE }
+            ) {
+                DrawerOptionRow(
+                    label = "Audio Language & Subtitles",
+                    selected = false,
+                    onClick = { activeDrawer = PlayerDrawerPanel.AUDIO_SUBTITLES }
+                )
+                DrawerOptionRow(
+                    label = "Picture Quality & Aspect Ratio (${preferences.aspectRatioMode.label.substringBefore(" (")})",
+                    selected = false,
+                    onClick = { activeDrawer = PlayerDrawerPanel.QUALITY_ASPECT }
+                )
+                DrawerOptionRow(
+                    label = if (channel.isFavorite) "Remove from Favorites" else "Add to Favorites",
+                    selected = channel.isFavorite,
+                    onClick = { onToggleFavorite(channel) }
+                )
+                DrawerOptionRow(
+                    label = "Dial Channel Number",
+                    selected = false,
+                    onClick = {
+                        activeDrawer = PlayerDrawerPanel.NONE
+                        onOpenDialpad()
+                    }
+                )
+                DrawerOptionRow(
+                    label = "Browse Channels",
+                    selected = false,
+                    onClick = {
+                        activeDrawer = PlayerDrawerPanel.NONE
+                        onOpenQuickDrawer()
+                    }
+                )
             }
         }
 
