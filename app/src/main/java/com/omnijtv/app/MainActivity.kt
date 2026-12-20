@@ -4,18 +4,22 @@ import android.app.PictureInPictureParams
 import android.app.UiModeManager
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.annotation.OptIn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
@@ -31,6 +35,7 @@ import com.omnijtv.app.ui.home.HomeScreen
 import com.omnijtv.app.ui.onboarding.OnboardingWizardScreen
 import com.omnijtv.app.ui.player.PlayerScreen
 import com.omnijtv.app.ui.settings.SettingsScreen
+import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.OmniJtvTheme
 import com.omnijtv.app.ui.viewmodel.AppScreen
 import com.omnijtv.app.ui.viewmodel.MainViewModel
@@ -50,7 +55,10 @@ class MainActivity : ComponentActivity() {
     @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
 
         val isTvDevice = detectTelevisionMode()
 
@@ -69,6 +77,8 @@ class MainActivity : ComponentActivity() {
             val hudVisible by viewModel.playerHudVisible.collectAsStateWithLifecycle()
             val quickDrawerOpen by viewModel.quickChannelDrawerOpen.collectAsStateWithLifecycle()
             val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+            val isSourceBusy by viewModel.isSourceBusy.collectAsStateWithLifecycle()
+            val otpSentForNumber by viewModel.otpSentForNumber.collectAsStateWithLifecycle()
 
             BackHandler(
                 enabled = dialerState.isTvOsdVisible ||
@@ -90,39 +100,51 @@ class MainActivity : ComponentActivity() {
                 isTablet = isTablet,
                 accessibilityScale = preferences.accessibilityScale
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(OmniColors.Background)
+                ) {
+                    val safeAreaModifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+
                     when (currentScreen) {
                         AppScreen.ONBOARDING -> {
-                            OnboardingWizardScreen(
-                                initialLanguage = preferences.appLanguage,
-                                initialQuality = preferences.defaultQuality,
-                                initialAudioPriority = preferences.audioPriorityOrder,
-                                onComplete = viewModel::completeOnboarding
-                            )
+                            Box(modifier = safeAreaModifier) {
+                                OnboardingWizardScreen(
+                                    initialLanguage = preferences.appLanguage,
+                                    initialQuality = preferences.defaultQuality,
+                                    initialAudioPriority = preferences.audioPriorityOrder,
+                                    onComplete = viewModel::completeOnboarding
+                                )
+                            }
                         }
 
                         AppScreen.HOME -> {
-                            HomeScreen(
-                                homeState = homeState,
-                                preferences = preferences,
-                                activeChannel = activeChannel,
-                                onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onSelectCategory = viewModel::selectCategory,
-                                onSearchQueryChange = viewModel::updateSearchQuery,
-                                onChangeLanguage = viewModel::setAppLanguage,
-                                onToggleUiMode = {
-                                    val nextMode = if (preferences.uiMode == UiMode.OMNI) {
-                                        UiMode.CLASSIC
-                                    } else {
-                                        UiMode.OMNI
-                                    }
-                                    viewModel.setUiMode(nextMode)
-                                },
-                                onOpenDialpad = viewModel::openTouchDialpad,
-                                onResumePlayer = { viewModel.navigateTo(AppScreen.PLAYER) },
-                                onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) }
-                            )
+                            Box(modifier = safeAreaModifier) {
+                                HomeScreen(
+                                    homeState = homeState,
+                                    preferences = preferences,
+                                    activeChannel = activeChannel,
+                                    onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onSelectCategory = viewModel::selectCategory,
+                                    onSearchQueryChange = viewModel::updateSearchQuery,
+                                    onChangeLanguage = viewModel::setAppLanguage,
+                                    onToggleUiMode = {
+                                        val nextMode = if (preferences.uiMode == UiMode.OMNI) {
+                                            UiMode.CLASSIC
+                                        } else {
+                                            UiMode.OMNI
+                                        }
+                                        viewModel.setUiMode(nextMode)
+                                    },
+                                    onOpenDialpad = viewModel::openTouchDialpad,
+                                    onResumePlayer = { viewModel.navigateTo(AppScreen.PLAYER) },
+                                    onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) }
+                                )
+                            }
                         }
 
                         AppScreen.PLAYER -> {
@@ -159,28 +181,36 @@ class MainActivity : ComponentActivity() {
                         }
 
                         AppScreen.SETTINGS -> {
-                            SettingsScreen(
-                                preferences = preferences,
-                                statusMessage = statusMessage,
-                                onDismissStatus = viewModel::clearStatusMessage,
-                                onSetUiMode = viewModel::setUiMode,
-                                onSetAccessibilityScale = viewModel::setAccessibilityScale,
-                                onSetAppLanguage = viewModel::setAppLanguage,
-                                onSetDefaultQuality = viewModel::setDefaultQuality,
-                                onSetAspectRatioMode = viewModel::setAspectRatioMode,
-                                onSetRemoteDpadMode = viewModel::setRemoteDpadMode,
-                                onSetInvertChannelDirection = viewModel::setInvertChannelDirection,
-                                onSetPreferHardwareDecoding = viewModel::setPreferHardwareDecoding,
-                                onSetShowEpg = viewModel::setShowEpg,
-                                onSetFreeToAirOnly = viewModel::setFreeToAirOnly,
-                                onSetAutoPlayLastChannel = viewModel::setAutoPlayLastChannel,
-                                onSetBufferProfile = viewModel::setBufferProfile,
-                                onSetMaxRetryCount = viewModel::setMaxRetryCount,
-                                onSetAudioPriority = viewModel::setAudioPriority,
-                                onImportM3u = viewModel::importM3uPlaylist,
-                                onResetCatalog = viewModel::resetBundledCatalog,
-                                onBack = { viewModel.navigateTo(AppScreen.HOME) }
-                            )
+                            Box(modifier = safeAreaModifier) {
+                                SettingsScreen(
+                                    preferences = preferences,
+                                    statusMessage = statusMessage,
+                                    isSourceBusy = isSourceBusy,
+                                    otpSentForNumber = otpSentForNumber,
+                                    onDismissStatus = viewModel::clearStatusMessage,
+                                    onSendJioOtp = viewModel::sendJioOtp,
+                                    onVerifyJioOtp = viewModel::verifyJioOtpAndSync,
+                                    onSyncJioTvGo = viewModel::syncJioTvGoPlaylist,
+                                    onSyncCustomM3uUrl = viewModel::syncCustomM3uUrl,
+                                    onSetUiMode = viewModel::setUiMode,
+                                    onSetAccessibilityScale = viewModel::setAccessibilityScale,
+                                    onSetAppLanguage = viewModel::setAppLanguage,
+                                    onSetDefaultQuality = viewModel::setDefaultQuality,
+                                    onSetAspectRatioMode = viewModel::setAspectRatioMode,
+                                    onSetRemoteDpadMode = viewModel::setRemoteDpadMode,
+                                    onSetInvertChannelDirection = viewModel::setInvertChannelDirection,
+                                    onSetPreferHardwareDecoding = viewModel::setPreferHardwareDecoding,
+                                    onSetShowEpg = viewModel::setShowEpg,
+                                    onSetFreeToAirOnly = viewModel::setFreeToAirOnly,
+                                    onSetAutoPlayLastChannel = viewModel::setAutoPlayLastChannel,
+                                    onSetBufferProfile = viewModel::setBufferProfile,
+                                    onSetMaxRetryCount = viewModel::setMaxRetryCount,
+                                    onSetAudioPriority = viewModel::setAudioPriority,
+                                    onImportM3u = viewModel::importM3uPlaylist,
+                                    onResetCatalog = viewModel::resetBundledCatalog,
+                                    onBack = { viewModel.navigateTo(AppScreen.HOME) }
+                                )
+                            }
                         }
                     }
 
@@ -188,7 +218,9 @@ class MainActivity : ComponentActivity() {
                     TvNumberDialerOsd(
                         state = dialerState,
                         activeLanguageFilter = preferences.appLanguage,
-                        modifier = Modifier.align(Alignment.TopEnd)
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .safeDrawingPadding()
                     )
 
                     // Phone / Tablet Elderly Touch Dialpad Modal

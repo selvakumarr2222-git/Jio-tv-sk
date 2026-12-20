@@ -22,10 +22,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -39,11 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.BufferProfile
+import com.omnijtv.app.core.model.ChannelSourceType
 import com.omnijtv.app.core.model.RemoteDpadMode
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
@@ -58,7 +63,13 @@ import com.omnijtv.app.ui.theme.scaledSp
 fun SettingsScreen(
     preferences: UserPreferences,
     statusMessage: String?,
+    isSourceBusy: Boolean,
+    otpSentForNumber: String?,
     onDismissStatus: () -> Unit,
+    onSendJioOtp: (serverUrl: String, mobileNumber: String) -> Unit,
+    onVerifyJioOtp: (serverUrl: String, mobileNumber: String, otp: String) -> Unit,
+    onSyncJioTvGo: (serverUrl: String) -> Unit,
+    onSyncCustomM3uUrl: (m3uUrl: String) -> Unit,
     onSetUiMode: (UiMode) -> Unit,
     onSetAccessibilityScale: (AccessibilityScale) -> Unit,
     onSetAppLanguage: (AppLanguage) -> Unit,
@@ -80,6 +91,14 @@ fun SettingsScreen(
     val isTv = LocalIsTv.current
     var showM3uDialog by remember { mutableStateOf(false) }
     var m3uDraft by remember { mutableStateOf("") }
+    var serverUrlInput by remember(preferences.jiotvGoServerUrl) {
+        mutableStateOf(preferences.jiotvGoServerUrl.ifBlank { "http://192.168.1.10:5001" })
+    }
+    var mobileInput by remember { mutableStateOf("") }
+    var otpInput by remember { mutableStateOf("") }
+    var customM3uUrlInput by remember(preferences.customM3uUrl) {
+        mutableStateOf(preferences.customM3uUrl)
+    }
 
     Column(
         modifier = Modifier
@@ -146,6 +165,160 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // 0. JioTV Account Sign-In & Live Channel Source
+            item {
+                val fieldColors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = OmniColors.PrimaryGold,
+                    unfocusedBorderColor = OmniColors.BorderSubtle,
+                    focusedTextColor = OmniColors.TextPrimary,
+                    unfocusedTextColor = OmniColors.TextPrimary,
+                    focusedContainerColor = OmniColors.Background,
+                    unfocusedContainerColor = OmniColors.Background
+                )
+                SettingsSectionCard(title = "JioTV Account & Live Channel Source") {
+                    val statusLabel = when (preferences.channelSourceType) {
+                        ChannelSourceType.JIOTV_GO -> if (preferences.isJioLoggedIn && preferences.jioPhoneLast4.isNotEmpty()) {
+                            "Active: JioTV Go (Signed in ••••${preferences.jioPhoneLast4})"
+                        } else {
+                            "Active: JioTV Go Server"
+                        }
+                        ChannelSourceType.CUSTOM_M3U -> "Active: Custom M3U Playlist"
+                        ChannelSourceType.DEMO -> "Active: Demo Test Streams (No Jio account linked)"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (preferences.channelSourceType == ChannelSourceType.DEMO) {
+                            OmniColors.PrimaryGold.copy(alpha = 0.16f)
+                        } else {
+                            OmniColors.AccentGreen.copy(alpha = 0.18f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (preferences.channelSourceType == ChannelSourceType.DEMO) OmniColors.PrimaryGold else OmniColors.AccentGreen
+                        )
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            color = OmniColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = scaledSp(14f)
+                        )
+                    }
+
+                    Text(
+                        text = "Official JioTV channels require logging in with your Jio account. Connect to your running JioTV Go server (same setup as Fenyx JTV) to sign in with OTP and stream live channels, or load any M3U playlist URL.",
+                        color = OmniColors.TextSecondary,
+                        fontSize = scaledSp(13.5f)
+                    )
+
+                    OutlinedTextField(
+                        value = serverUrlInput,
+                        onValueChange = { serverUrlInput = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("JioTV Go Server URL") },
+                        placeholder = { Text("http://192.168.1.10:5001") },
+                        colors = fieldColors
+                    )
+
+                    OutlinedTextField(
+                        value = mobileInput,
+                        onValueChange = { mobileInput = it.filter { ch -> ch.isDigit() }.take(10) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Jio Mobile Number (10 digits)") },
+                        placeholder = { Text("9876543210") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = fieldColors
+                    )
+
+                    if (otpSentForNumber != null) {
+                        OutlinedTextField(
+                            value = otpInput,
+                            onValueChange = { otpInput = it.filter { ch -> ch.isDigit() }.take(8) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("OTP Code") },
+                            placeholder = { Text("Enter SMS OTP") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = fieldColors
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (otpSentForNumber != null) {
+                            Button(
+                                onClick = {
+                                    onVerifyJioOtp(serverUrlInput, otpSentForNumber, otpInput)
+                                },
+                                enabled = !isSourceBusy && otpInput.length >= 4,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = OmniColors.AccentGreen,
+                                    contentColor = Color.Black
+                                )
+                            ) {
+                                Text("Verify OTP & Load Channels", fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                        Button(
+                            onClick = { onSendJioOtp(serverUrlInput, mobileInput) },
+                            enabled = !isSourceBusy && mobileInput.length == 10,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold
+                            )
+                        ) {
+                            Text(
+                                text = if (otpSentForNumber != null) "Resend OTP" else "Send Jio OTP",
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onSyncJioTvGo(serverUrlInput) },
+                            enabled = !isSourceBusy && serverUrlInput.isNotBlank(),
+                            border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
+                        ) {
+                            Text("Sync Existing Login", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = customM3uUrlInput,
+                        onValueChange = { customM3uUrlInput = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Or Custom M3U Playlist URL") },
+                        placeholder = { Text("https://example.com/playlist.m3u") },
+                        colors = fieldColors
+                    )
+                    Button(
+                        onClick = { onSyncCustomM3uUrl(customM3uUrlInput) },
+                        enabled = !isSourceBusy && customM3uUrlInput.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OmniColors.SecondaryCyan,
+                            contentColor = OmniColors.OnPrimaryGold
+                        )
+                    ) {
+                        Text("Load M3U URL", fontWeight = FontWeight.ExtraBold)
+                    }
+
+                    if (isSourceBusy) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(color = OmniColors.PrimaryGold)
+                            Text("Connecting & syncing channels...", color = OmniColors.TextSecondary)
+                        }
+                    }
+                }
+            }
+
             // 1. UI Mode & Elderly Accessibility
             item {
                 SettingsSectionCard(title = "Interface & Elderly Accessibility") {
@@ -397,7 +570,10 @@ fun SettingsScreen(
                         fontSize = scaledSp(14f)
                     )
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = { showM3uDialog = true },
                             colors = ButtonDefaults.buttonColors(
@@ -405,13 +581,13 @@ fun SettingsScreen(
                                 contentColor = OmniColors.OnPrimaryGold
                             )
                         ) {
-                            Text("Import M3U Playlist", fontWeight = FontWeight.ExtraBold)
+                            Text("Paste M3U Text", fontWeight = FontWeight.ExtraBold)
                         }
                         OutlinedButton(
                             onClick = onResetCatalog,
                             border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
                         ) {
-                            Text("Restore Default Channels", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                            Text("Restore Demo Channels", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

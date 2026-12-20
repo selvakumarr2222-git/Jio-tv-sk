@@ -65,5 +65,10 @@ data class UserPreferences(
     val lastWatchedChannelNumber: Int? = null,
     val bufferProfile: BufferProfile = BufferProfile.BALANCED,
     val maxRetryCount: Int = 5,
-    val accessibilityScale: AccessibilityScale = AccessibilityScale.LARGE
+    val accessibilityScale: AccessibilityScale = AccessibilityScale.LARGE,
+    val channelSourceType: ChannelSourceType = ChannelSourceType.DEMO,
+    val jiotvGoServerUrl: String = "",
+    val customM3uUrl: String = "",
+    val isJioLoggedIn: Boolean = false,
+    val jioPhoneLast4: String = ""
 )

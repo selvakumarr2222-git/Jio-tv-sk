@@ -9,6 +9,13 @@ enum class UiMode(val title: String, val subtitle: String) {
 }
 
 @Serializable
+enum class ChannelSourceType(val label: String) {
+    DEMO("Demo Test Streams"),
+    JIOTV_GO("JioTV Go Server"),
+    CUSTOM_M3U("Custom M3U Playlist")
+}
+
+@Serializable
 enum class VideoQuality(
     val label: String,
     val shortBadge: String,

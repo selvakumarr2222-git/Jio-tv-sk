@@ -10,12 +10,15 @@ import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.BufferProfile
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.ChannelCategory
+import com.omnijtv.app.core.model.ChannelSourceType
 import com.omnijtv.app.core.model.ChannelWithEpg
 import com.omnijtv.app.core.model.RemoteDpadMode
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
 import com.omnijtv.app.data.local.PreferencesRepository
+import com.omnijtv.app.data.remote.ApiResult
+import com.omnijtv.app.data.remote.JioTvGoClient
 import com.omnijtv.app.data.repository.ChannelRepository
 import com.omnijtv.app.player.AudioTrackOption
 import com.omnijtv.app.player.OmniPlayerManager
@@ -155,6 +158,12 @@ class MainViewModel(
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _isSourceBusy = MutableStateFlow(false)
+    val isSourceBusy: StateFlow<Boolean> = _isSourceBusy.asStateFlow()
+
+    private val _otpSentForNumber = MutableStateFlow<String?>(null)
+    val otpSentForNumber: StateFlow<String?> = _otpSentForNumber.asStateFlow()
 
     private var dialerTimeoutJob: Job? = null
     private var hudAutoHideJob: Job? = null
@@ -557,13 +566,117 @@ class MainViewModel(
         preferencesRepository.setAccessibilityScale(scale)
     }
 
+    fun sendJioOtp(serverUrl: String, mobileNumber: String) {
+        viewModelScope.launch {
+            _isSourceBusy.value = true
+            when (val result = JioTvGoClient.sendOtp(serverUrl, mobileNumber)) {
+                is ApiResult.Success -> {
+                    val clean = mobileNumber.filter { it.isDigit() }
+                    _otpSentForNumber.value = clean
+                    preferencesRepository.setJioTvGoConfig(
+                        serverUrl = JioTvGoClient.normalizeServerUrl(serverUrl),
+                        loggedIn = false
+                    )
+                    _statusMessage.value = "OTP sent to Jio number ending in ${clean.takeLast(4)}. Enter it below to complete sign-in."
+                }
+                is ApiResult.Error -> {
+                    _statusMessage.value = "Could not send OTP: ${result.message}"
+                }
+            }
+            _isSourceBusy.value = false
+        }
+    }
+
+    fun verifyJioOtpAndSync(serverUrl: String, mobileNumber: String, otp: String) {
+        viewModelScope.launch {
+            _isSourceBusy.value = true
+            val normalizedUrl = JioTvGoClient.normalizeServerUrl(serverUrl)
+            when (val verify = JioTvGoClient.verifyOtp(normalizedUrl, mobileNumber, otp)) {
+                is ApiResult.Success -> {
+                    val last4 = mobileNumber.filter { it.isDigit() }.takeLast(4)
+                    _otpSentForNumber.value = null
+                    preferencesRepository.setJioTvGoConfig(
+                        serverUrl = normalizedUrl,
+                        loggedIn = true,
+                        phoneLast4 = last4
+                    )
+                    when (val playlist = JioTvGoClient.fetchJioTvGoPlaylist(normalizedUrl)) {
+                        is ApiResult.Success -> {
+                            val count = channelRepository.importM3uPlaylist(playlist.data)
+                            _statusMessage.value = if (count > 0) {
+                                "Signed in! Synced $count live channels from JioTV Go with exact JioTV+ numbers."
+                            } else {
+                                "Signed in, but playlist returned no valid channels. Tap Sync Channels to retry."
+                            }
+                        }
+                        is ApiResult.Error -> {
+                            _statusMessage.value = "Signed in, but channel sync failed: ${playlist.message}"
+                        }
+                    }
+                }
+                is ApiResult.Error -> {
+                    _statusMessage.value = "OTP verification failed: ${verify.message}"
+                }
+            }
+            _isSourceBusy.value = false
+        }
+    }
+
+    fun syncJioTvGoPlaylist(serverUrl: String) {
+        viewModelScope.launch {
+            _isSourceBusy.value = true
+            val normalizedUrl = JioTvGoClient.normalizeServerUrl(serverUrl)
+            when (val result = JioTvGoClient.fetchJioTvGoPlaylist(normalizedUrl)) {
+                is ApiResult.Success -> {
+                    val count = channelRepository.importM3uPlaylist(result.data)
+                    if (count > 0) {
+                        preferencesRepository.setJioTvGoConfig(
+                            serverUrl = normalizedUrl,
+                            loggedIn = true
+                        )
+                        _statusMessage.value = "Synced $count live channels from JioTV Go!"
+                    } else {
+                        _statusMessage.value = "Connected, but no valid #EXTINF channels found. Please sign in with OTP first."
+                    }
+                }
+                is ApiResult.Error -> {
+                    _statusMessage.value = "JioTV Go sync failed: ${result.message}"
+                }
+            }
+            _isSourceBusy.value = false
+        }
+    }
+
+    fun syncCustomM3uUrl(m3uUrl: String) {
+        viewModelScope.launch {
+            _isSourceBusy.value = true
+            val normalizedUrl = JioTvGoClient.normalizeServerUrl(m3uUrl)
+            when (val result = JioTvGoClient.fetchUrlText(normalizedUrl)) {
+                is ApiResult.Success -> {
+                    val count = channelRepository.importM3uPlaylist(result.data)
+                    if (count > 0) {
+                        preferencesRepository.setCustomM3uSource(normalizedUrl)
+                        _statusMessage.value = "Loaded $count channels from M3U URL (JioTV+ numbers preserved)."
+                    } else {
+                        _statusMessage.value = "URL loaded, but no valid #EXTINF channels were found."
+                    }
+                }
+                is ApiResult.Error -> {
+                    _statusMessage.value = "M3U URL sync failed: ${result.message}"
+                }
+            }
+            _isSourceBusy.value = false
+        }
+    }
+
     fun importM3uPlaylist(m3uContent: String) {
         viewModelScope.launch {
             val imported = channelRepository.importM3uPlaylist(m3uContent)
-            _statusMessage.value = if (imported > 0) {
-                "Imported $imported channels with exact JioTV+ numbers preserved."
+            if (imported > 0) {
+                preferencesRepository.setChannelSourceType(ChannelSourceType.CUSTOM_M3U)
+                _statusMessage.value = "Imported $imported channels with exact JioTV+ numbers preserved."
             } else {
-                "No valid #EXTINF channels found in playlist."
+                _statusMessage.value = "No valid #EXTINF channels found in playlist."
             }
         }
     }
@@ -571,7 +684,8 @@ class MainViewModel(
     fun resetBundledCatalog() {
         viewModelScope.launch {
             channelRepository.resetToBundledCatalog()
-            _statusMessage.value = "Restored bundled JioTV+ channel catalog."
+            preferencesRepository.setChannelSourceType(ChannelSourceType.DEMO)
+            _statusMessage.value = "Restored bundled demo test channels."
         }
     }
 

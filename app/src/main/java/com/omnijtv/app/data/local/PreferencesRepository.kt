@@ -12,6 +12,7 @@ import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.BufferProfile
+import com.omnijtv.app.core.model.ChannelSourceType
 import com.omnijtv.app.core.model.RemoteDpadMode
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
@@ -40,6 +41,11 @@ class PreferencesRepository(private val context: Context) {
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val MAX_RETRY_COUNT = intPreferencesKey("max_retry_count")
         val ACCESSIBILITY_SCALE = stringPreferencesKey("accessibility_scale")
+        val CHANNEL_SOURCE_TYPE = stringPreferencesKey("channel_source_type")
+        val JIOTV_GO_SERVER_URL = stringPreferencesKey("jiotv_go_server_url")
+        val CUSTOM_M3U_URL = stringPreferencesKey("custom_m3u_url")
+        val IS_JIO_LOGGED_IN = booleanPreferencesKey("is_jio_logged_in")
+        val JIO_PHONE_LAST4 = stringPreferencesKey("jio_phone_last4")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -64,7 +70,12 @@ class PreferencesRepository(private val context: Context) {
             lastWatchedChannelNumber = prefs[Keys.LAST_CHANNEL_NUMBER],
             bufferProfile = enumOrDefault(prefs[Keys.BUFFER_PROFILE], BufferProfile.BALANCED),
             maxRetryCount = prefs[Keys.MAX_RETRY_COUNT] ?: 5,
-            accessibilityScale = enumOrDefault(prefs[Keys.ACCESSIBILITY_SCALE], AccessibilityScale.LARGE)
+            accessibilityScale = enumOrDefault(prefs[Keys.ACCESSIBILITY_SCALE], AccessibilityScale.LARGE),
+            channelSourceType = enumOrDefault(prefs[Keys.CHANNEL_SOURCE_TYPE], ChannelSourceType.DEMO),
+            jiotvGoServerUrl = prefs[Keys.JIOTV_GO_SERVER_URL].orEmpty(),
+            customM3uUrl = prefs[Keys.CUSTOM_M3U_URL].orEmpty(),
+            isJioLoggedIn = prefs[Keys.IS_JIO_LOGGED_IN] ?: false,
+            jioPhoneLast4 = prefs[Keys.JIO_PHONE_LAST4].orEmpty()
         )
     }
 
@@ -98,6 +109,22 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setBufferProfile(profile: BufferProfile) = update { it[Keys.BUFFER_PROFILE] = profile.name }
     suspend fun setMaxRetryCount(count: Int) = update { it[Keys.MAX_RETRY_COUNT] = count.coerceIn(0, 15) }
     suspend fun setAccessibilityScale(scale: AccessibilityScale) = update { it[Keys.ACCESSIBILITY_SCALE] = scale.name }
+    suspend fun setJioTvGoConfig(serverUrl: String, loggedIn: Boolean, phoneLast4: String = "") = update {
+        it[Keys.JIOTV_GO_SERVER_URL] = serverUrl.trim()
+        it[Keys.IS_JIO_LOGGED_IN] = loggedIn
+        if (phoneLast4.isNotEmpty()) it[Keys.JIO_PHONE_LAST4] = phoneLast4
+        if (loggedIn) it[Keys.CHANNEL_SOURCE_TYPE] = ChannelSourceType.JIOTV_GO.name
+    }
+    suspend fun setCustomM3uSource(m3uUrl: String) = update {
+        it[Keys.CUSTOM_M3U_URL] = m3uUrl.trim()
+        it[Keys.CHANNEL_SOURCE_TYPE] = ChannelSourceType.CUSTOM_M3U.name
+    }
+    suspend fun setChannelSourceType(sourceType: ChannelSourceType) = update {
+        it[Keys.CHANNEL_SOURCE_TYPE] = sourceType.name
+        if (sourceType == ChannelSourceType.DEMO) {
+            it[Keys.IS_JIO_LOGGED_IN] = false
+        }
+    }
 
     private suspend fun update(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         context.dataStore.edit { block(it) }

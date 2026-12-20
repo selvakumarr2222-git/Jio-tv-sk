@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -237,7 +238,9 @@ fun PlayerScreen(
             visible = hudVisible && !quickChannelDrawerOpen,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 // Top gradient bar
@@ -436,7 +439,11 @@ fun PlayerScreen(
                 color = OmniColors.Surface.copy(alpha = 0.96f),
                 border = BorderStroke(2.dp, OmniColors.PrimaryGold)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(
+                    modifier = Modifier
+                        .safeDrawingPadding()
+                        .padding(16.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -638,7 +645,11 @@ private fun PlayerOverlayDrawer(
             color = OmniColors.Surface,
             border = BorderStroke(2.dp, OmniColors.PrimaryGold)
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+            Column(
+                modifier = Modifier
+                    .safeDrawingPadding()
+                    .padding(20.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
