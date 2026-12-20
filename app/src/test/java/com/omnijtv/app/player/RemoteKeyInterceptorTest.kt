@@ -68,4 +68,18 @@ class RemoteKeyInterceptorTest {
         )
         assertEquals(RemoteAction.DigitPressed(4), digit)
     }
+
+    @Test
+    fun `numeric keys pass through untouched when a text input field is focused`() {
+        val digit = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_4,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = false,
+            hasActiveDialerDigits = false,
+            isTextInputFocused = true
+        )
+        assertEquals(RemoteAction.None, digit)
+    }
 }

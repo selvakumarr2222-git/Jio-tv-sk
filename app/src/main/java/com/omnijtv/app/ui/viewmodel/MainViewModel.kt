@@ -165,6 +165,8 @@ class MainViewModel(
     private val _otpSentForNumber = MutableStateFlow<String?>(null)
     val otpSentForNumber: StateFlow<String?> = _otpSentForNumber.asStateFlow()
 
+    private val _isTextInputFocused = MutableStateFlow(false)
+
     private var dialerTimeoutJob: Job? = null
     private var hudAutoHideJob: Job? = null
     private var didAttemptStartupAutoPlay = false
@@ -404,8 +406,16 @@ class MainViewModel(
 
     // region Remote Control Key Interception
 
+    fun setTextInputFocused(focused: Boolean) {
+        _isTextInputFocused.value = focused
+    }
+
     fun handleKeyEvent(keyCode: Int, action: Int): Boolean {
-        if (_currentScreen.value == AppScreen.ONBOARDING) return false
+        // Never hijack soft/hardware keyboard keys during Onboarding, Settings, or while typing in a text field
+        val screen = _currentScreen.value
+        if (screen == AppScreen.ONBOARDING || screen == AppScreen.SETTINGS || _isTextInputFocused.value) {
+            return false
+        }
 
         val prefs = preferences.value
         val mapped = RemoteKeyInterceptor.mapKeyEvent(
@@ -413,8 +423,9 @@ class MainViewModel(
             action = action,
             dpadMode = prefs.remoteDpadMode,
             invertChannelDirection = prefs.invertChannelDirection,
-            isPlayerFullscreen = _currentScreen.value == AppScreen.PLAYER && !_quickChannelDrawerOpen.value,
-            hasActiveDialerDigits = _dialerState.value.digits.isNotEmpty()
+            isPlayerFullscreen = screen == AppScreen.PLAYER && !_quickChannelDrawerOpen.value,
+            hasActiveDialerDigits = _dialerState.value.digits.isNotEmpty(),
+            isTextInputFocused = _isTextInputFocused.value
         )
 
         return when (mapped) {

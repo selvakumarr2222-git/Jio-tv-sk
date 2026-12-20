@@ -30,9 +30,13 @@ object RemoteKeyInterceptor {
         dpadMode: RemoteDpadMode,
         invertChannelDirection: Boolean,
         isPlayerFullscreen: Boolean,
-        hasActiveDialerDigits: Boolean
+        hasActiveDialerDigits: Boolean,
+        isTextInputFocused: Boolean = false
     ): RemoteAction {
         if (action != KeyEvent.ACTION_DOWN) return RemoteAction.None
+
+        // Never intercept digits/keys while the user is typing into a text field (phone number, OTP, search, URL)
+        if (isTextInputFocused) return RemoteAction.None
 
         // 1. Global numeric input (works both while browsing and during fullscreen playback)
         val digit = keyCodeToDigit(keyCode)

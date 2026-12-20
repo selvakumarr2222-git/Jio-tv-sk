@@ -92,7 +92,7 @@ fun SettingsScreen(
     var showM3uDialog by remember { mutableStateOf(false) }
     var m3uDraft by remember { mutableStateOf("") }
     var serverUrlInput by remember(preferences.jiotvGoServerUrl) {
-        mutableStateOf(preferences.jiotvGoServerUrl.ifBlank { "http://192.168.1.10:5001" })
+        mutableStateOf(preferences.jiotvGoServerUrl)
     }
     var mobileInput by remember { mutableStateOf("") }
     var otpInput by remember { mutableStateOf("") }
@@ -131,13 +131,20 @@ fun SettingsScreen(
         }
 
         if (statusMessage != null) {
+            val isErrorBanner = statusMessage.contains("could not", ignoreCase = true) ||
+                statusMessage.contains("failed", ignoreCase = true) ||
+                statusMessage.contains("no valid", ignoreCase = true) ||
+                statusMessage.contains("error", ignoreCase = true)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = OmniColors.SurfaceElevated,
-                border = BorderStroke(1.5.dp, OmniColors.AccentGreen)
+                border = BorderStroke(
+                    1.5.dp,
+                    if (isErrorBanner) OmniColors.DangerRed else OmniColors.AccentGreen
+                )
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -172,6 +179,11 @@ fun SettingsScreen(
                     unfocusedBorderColor = OmniColors.BorderSubtle,
                     focusedTextColor = OmniColors.TextPrimary,
                     unfocusedTextColor = OmniColors.TextPrimary,
+                    focusedPlaceholderColor = OmniColors.TextMuted,
+                    unfocusedPlaceholderColor = OmniColors.TextMuted,
+                    focusedLabelColor = OmniColors.PrimaryGold,
+                    unfocusedLabelColor = OmniColors.TextSecondary,
+                    cursorColor = OmniColors.PrimaryGold,
                     focusedContainerColor = OmniColors.Background,
                     unfocusedContainerColor = OmniColors.Background
                 )
@@ -218,8 +230,27 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("JioTV Go Server URL") },
-                        placeholder = { Text("http://192.168.1.10:5001") },
+                        placeholder = { Text("http://127.0.0.1:5001 or http://192.168.x.x:5001") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         colors = fieldColors
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { serverUrlInput = "http://127.0.0.1:5001" },
+                            border = BorderStroke(1.dp, OmniColors.SecondaryCyan)
+                        ) {
+                            Text("Use This Phone (127.0.0.1:5001)", color = OmniColors.TextPrimary, fontSize = scaledSp(13f))
+                        }
+                    }
+
+                    Text(
+                        text = "Tip: A JioTV Go server must already be running at that address (for example in Termux on this phone at 127.0.0.1:5001, or on a PC/TV box on the same Wi-Fi — mobile data/VPN cannot reach a home 192.168.x.x IP).",
+                        color = OmniColors.TextMuted,
+                        fontSize = scaledSp(12.5f)
                     )
 
                     OutlinedTextField(
@@ -228,8 +259,8 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Jio Mobile Number (10 digits)") },
-                        placeholder = { Text("9876543210") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        placeholder = { Text("Enter 10-digit Jio number") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         colors = fieldColors
                     )
 
@@ -266,7 +297,7 @@ fun SettingsScreen(
                         }
                         Button(
                             onClick = { onSendJioOtp(serverUrlInput, mobileInput) },
-                            enabled = !isSourceBusy && mobileInput.length == 10,
+                            enabled = !isSourceBusy && serverUrlInput.isNotBlank() && mobileInput.length == 10,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold

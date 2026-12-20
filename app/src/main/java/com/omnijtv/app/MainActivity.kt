@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onSelectCategory = viewModel::selectCategory,
                                     onSearchQueryChange = viewModel::updateSearchQuery,
+                                    onSearchFocusChange = viewModel::setTextInputFocused,
                                     onChangeLanguage = viewModel::setAppLanguage,
                                     onToggleUiMode = {
                                         val nextMode = if (preferences.uiMode == UiMode.OMNI) {

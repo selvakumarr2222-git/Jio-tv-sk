@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +72,7 @@ fun HomeScreen(
     onToggleFavorite: (Channel) -> Unit,
     onSelectCategory: (ChannelCategory) -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSearchFocusChange: (Boolean) -> Unit = {},
     onChangeLanguage: (AppLanguage) -> Unit,
     onToggleUiMode: () -> Unit,
     onOpenDialpad: () -> Unit,
@@ -398,7 +400,9 @@ fun HomeScreen(
                         value = homeState.searchQuery,
                         onValueChange = onSearchQueryChange,
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { onSearchFocusChange(it.isFocused) },
                         shape = RoundedCornerShape(14.dp),
                         leadingIcon = {
                             Icon(Icons.Rounded.Search, contentDescription = null, tint = OmniColors.TextMuted)
