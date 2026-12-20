@@ -14,7 +14,7 @@ class AppContainer(application: Application) {
             application,
             OmniJtvDatabase::class.java,
             "omni_jtv_db"
-        ).build()
+        ).fallbackToDestructiveMigration().build()
     }
 
     private val seedDataLoader: SeedDataLoader by lazy {

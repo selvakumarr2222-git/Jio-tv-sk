@@ -20,7 +20,10 @@ data class ChannelEntity(
     val isUhd4k: Boolean,
     val isFreeToAir: Boolean,
     val isFavorite: Boolean,
-    val availableAudioLanguages: String
+    val availableAudioLanguages: String,
+    val mimeType: String = "",
+    val drmLicenseType: String = "",
+    val drmLicenseUrl: String = ""
 ) {
     fun toDomain(): Channel = Channel(
         id = id,
@@ -38,7 +41,10 @@ data class ChannelEntity(
             .split(",")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-            .ifEmpty { listOf("orig") }
+            .ifEmpty { listOf("orig") },
+        mimeType = mimeType,
+        drmLicenseType = drmLicenseType,
+        drmLicenseUrl = drmLicenseUrl
     )
 
     companion object {
@@ -54,7 +60,10 @@ data class ChannelEntity(
             isUhd4k = channel.isUhd4k,
             isFreeToAir = channel.isFreeToAir,
             isFavorite = channel.isFavorite,
-            availableAudioLanguages = channel.availableAudioLanguages.joinToString(",")
+            availableAudioLanguages = channel.availableAudioLanguages.joinToString(","),
+            mimeType = channel.mimeType,
+            drmLicenseType = channel.drmLicenseType,
+            drmLicenseUrl = channel.drmLicenseUrl
         )
     }
 }

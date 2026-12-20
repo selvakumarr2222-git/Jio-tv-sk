@@ -15,7 +15,10 @@ data class Channel(
     val isUhd4k: Boolean = false,
     val isFreeToAir: Boolean = true,
     val isFavorite: Boolean = false,
-    val availableAudioLanguages: List<String> = listOf("orig")
+    val availableAudioLanguages: List<String> = listOf("orig"),
+    val mimeType: String = "",
+    val drmLicenseType: String = "",
+    val drmLicenseUrl: String = ""
 ) {
     val qualityBadge: String?
         get() = when {

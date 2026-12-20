@@ -24,45 +24,78 @@ object M3uParser {
 
         val result = mutableListOf<Channel>()
         var pendingMeta: ExtInfMeta? = null
+        var pendingManifestType = ""
+        var pendingLicenseType = ""
+        var pendingLicenseKey = ""
         var fallbackCounter = 1001
 
         for (line in lines) {
-            if (line.startsWith("#EXTINF:", ignoreCase = true)) {
-                pendingMeta = parseExtInf(line)
-            } else if (!line.startsWith("#") && pendingMeta != null) {
-                val meta = pendingMeta
-                val canonicalId = mapper.resolveCanonicalId(meta.tvgId, meta.name)
-                val number = mapper.resolveChannelNumber(
-                    canonicalId = canonicalId,
-                    channelName = meta.name,
-                    fallbackSeed = fallbackCounter
-                )
-                if (!mapper.isExactMapped(canonicalId)) {
-                    fallbackCounter = number + 1
+            when {
+                line.startsWith("#EXTINF:", ignoreCase = true) -> {
+                    pendingMeta = parseExtInf(line)
+                    pendingManifestType = ""
+                    pendingLicenseType = ""
+                    pendingLicenseKey = ""
                 }
-
-                val is4k = meta.name.contains("4K", ignoreCase = true) ||
-                    meta.name.contains("UHD", ignoreCase = true) ||
-                    meta.name.contains("2160", ignoreCase = true)
-                val isHd = is4k || meta.name.contains("HD", ignoreCase = true)
-
-                result += Channel(
-                    id = canonicalId,
-                    channelNumber = number,
-                    name = meta.name,
-                    logoUrl = meta.tvgLogo,
-                    streamUrl = line,
-                    language = inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name),
-                    category = inferCategory(meta.tvgType.ifBlank { meta.groupTitle }),
-                    isHd = isHd,
-                    isUhd4k = is4k,
-                    isFreeToAir = !meta.groupTitle.contains("pay", ignoreCase = true),
-                    isFavorite = canonicalId in existingFavorites,
-                    availableAudioLanguages = listOf(
-                        inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name).isoCode
+                line.startsWith("#KODIPROP:", ignoreCase = true) -> {
+                    val prop = line.substringAfter(':', "").trim()
+                    val key = prop.substringBefore('=', "").trim().lowercase()
+                    val value = prop.substringAfter('=', "").trim()
+                    when (key) {
+                        "inputstream.adaptive.manifest_type" -> pendingManifestType = value.lowercase()
+                        "inputstream.adaptive.license_type" -> pendingLicenseType = value
+                        "inputstream.adaptive.license_key" -> pendingLicenseKey = value
+                    }
+                }
+                !line.startsWith("#") && pendingMeta != null -> {
+                    val meta = pendingMeta
+                    val canonicalId = mapper.resolveCanonicalId(meta.tvgId, meta.name)
+                    val number = mapper.resolveChannelNumber(
+                        canonicalId = canonicalId,
+                        channelName = meta.name,
+                        fallbackSeed = fallbackCounter
                     )
-                )
-                pendingMeta = null
+                    if (!mapper.isExactMapped(canonicalId)) {
+                        fallbackCounter = number + 1
+                    }
+
+                    val is4k = meta.name.contains("4K", ignoreCase = true) ||
+                        meta.name.contains("UHD", ignoreCase = true) ||
+                        meta.name.contains("2160", ignoreCase = true)
+                    val isHd = is4k || meta.name.contains("HD", ignoreCase = true)
+
+                    val resolvedMime = when {
+                        pendingManifestType == "mpd" || line.contains("/live/mpd/", true) || line.contains(".mpd", true) ->
+                            "application/dash+xml"
+                        pendingManifestType == "hls" || line.contains(".m3u8", true) || line.contains("/live/", true) ->
+                            "application/x-mpegURL"
+                        else -> ""
+                    }
+
+                    result += Channel(
+                        id = canonicalId,
+                        channelNumber = number,
+                        name = meta.name,
+                        logoUrl = meta.tvgLogo,
+                        streamUrl = line,
+                        language = inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name),
+                        category = inferCategory(meta.tvgType.ifBlank { meta.groupTitle }),
+                        isHd = isHd,
+                        isUhd4k = is4k,
+                        isFreeToAir = !meta.groupTitle.contains("pay", ignoreCase = true),
+                        isFavorite = canonicalId in existingFavorites,
+                        availableAudioLanguages = listOf(
+                            inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name).isoCode
+                        ),
+                        mimeType = resolvedMime,
+                        drmLicenseType = pendingLicenseType,
+                        drmLicenseUrl = pendingLicenseKey
+                    )
+                    pendingMeta = null
+                    pendingManifestType = ""
+                    pendingLicenseType = ""
+                    pendingLicenseKey = ""
+                }
             }
         }
         return result.sortedBy { it.channelNumber }

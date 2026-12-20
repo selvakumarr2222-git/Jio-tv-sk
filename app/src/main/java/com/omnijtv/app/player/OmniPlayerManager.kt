@@ -6,15 +6,19 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.omnijtv.app.core.model.AppLanguage
@@ -98,7 +102,16 @@ class OmniPlayerManager(private val context: Context) {
 
         val loadControl = buildLoadControl(preferences.bufferProfile)
 
+        // Enable cross-protocol redirects (http://127.0.0.1:5001 -> https://cdn...) required by JioTV Go
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(httpDataSourceFactory)
+
         return ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
             .build()
@@ -174,14 +187,40 @@ class OmniPlayerManager(private val context: Context) {
             audioPriorityOrder = preferences.audioPriorityOrder
         )
 
-        val mediaItem = MediaItem.Builder()
-            .setUri(Uri.parse(channel.streamUrl))
-            .setMediaId(channel.id)
-            .build()
+        val mediaItem = buildMediaItem(channel)
 
         player.setMediaItem(mediaItem)
         player.prepare()
         player.playWhenReady = true
+    }
+
+    private fun buildMediaItem(channel: Channel): MediaItem {
+        val builder = MediaItem.Builder()
+            .setUri(Uri.parse(channel.streamUrl))
+            .setMediaId(channel.id)
+
+        val urlLower = channel.streamUrl.lowercase()
+        val resolvedMime = when {
+            channel.mimeType.isNotBlank() -> channel.mimeType
+            urlLower.contains("/live/mpd/") || urlLower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+            urlLower.contains(".m3u8") || urlLower.contains("/live/") || urlLower.contains("/render.m3u8") ->
+                MimeTypes.APPLICATION_M3U8
+            else -> ""
+        }
+        if (resolvedMime.isNotBlank()) {
+            builder.setMimeType(resolvedMime)
+        }
+
+        if (channel.drmLicenseUrl.isNotBlank() &&
+            (channel.drmLicenseType.contains("widevine", ignoreCase = true) || resolvedMime == MimeTypes.APPLICATION_MPD)
+        ) {
+            val drmConfig = MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                .setLicenseUri(channel.drmLicenseUrl)
+                .build()
+            builder.setDrmConfiguration(drmConfig)
+        }
+
+        return builder.build()
     }
 
     fun setSessionQualityOverride(quality: VideoQuality?) {
@@ -355,12 +394,13 @@ class OmniPlayerManager(private val context: Context) {
         override fun onPlayerError(error: PlaybackException) {
             val attempt = _playbackState.value.retryAttempt + 1
             val maxRetries = currentPreferences.maxRetryCount
+            val errorDetail = buildErrorDetail(error)
             if (attempt <= maxRetries && currentChannel != null) {
                 _playbackState.update {
                     it.copy(
                         isBuffering = true,
                         retryAttempt = attempt,
-                        errorMessage = "Reconnecting stream (attempt $attempt/$maxRetries)..."
+                        errorMessage = "Reconnecting ($attempt/$maxRetries)...\n$errorDetail"
                     )
                 }
                 retryJob?.cancel()
@@ -369,7 +409,7 @@ class OmniPlayerManager(private val context: Context) {
                     delay(backoffMs)
                     val player = exoPlayer ?: return@launch
                     val channel = currentChannel ?: return@launch
-                    player.setMediaItem(MediaItem.fromUri(Uri.parse(channel.streamUrl)))
+                    player.setMediaItem(buildMediaItem(channel))
                     player.prepare()
                     player.playWhenReady = true
                 }
@@ -377,11 +417,22 @@ class OmniPlayerManager(private val context: Context) {
                 _playbackState.update {
                     it.copy(
                         isBuffering = false,
-                        errorMessage = "Stream unavailable (${error.errorCodeName}). Press Retry or switch channels."
+                        errorMessage = "Stream unavailable.\n$errorDetail\nPress Retry or switch channels."
                     )
                 }
             }
         }
+    }
+
+    private fun buildErrorDetail(error: PlaybackException): String {
+        val cause = error.cause
+        val httpHint = if (cause is HttpDataSource.InvalidResponseCodeException) {
+            val suffix = if (cause.responseCode == 403) " (try turning off VPN if geo-blocked)" else ""
+            "HTTP ${cause.responseCode}$suffix"
+        } else {
+            cause?.message?.take(120).orEmpty()
+        }
+        return if (httpHint.isNotBlank()) "${error.errorCodeName}: $httpHint" else error.errorCodeName
     }
 
     private fun formatAudioLabel(format: Format, lang: String, index: Int): String {

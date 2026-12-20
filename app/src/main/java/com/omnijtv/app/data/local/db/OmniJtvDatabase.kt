@@ -46,7 +46,7 @@ interface EpgDao {
 
 @Database(
     entities = [ChannelEntity::class, EpgEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class OmniJtvDatabase : RoomDatabase() {
