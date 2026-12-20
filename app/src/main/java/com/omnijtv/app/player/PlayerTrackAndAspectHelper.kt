@@ -56,14 +56,20 @@ object PlayerTrackAndAspectHelper {
 
     /**
      * Resolves Media3 AspectRatioFrameLayout resize mode.
-     * In AUTO mode, 16:9 HD/4K content fills widescreen displays cleanly without thin bars,
-     * while legacy 4:3 PAL SD streams (ratio <= 1.45) remain properly proportioned via FIT.
+     * In AUTO mode:
+     * - Legacy 4:3 PAL/NTSC SD streams (ratio <= 1.45) always use FIT so geometry never stretches.
+     * - Widescreen 16:9 HD/4K streams use ZOOM ONLY when the container aspect ratio closely matches
+     *   (within 15%, e.g., 16:9 Android TVs) so tiny edge bars disappear without cropping tickers.
+     * - On portrait phones or ultra-wide 20:9+ displays where zooming would heavily crop the frame,
+     *   AUTO cleanly uses FIT so the entire broadcast stays visible.
      */
     fun resolveResizeMode(
         mode: AspectRatioMode,
         videoWidth: Int,
         videoHeight: Int,
-        pixelWidthHeightRatio: Float = 1f
+        pixelWidthHeightRatio: Float = 1f,
+        containerWidth: Int = 0,
+        containerHeight: Int = 0
     ): Int {
         return when (mode) {
             AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -73,15 +79,22 @@ object PlayerTrackAndAspectHelper {
                 if (videoWidth <= 0 || videoHeight <= 0) {
                     AspectRatioFrameLayout.RESIZE_MODE_FIT
                 } else {
-                    val trueRatio = (videoWidth.toFloat() * pixelWidthHeightRatio) / videoHeight.toFloat()
-                    if (trueRatio <= 1.45f) {
+                    val videoRatio = (videoWidth.toFloat() * pixelWidthHeightRatio) / videoHeight.toFloat()
+                    when {
                         // Legacy PAL/NTSC 4:3 SD: preserve geometry without stretching
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    } else if (trueRatio in 1.65f..1.90f) {
-                        // Standard 16:9 HD / 4K UHD: fill 16:9 panels cleanly
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    } else {
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        videoRatio <= 1.45f -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        // If container size is known, only zoom when ratios are closely matched (<= 15% crop)
+                        containerWidth > 0 && containerHeight > 0 -> {
+                            val containerRatio = containerWidth.toFloat() / containerHeight.toFloat()
+                            val mismatch = maxOf(videoRatio / containerRatio, containerRatio / videoRatio)
+                            if (videoRatio in 1.65f..1.90f && containerRatio >= 1.50f && mismatch <= 1.15f) {
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            } else {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                        }
+                        // Fallback when container size isn't measured yet
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
                 }
             }

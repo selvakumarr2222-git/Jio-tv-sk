@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -65,10 +66,10 @@ fun OmniGridUi(
             start = if (isTv) 28.dp else 12.dp,
             end = if (isTv) 28.dp else 12.dp,
             top = 8.dp,
-            bottom = 96.dp
+            bottom = 24.dp
         ),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         items(channels, key = { it.channel.id }) { item ->
             val channel = item.channel
@@ -80,7 +81,7 @@ fun OmniGridUi(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
+                        .padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
@@ -92,24 +93,23 @@ fun OmniGridUi(
                             number = channel.channelNumber,
                             highlighted = channel.id == activeChannelId
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            channel.qualityBadge?.let { QualityBadgePill(it) }
-                            IconButton(
-                                onClick = { onToggleFavorite(channel) }
-                            ) {
-                                Icon(
-                                    imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                    contentDescription = "Favorite",
-                                    tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted
-                                )
-                            }
+                        IconButton(
+                            onClick = { onToggleFavorite(channel) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = "Favorite",
+                                tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     ChannelLogoBox(
                         channel = channel,
-                        size = scaledDp(if (isTv) 84f else 74f)
+                        size = scaledDp(if (isTv) 80f else 68f)
                     )
                     Spacer(Modifier.height(10.dp))
 
@@ -117,28 +117,37 @@ fun OmniGridUi(
                         text = channel.name,
                         color = OmniColors.TextPrimary,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(17f),
+                        fontSize = scaledSp(15.5f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
                     )
 
-                    if (showEpg && item.currentProgram != null) {
+                    Spacer(Modifier.height(3.dp))
+                    channel.qualityBadge?.let {
+                        QualityBadgePill(it)
                         Spacer(Modifier.height(4.dp))
+                    }
+
+                    if (showEpg && item.currentProgram != null) {
                         Text(
                             text = item.currentProgram.title,
                             color = OmniColors.SecondaryCyan,
-                            fontSize = scaledSp(13f),
-                            maxLines = 1,
+                            fontSize = scaledSp(12f),
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
                     } else {
-                        Spacer(Modifier.height(4.dp))
+                        val meta = if (channel.availableAudioLanguages.size > 1) {
+                            "${channel.category.label} • Multi-Audio"
+                        } else {
+                            "${channel.language.displayName} • ${channel.category.label}"
+                        }
                         Text(
-                            text = "${channel.language.displayName} • ${channel.category.label}",
+                            text = meta,
                             color = OmniColors.TextMuted,
-                            fontSize = scaledSp(12f),
+                            fontSize = scaledSp(11.5f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

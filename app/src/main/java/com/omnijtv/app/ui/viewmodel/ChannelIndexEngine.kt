@@ -33,12 +33,17 @@ object ChannelIndexEngine {
             .toList()
     }
 
+    fun matchesLanguage(channel: Channel, languageFilter: AppLanguage): Boolean {
+        if (languageFilter == AppLanguage.ALL) return true
+        return channel.language == languageFilter ||
+            channel.availableAudioLanguages.any { it.equals(languageFilter.isoCode, ignoreCase = true) }
+    }
+
     fun isCrossLanguageSwitch(
         channel: Channel,
         activeBrowsingFilter: AppLanguage
     ): Boolean {
-        return activeBrowsingFilter != AppLanguage.ALL &&
-            channel.language != activeBrowsingFilter
+        return !matchesLanguage(channel, activeBrowsingFilter)
     }
 
     fun filterChannels(
@@ -61,8 +66,7 @@ object ChannelIndexEngine {
                 if (numericQuery != null) {
                     channel.channelNumber.toString().contains(normalizedQuery)
                 } else {
-                    val langMatches = languageFilter == AppLanguage.ALL ||
-                        channel.language == languageFilter
+                    val langMatches = matchesLanguage(channel, languageFilter)
                     val ftaMatches = !freeToAirOnly || channel.isFreeToAir
                     val categoryMatches = when (categoryFilter) {
                         ChannelCategory.ALL -> true
@@ -95,7 +99,7 @@ object ChannelIndexEngine {
         freeToAirOnly: Boolean
     ): Map<ChannelCategory, Int> {
         val scoped = allChannels.filter { channel ->
-            (languageFilter == AppLanguage.ALL || channel.language == languageFilter) &&
+            matchesLanguage(channel, languageFilter) &&
                 (!freeToAirOnly || channel.isFreeToAir)
         }
         val counts = mutableMapOf<ChannelCategory, Int>()

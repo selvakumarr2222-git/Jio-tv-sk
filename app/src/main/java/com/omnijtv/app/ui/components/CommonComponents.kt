@@ -108,8 +108,8 @@ fun ChannelLogoBox(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFFF8FAFC))
-            .border(1.dp, OmniColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .background(OmniColors.LogoPlate)
+            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
             .padding(6.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -155,16 +155,21 @@ fun ChannelNumberPill(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(50),
         color = if (highlighted) OmniColors.PrimaryGold else OmniColors.Background,
-        border = BorderStroke(1.5.dp, if (highlighted) OmniColors.PrimaryGold else OmniColors.SecondaryCyan)
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) OmniColors.PrimaryGold else OmniColors.PrimaryGold.copy(alpha = 0.45f)
+        )
     ) {
         Text(
             text = number.toString(),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
             color = if (highlighted) OmniColors.OnPrimaryGold else OmniColors.PrimaryGold,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = scaledSp(17f)
+            fontSize = scaledSp(14f),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -177,15 +182,17 @@ fun QualityBadgePill(
     val is4k = badge.contains("4K", ignoreCase = true)
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(50),
         color = if (is4k) OmniColors.Badge4kBg else OmniColors.BadgeHdBg
     ) {
         Text(
             text = badge,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             color = if (is4k) OmniColors.OnPrimaryGold else Color.White,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = scaledSp(11f)
+            fontSize = scaledSp(10.5f),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -198,15 +205,18 @@ fun CrossLanguageBadge(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = OmniColors.CrossLangBg
+        shape = RoundedCornerShape(50),
+        color = OmniColors.CrossLangBg.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
     ) {
         Text(
             text = "Dialed #$channelNumber • ${channelLanguage.displayName}",
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = scaledSp(13f)
+            fontWeight = FontWeight.SemiBold,
+            fontSize = scaledSp(12.5f),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -222,47 +232,49 @@ fun EpgProgramSummary(
     val nowMs = System.currentTimeMillis()
     val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         if (current != null) {
+            Text(
+                text = current.title,
+                color = OmniColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = scaledSp(if (compact) 13f else 14f),
+                lineHeight = scaledSp(if (compact) 16f else 18f),
+                maxLines = if (compact) 1 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "NOW: ${current.title}",
-                    color = OmniColors.TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = scaledSp(if (compact) 13f else 15f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                LinearProgressIndicator(
+                    progress = { current.progressFraction(nowMs) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = OmniColors.PrimaryGold,
+                    trackColor = Color.White.copy(alpha = 0.14f)
                 )
-                Spacer(Modifier.width(8.dp))
                 Text(
                     text = "${timeFormatter.format(Date(current.startTimeMs))}–${timeFormatter.format(Date(current.endTimeMs))}",
                     color = OmniColors.SecondaryCyan,
-                    fontSize = scaledSp(12f),
-                    fontWeight = FontWeight.Medium
+                    fontSize = scaledSp(11f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { current.progressFraction(nowMs) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = OmniColors.PrimaryGold,
-                trackColor = OmniColors.BorderSubtle
-            )
         }
         if (next != null && !compact) {
-            Spacer(Modifier.height(4.dp))
             Text(
-                text = "NEXT: ${next.title} (${timeFormatter.format(Date(next.startTimeMs))})",
+                text = "Next: ${next.title} • ${timeFormatter.format(Date(next.startTimeMs))}",
                 color = OmniColors.TextMuted,
-                fontSize = scaledSp(13f),
+                fontSize = scaledSp(12f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

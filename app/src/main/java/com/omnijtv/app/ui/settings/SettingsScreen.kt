@@ -755,21 +755,20 @@ private fun SettingsSectionCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = OmniColors.Surface,
         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = title,
                 color = OmniColors.PrimaryGold,
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = scaledSp(19f)
+                fontSize = scaledSp(18f)
             )
-            Spacer(Modifier.height(2.dp))
             content()
         }
     }
@@ -871,20 +870,22 @@ private fun ChoiceChipButton(
 ) {
     Button(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(50),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (selected) OmniColors.PrimaryGold else OmniColors.SurfaceElevated,
             contentColor = if (selected) OmniColors.OnPrimaryGold else OmniColors.TextPrimary
         ),
         border = BorderStroke(
-            1.5.dp,
+            1.dp,
             if (selected) OmniColors.PrimaryGold else OmniColors.BorderSubtle
         )
     ) {
         Text(
             text = label,
             fontWeight = FontWeight.Bold,
-            fontSize = scaledSp(14f)
+            fontSize = scaledSp(13.5f),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

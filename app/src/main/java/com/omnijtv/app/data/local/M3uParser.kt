@@ -72,21 +72,22 @@ object M3uParser {
                         else -> ""
                     }
 
+                    val primaryLang = inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name)
+                    val audioLangs = inferAudioLanguages(meta.name, primaryLang)
+
                     result += Channel(
                         id = canonicalId,
                         channelNumber = number,
                         name = meta.name,
                         logoUrl = meta.tvgLogo,
                         streamUrl = line,
-                        language = inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name),
+                        language = primaryLang,
                         category = inferCategory(meta.tvgType.ifBlank { meta.groupTitle }),
                         isHd = isHd,
                         isUhd4k = is4k,
                         isFreeToAir = !meta.groupTitle.contains("pay", ignoreCase = true),
                         isFavorite = canonicalId in existingFavorites,
-                        availableAudioLanguages = listOf(
-                            inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name).isoCode
-                        ),
+                        availableAudioLanguages = audioLangs,
                         mimeType = resolvedMime,
                         drmLicenseType = pendingLicenseType,
                         drmLicenseUrl = pendingLicenseKey
@@ -130,6 +131,42 @@ object M3uParser {
             combined.contains("marathi") || tvgLang.equals("mr", true) -> AppLanguage.MARATHI
             else -> AppLanguage.ENGLISH
         }
+    }
+
+    /**
+     * JioTV's M3U `#EXTINF` only lists one primary `tvg-language`, even for pan-India
+     * multi-audio kids/infotainment/movie networks (Hungama, Super Hungama, Disney,
+     * Cartoon Network, Pogo, Nick, Discovery, Nat Geo, History TV18, etc.).
+     * Enrich `availableAudioLanguages` so they show under Tamil/Telugu/Malayalam/Kannada/etc.
+     */
+    fun inferAudioLanguages(channelName: String, primary: AppLanguage): List<String> {
+        val n = channelName.lowercase()
+        val panIndiaMultiAudio = listOf(
+            "hungama", "super hungama", "disney", "marvel hq",
+            "cartoon network", "pogo", "nickelodeon", "nick jr", "nick hd", "sonic", "sony yay",
+            "discovery", "animal planet", "nat geo", "national geographic",
+            "history tv18", "sony bbc earth", "bbc earth", "tlc", "travelxp", "love nature",
+            "star sports 1", "star sports 2", "star sports select", "sports18"
+        )
+        val southMultiAudio = listOf(
+            "etv bal bharat", "gubbare", "chutti"
+        )
+        val base = mutableListOf(primary.isoCode)
+        when {
+            panIndiaMultiAudio.any { n.contains(it) } &&
+                !n.contains("tamil") && !n.contains("telugu") && !n.contains("kannada") &&
+                !n.contains("malayalam") && !n.contains("bengali") && !n.contains("marathi") -> {
+                listOf("en", "hi", "ta", "te", "ml", "kn", "bn", "mr").forEach {
+                    if (it !in base) base.add(it)
+                }
+            }
+            southMultiAudio.any { n.contains(it) } -> {
+                listOf("ta", "te", "ml", "kn", "hi", "en").forEach {
+                    if (it !in base) base.add(it)
+                }
+            }
+        }
+        return base
     }
 
     private fun inferCategory(group: String): ChannelCategory {

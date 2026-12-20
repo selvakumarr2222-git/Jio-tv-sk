@@ -193,12 +193,13 @@ fun TouchNumberDialpadDialog(
             Surface(
                 modifier = Modifier
                     .padding(16.dp)
-                    .widthIn(max = 440.dp)
+                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
                     .clickable(enabled = false, onClick = {}),
-                shape = RoundedCornerShape(24.dp),
-                color = OmniColors.Surface,
-                border = BorderStroke(2.dp, OmniColors.PrimaryGold)
+                shape = RoundedCornerShape(28.dp),
+                color = OmniColors.Surface.copy(alpha = 0.98f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                shadowElevation = 20.dp
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -376,11 +377,11 @@ fun TouchNumberDialpadDialog(
                         enabled = state.digits.isNotEmpty(),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(60.dp),
-                        shape = RoundedCornerShape(16.dp),
+                            .height(58.dp),
+                        shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = OmniColors.AccentGreen,
-                            contentColor = Color.Black
+                            containerColor = OmniColors.PrimaryGold,
+                            contentColor = OmniColors.OnPrimaryGold
                         )
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
@@ -392,7 +393,9 @@ fun TouchNumberDialpadDialog(
                                 "TUNE CHANNEL"
                             },
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = scaledSp(18f)
+                            fontSize = scaledSp(17f),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

@@ -100,20 +100,40 @@ fun OnboardingWizardScreen(
                 )
             }
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = OmniColors.SurfaceElevated
+                shape = RoundedCornerShape(50),
+                color = OmniColors.SurfaceElevated,
+                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
             ) {
                 Text(
                     text = "$step / 3",
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     color = OmniColors.PrimaryGold,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(18f)
+                    fontSize = scaledSp(15f),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
+        // Sleek 3-segment pill progress bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for (segment in 1..3) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(5.dp),
+                    shape = RoundedCornerShape(50),
+                    color = if (segment <= step) OmniColors.PrimaryGold else OmniColors.SurfaceElevated
+                ) {}
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
 
         // Step Body
         Column(modifier = Modifier.weight(1f)) {
@@ -345,15 +365,17 @@ fun OnboardingWizardScreen(
             if (step > 1) {
                 OutlinedButton(
                     onClick = { step-- },
-                    modifier = Modifier.height(58.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(2.dp, OmniColors.BorderSubtle)
+                    modifier = Modifier.height(54.dp),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                 ) {
                     Text(
                         text = "Back",
-                        fontSize = scaledSp(18f),
+                        fontSize = scaledSp(16f),
                         fontWeight = FontWeight.Bold,
-                        color = OmniColors.TextPrimary
+                        color = OmniColors.TextPrimary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             } else {
@@ -368,18 +390,20 @@ fun OnboardingWizardScreen(
                         onComplete(selectedLanguage, selectedQuality, audioPriority)
                     }
                 },
-                modifier = Modifier.height(58.dp),
-                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.height(54.dp),
+                shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = OmniColors.PrimaryGold,
                     contentColor = OmniColors.OnPrimaryGold
                 )
             ) {
                 Text(
-                    text = if (step < 3) "Continue" else "Start Watching Live TV",
-                    fontSize = scaledSp(18f),
+                    text = if (step < 3) "Continue" else "Start Watching",
+                    fontSize = scaledSp(16f),
                     fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 12.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

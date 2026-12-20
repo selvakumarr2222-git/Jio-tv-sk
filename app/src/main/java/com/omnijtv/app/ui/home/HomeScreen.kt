@@ -148,9 +148,10 @@ fun HomeScreen(
                             Box(modifier = Modifier.weight(1f)) {
                                 OutlinedButton(
                                     onClick = { languageMenuExpanded = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, OmniColors.SecondaryCyan.copy(alpha = 0.7f)),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(42.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Language,
@@ -164,6 +165,7 @@ fun HomeScreen(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = scaledSp(14f),
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -191,19 +193,22 @@ fun HomeScreen(
                             Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = onOpenDialpad,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(50),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = OmniColors.PrimaryGold,
                                     contentColor = OmniColors.OnPrimaryGold
                                 ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                modifier = Modifier.height(42.dp)
                             ) {
                                 Icon(Icons.Rounded.Dialpad, contentDescription = "Dial channel number")
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "Dial #",
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = scaledSp(14f)
+                                    fontSize = scaledSp(14f),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -433,9 +438,10 @@ fun HomeScreen(
                         },
                         placeholder = {
                             Text(
-                                text = "Search channel name or dial # across all languages...",
+                                text = "Search channel or # number...",
                                 color = OmniColors.TextMuted,
-                                fontSize = scaledSp(14f)
+                                fontSize = scaledSp(14f),
+                                maxLines = 1
                             )
                         },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -461,11 +467,14 @@ fun HomeScreen(
                                 FilterChip(
                                     selected = selected,
                                     onClick = { onSelectCategory(category) },
+                                    shape = RoundedCornerShape(50),
                                     label = {
                                         Text(
                                             text = "${category.label} ($count)",
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = scaledSp(14f)
+                                            fontSize = scaledSp(13.5f),
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -532,26 +541,6 @@ fun HomeScreen(
                     )
                 }
             }
-        }
-
-        // Floating Elderly Dialpad Button for Phone & Tablet
-        if (!isTv) {
-            ExtendedFloatingActionButton(
-                onClick = onOpenDialpad,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(20.dp),
-                containerColor = OmniColors.PrimaryGold,
-                contentColor = Color.Black,
-                icon = { Icon(Icons.Rounded.Dialpad, contentDescription = "Dial number") },
-                text = {
-                    Text(
-                        text = "Dial #",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(16f)
-                    )
-                }
-            )
         }
     }
 }

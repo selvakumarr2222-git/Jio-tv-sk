@@ -16,22 +16,23 @@ import androidx.compose.ui.unit.sp
 import com.omnijtv.app.core.model.AccessibilityScale
 
 object OmniColors {
-    val Background = Color(0xFF080D18)
-    val Surface = Color(0xFF11192B)
-    val SurfaceElevated = Color(0xFF1A2540)
-    val CardFocused = Color(0xFF233256)
+    val Background = Color(0xFF070B14)
+    val Surface = Color(0xFF101726)
+    val SurfaceElevated = Color(0xFF182236)
+    val CardFocused = Color(0xFF21304E)
     val PrimaryGold = Color(0xFFFFB703)
     val OnPrimaryGold = Color(0xFF090D16)
     val SecondaryCyan = Color(0xFF38BDF8)
     val AccentGreen = Color(0xFF22C55E)
     val DangerRed = Color(0xFFEF4444)
-    val TextPrimary = Color(0xFFFFFFFF)
+    val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFFD1D9E6)
     val TextMuted = Color(0xFF94A3B8)
-    val BorderSubtle = Color(0xFF2D3B5E)
+    val BorderSubtle = Color(0x1FFFFFFF)
+    val LogoPlate = Color(0xFFCBD5E1)
     val Badge4kBg = Color(0xFFFFB703)
     val BadgeHdBg = Color(0xFF0284C7)
-    val CrossLangBg = Color(0xFF7C3AED)
+    val CrossLangBg = Color(0xFF6D28D9)
 }
 
 private val OmniDarkColorScheme = darkColorScheme(

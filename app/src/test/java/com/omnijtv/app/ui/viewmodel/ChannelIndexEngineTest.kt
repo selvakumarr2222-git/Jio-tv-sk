@@ -54,4 +54,36 @@ class ChannelIndexEngineTest {
         assertEquals(1, counts[ChannelCategory.NEWS])
         assertEquals(1, counts[ChannelCategory.ENTERTAINMENT])
     }
+
+    @Test
+    fun `multilingual channels appear under Tamil filter when Tamil audio track is available`() {
+        val mixed = channels + Channel(
+            id = "jtv_super_hungama",
+            channelNumber = 1405,
+            name = "Super Hungama",
+            logoUrl = "",
+            streamUrl = "https://e",
+            language = AppLanguage.HINDI,
+            category = ChannelCategory.KIDS,
+            availableAudioLanguages = listOf("hi", "en", "ta", "te")
+        )
+
+        val tamilList = ChannelIndexEngine.filterChannels(
+            allChannels = mixed,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false
+        )
+        assertTrue(tamilList.any { it.channel.name == "Super Hungama" })
+        assertFalse(tamilList.any { it.channel.name == "Aaj Tak HD" })
+
+        val counts = ChannelIndexEngine.computeCategoryCounts(
+            allChannels = mixed,
+            languageFilter = AppLanguage.TAMIL,
+            freeToAirOnly = false
+        )
+        assertEquals(3, counts[ChannelCategory.ALL])
+        assertEquals(1, counts[ChannelCategory.KIDS])
+    }
 }

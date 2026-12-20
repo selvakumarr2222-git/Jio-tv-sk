@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -60,6 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,19 +126,23 @@ fun PlayerScreen(
     onBackToHome: () -> Unit
 ) {
     var activeDrawer by remember { mutableStateOf(PlayerDrawerPanel.NONE) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val channel = activeChannelWithEpg?.channel
 
     val computedResizeMode = PlayerTrackAndAspectHelper.resolveResizeMode(
         mode = preferences.aspectRatioMode,
         videoWidth = playbackState.videoInfo.width,
         videoHeight = playbackState.videoInfo.height,
-        pixelWidthHeightRatio = playbackState.videoInfo.pixelWidthHeightRatio
+        pixelWidthHeightRatio = playbackState.videoInfo.pixelWidthHeightRatio,
+        containerWidth = containerSize.width,
+        containerHeight = containerSize.height
     )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { containerSize = it }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -243,8 +252,8 @@ fun PlayerScreen(
                 .safeDrawingPadding()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Top gradient bar
-                Row(
+                // Modern Top Bar: Guide & Dial # strictly single-line pills; cross-language badge sits cleanly below
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
@@ -253,30 +262,41 @@ fun PlayerScreen(
                                 listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
                             )
                         )
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = onBackToHome,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = OmniColors.SurfaceElevated,
-                            contentColor = OmniColors.TextPrimary
-                        ),
-                        shape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Guide")
-                        Spacer(Modifier.width(6.dp))
-                        Text("Guide", fontWeight = FontWeight.Bold, fontSize = scaledSp(15f))
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (crossLanguageBadge != null && channel != null) {
-                            CrossLanguageBadge(
-                                channelLanguage = crossLanguageBadge,
-                                channelNumber = channel.channelNumber
+                        Button(
+                            onClick = onBackToHome,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.SurfaceElevated.copy(alpha = 0.92f),
+                                contentColor = OmniColors.TextPrimary
+                            ),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier.height(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to Guide",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Guide",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = scaledSp(14f),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
+
                         Button(
                             onClick = {
                                 onKeepHudAlive()
@@ -286,40 +306,62 @@ fun PlayerScreen(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold
                             ),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                            modifier = Modifier.height(44.dp)
                         ) {
-                            Icon(Icons.Rounded.Dialpad, contentDescription = "Dial Channel Number")
+                            Icon(
+                                imageVector = Icons.Rounded.Dialpad,
+                                contentDescription = "Dial Channel Number",
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(Modifier.width(6.dp))
-                            Text("Dial #", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(15f))
+                            Text(
+                                text = "Dial #",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(14f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
+                    }
+
+                    if (crossLanguageBadge != null && channel != null) {
+                        CrossLanguageBadge(
+                            channelLanguage = crossLanguageBadge,
+                            channelNumber = channel.channelNumber
+                        )
                     }
                 }
 
-                // Bottom Zapping Banner & Control Strip
+                // Modern Frosted Glass Bottom Control Dock (symmetrical 2-row grid)
                 if (channel != null) {
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        shape = RoundedCornerShape(22.dp),
-                        color = OmniColors.Background.copy(alpha = 0.92f),
-                        border = BorderStroke(1.5.dp, OmniColors.BorderSubtle)
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        color = OmniColors.Surface.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        shadowElevation = 12.dp
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            // Channel Identity Row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ChannelNumberPill(number = channel.channelNumber, highlighted = true)
+                                ChannelLogoBox(channel = channel, size = 54.dp)
                                 Spacer(Modifier.width(12.dp))
-                                ChannelLogoBox(channel = channel, size = 60.dp)
-                                Spacer(Modifier.width(14.dp))
 
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -328,7 +370,7 @@ fun PlayerScreen(
                                             text = channel.name,
                                             color = OmniColors.TextPrimary,
                                             fontWeight = FontWeight.ExtraBold,
-                                            fontSize = scaledSp(20f),
+                                            fontSize = scaledSp(19f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
@@ -336,83 +378,135 @@ fun PlayerScreen(
                                         playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
                                             ?: channel.qualityBadge?.let { QualityBadgePill(it) }
                                     }
-                                    Text(
-                                        text = "${channel.language.displayName} • ${preferences.aspectRatioMode.label}",
-                                        color = OmniColors.TextMuted,
-                                        fontSize = scaledSp(13f)
-                                    )
-                                    if (preferences.showEpg) {
-                                        Spacer(Modifier.height(6.dp))
-                                        EpgProgramSummary(
-                                            current = activeChannelWithEpg.currentProgram,
-                                            next = activeChannelWithEpg.nextProgram
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = OmniColors.PrimaryGold.copy(alpha = 0.18f),
+                                            border = BorderStroke(1.dp, OmniColors.PrimaryGold.copy(alpha = 0.55f))
+                                        ) {
+                                            Text(
+                                                text = "#${channel.channelNumber}",
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                                color = OmniColors.PrimaryGold,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = scaledSp(12f),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        Text(
+                                            text = "${channel.language.displayName} • ${preferences.aspectRatioMode.label.substringBefore(" (")}",
+                                            color = OmniColors.TextMuted,
+                                            fontSize = scaledSp(12.5f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
 
-                                IconButton(
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        onToggleFavorite(channel)
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (channel.isFavorite) {
+                                        OmniColors.PrimaryGold.copy(alpha = 0.18f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.06f)
                                     }
                                 ) {
-                                    Icon(
-                                        imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                        contentDescription = "Favorite",
-                                        tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted
-                                    )
+                                    IconButton(
+                                        onClick = {
+                                            onKeepHudAlive()
+                                            onToggleFavorite(channel)
+                                        },
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                            contentDescription = "Favorite",
+                                            tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextSecondary
+                                        )
+                                    }
                                 }
                             }
 
-                            // Large Elderly-Friendly Action Buttons
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            if (preferences.showEpg &&
+                                (activeChannelWithEpg.currentProgram != null || activeChannelWithEpg.nextProgram != null)
                             ) {
-                                PlayerActionButton(
+                                EpgProgramSummary(
+                                    current = activeChannelWithEpg.currentProgram,
+                                    next = activeChannelWithEpg.nextProgram
+                                )
+                            }
+
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                            // Row 1: Symmetrical Transport Row (CH- | Play/Pause | CH+)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                TransportPillButton(
                                     icon = Icons.Rounded.KeyboardArrowDown,
                                     label = "CH -",
+                                    isPrimary = false,
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         onKeepHudAlive()
                                         onStepChannel(-1)
                                     }
                                 )
-                                PlayerActionButton(
-                                    icon = Icons.Rounded.KeyboardArrowUp,
-                                    label = "CH +",
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        onStepChannel(1)
-                                    }
-                                )
-                                PlayerActionButton(
+                                TransportPillButton(
                                     icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     label = if (playbackState.isPlaying) "Pause" else "Play",
+                                    isPrimary = true,
+                                    modifier = Modifier.weight(1.15f),
                                     onClick = {
                                         onKeepHudAlive()
                                         onTogglePlayPause()
                                     }
                                 )
-                                PlayerActionButton(
+                                TransportPillButton(
+                                    icon = Icons.Rounded.KeyboardArrowUp,
+                                    label = "CH +",
+                                    isPrimary = false,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onStepChannel(1)
+                                    }
+                                )
+                            }
+
+                            // Row 2: Symmetrical Utility Tiles (Audio | Quality | Channels)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                UtilityTileButton(
                                     icon = Icons.Rounded.Audiotrack,
-                                    label = "Audio / CC",
+                                    label = "Audio",
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         onKeepHudAlive()
                                         activeDrawer = PlayerDrawerPanel.AUDIO_SUBTITLES
                                     }
                                 )
-                                PlayerActionButton(
+                                UtilityTileButton(
                                     icon = Icons.Rounded.HighQuality,
-                                    label = "Quality / Ratio",
+                                    label = "Quality",
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         onKeepHudAlive()
                                         activeDrawer = PlayerDrawerPanel.QUALITY_ASPECT
                                     }
                                 )
-                                PlayerActionButton(
+                                UtilityTileButton(
                                     icon = Icons.AutoMirrored.Rounded.List,
                                     label = "Channels",
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         onKeepHudAlive()
                                         onOpenQuickDrawer()
@@ -600,27 +694,76 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PlayerActionButton(
+private fun TransportPillButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    isPrimary: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Button(
         onClick = onClick,
+        modifier = modifier.height(50.dp),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = OmniColors.SurfaceElevated,
-            contentColor = OmniColors.TextPrimary
+            containerColor = if (isPrimary) OmniColors.PrimaryGold else OmniColors.SurfaceElevated,
+            contentColor = if (isPrimary) OmniColors.OnPrimaryGold else OmniColors.TextPrimary
         ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+        border = if (isPrimary) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
     ) {
-        Icon(icon, contentDescription = label)
-        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(4.dp))
         Text(
             text = label,
-            fontWeight = FontWeight.Bold,
-            fontSize = scaledSp(14f)
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = scaledSp(14f),
+            maxLines = 1,
+            softWrap = false
         )
+    }
+}
+
+@Composable
+private fun UtilityTileButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .height(58.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = OmniColors.SecondaryCyan,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = label,
+                color = OmniColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = scaledSp(12f),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
