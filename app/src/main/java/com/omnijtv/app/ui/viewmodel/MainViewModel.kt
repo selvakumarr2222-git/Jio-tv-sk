@@ -722,6 +722,11 @@ class MainViewModel(
                 navigateTo(AppScreen.GUIDE)
                 true
             }
+            is RemoteAction.SeekBy -> {
+                playerManager.seekBy(mapped.deltaMs)
+                showHudTemporarily()
+                true
+            }
         }
     }
 
@@ -797,6 +802,12 @@ class MainViewModel(
 
     fun setAspectRatioMode(mode: AspectRatioMode) = viewModelScope.launch {
         preferencesRepository.setAspectRatioMode(mode)
+    }
+
+    fun setChannelAspectRatio(channelId: String, mode: AspectRatioMode?) = viewModelScope.launch {
+        val updated = preferences.value.customAspectRatios.toMutableMap()
+        if (mode == null) updated.remove(channelId) else updated[channelId] = mode
+        preferencesRepository.setCustomAspectRatios(updated)
     }
 
     fun setRemoteDpadMode(mode: RemoteDpadMode) = viewModelScope.launch {

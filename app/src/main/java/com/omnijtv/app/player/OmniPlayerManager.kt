@@ -53,7 +53,8 @@ data class PlaybackUiState(
     val activeQualityOverride: VideoQuality? = null,
     val audioTracks: List<AudioTrackOption> = emptyList(),
     val subtitleTracks: List<SubtitleTrackOption> = emptyList(),
-    val subtitlesDisabled: Boolean = true
+    val subtitlesDisabled: Boolean = true,
+    val isSeekable: Boolean = false
 )
 
 /**
@@ -381,6 +382,15 @@ class OmniPlayerManager(private val context: Context) {
         }
     }
 
+    fun seekBy(deltaMs: Long) {
+        val player = exoPlayer ?: return
+        if (!player.isCurrentMediaItemSeekable) return
+        val dur = player.duration
+        val maxPos = if (dur > 0 && dur != C.TIME_UNSET) dur else Long.MAX_VALUE
+        val target = (player.currentPosition + deltaMs).coerceIn(0L, maxPos)
+        player.seekTo(target)
+    }
+
     fun retryCurrentChannel() {
         val channel = currentChannel ?: return
         playChannel(channel, currentPreferences)
@@ -417,17 +427,28 @@ class OmniPlayerManager(private val context: Context) {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _playbackState.update { it.copy(isPlaying = isPlaying) }
+            val p = exoPlayer
+            val seekable = p != null && p.isCurrentMediaItemSeekable && p.duration > 5_000L
+            _playbackState.update { it.copy(isPlaying = isPlaying, isSeekable = seekable) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val p = exoPlayer
+            val seekable = p != null && p.isCurrentMediaItemSeekable && p.duration > 5_000L
             _playbackState.update {
                 it.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
+                    isSeekable = seekable,
                     errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage,
                     retryAttempt = if (playbackState == Player.STATE_READY) 0 else it.retryAttempt
                 )
             }
+        }
+
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            val p = exoPlayer
+            val seekable = p != null && p.isCurrentMediaItemSeekable && p.duration > 5_000L
+            _playbackState.update { it.copy(isSeekable = seekable) }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {

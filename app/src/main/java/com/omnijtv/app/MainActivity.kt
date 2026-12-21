@@ -319,6 +319,8 @@ class MainActivity : ComponentActivity() {
                                 onSelectSubtitleTrack = viewModel::selectSubtitleTrack,
                                 onSelectQualityOverride = viewModel::setSessionQualityOverride,
                                 onSelectAspectRatio = viewModel::setAspectRatioMode,
+                                onSelectChannelAspectRatio = viewModel::setChannelAspectRatio,
+                                onSeekBy = { deltaMs -> viewModel.playerManager.seekBy(deltaMs) },
                                 onBackToHome = viewModel::exitPlayerToHome,
                                 previousChannel = previousChannel,
                                 onRecallLastChannel = { viewModel.recallLastChannel() },

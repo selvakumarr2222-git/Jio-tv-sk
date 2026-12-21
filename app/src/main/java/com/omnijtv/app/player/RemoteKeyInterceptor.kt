@@ -15,6 +15,7 @@ sealed interface RemoteAction {
     data object TogglePlayPause : RemoteAction
     data object RecallLastChannel : RemoteAction
     data object OpenGuide : RemoteAction
+    data class SeekBy(val deltaMs: Long) : RemoteAction
 }
 
 /**
@@ -61,6 +62,12 @@ object RemoteKeyInterceptor {
         // 2. Color & Channel hotkeys work even outside D-pad navigation
         if (keyCode == KeyEvent.KEYCODE_PROG_RED) {
             return RemoteAction.OpenGuide
+        }
+        if (isPlayerFullscreen && keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
+            return RemoteAction.SeekBy(-10_000L)
+        }
+        if (isPlayerFullscreen && keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+            return RemoteAction.SeekBy(10_000L)
         }
         if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_PAGE_UP) {
             if (dpadMode == RemoteDpadMode.CHANNEL_BUTTONS_ONLY || dpadMode == RemoteDpadMode.BOTH) {

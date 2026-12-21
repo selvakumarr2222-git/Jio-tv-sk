@@ -56,6 +56,7 @@ class PreferencesRepository(private val context: Context) {
         val HIDDEN_CHANNEL_IDS = stringPreferencesKey("hidden_channel_ids")
         val CUSTOM_CHANNEL_ORDER = stringPreferencesKey("custom_channel_order")
         val CUSTOM_CHANNEL_NUMBERS = stringPreferencesKey("custom_channel_numbers")
+        val CUSTOM_ASPECT_RATIOS = stringPreferencesKey("custom_aspect_ratios")
         val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
     }
 
@@ -113,6 +114,21 @@ class PreferencesRepository(private val context: Context) {
                         val id = line.substring(0, sep).trim()
                         val num = line.substring(sep + 1).trim().toIntOrNull()
                         if (id.isNotEmpty() && num != null && num > 0) id to num else null
+                    }
+                }
+                ?.toMap()
+                ?: emptyMap(),
+            customAspectRatios = prefs[Keys.CUSTOM_ASPECT_RATIOS]
+                ?.split("\n")
+                ?.mapNotNull { line ->
+                    val sep = line.lastIndexOf('=')
+                    if (sep <= 0) null
+                    else {
+                        val id = line.substring(0, sep).trim()
+                        val mode = runCatching {
+                            enumValueOf<AspectRatioMode>(line.substring(sep + 1).trim())
+                        }.getOrNull()
+                        if (id.isNotEmpty() && mode != null) id to mode else null
                     }
                 }
                 ?.toMap()
@@ -195,6 +211,10 @@ class PreferencesRepository(private val context: Context) {
             .filter { (_, num) -> num > 0 }
             .joinToString("\n") { (id, num) -> "$id=$num" }
     }
+    suspend fun setCustomAspectRatios(ratios: Map<String, AspectRatioMode>) = update {
+        it[Keys.CUSTOM_ASPECT_RATIOS] = ratios.entries
+            .joinToString("\n") { (id, mode) -> "$id=${mode.name}" }
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
@@ -226,6 +246,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CUSTOM_CHANNEL_NUMBERS] = payload.customChannelNumbers.entries
                 .filter { (_, num) -> num > 0 }
                 .joinToString("\n") { (id, num) -> "$id=$num" }
+            prefs[Keys.CUSTOM_ASPECT_RATIOS] = payload.customAspectRatios.entries
+                .joinToString("\n") { (id, mode) -> "$id=${mode.name}" }
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

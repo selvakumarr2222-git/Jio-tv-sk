@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -46,7 +48,10 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Button
@@ -67,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.IntSize
@@ -131,6 +137,8 @@ fun PlayerScreen(
     onSelectSubtitleTrack: (SubtitleTrackOption?) -> Unit,
     onSelectQualityOverride: (VideoQuality?) -> Unit,
     onSelectAspectRatio: (AspectRatioMode) -> Unit,
+    onSelectChannelAspectRatio: (String, AspectRatioMode?) -> Unit = { _, _ -> },
+    onSeekBy: (Long) -> Unit = {},
     onBackToHome: () -> Unit,
     previousChannel: Channel? = null,
     onRecallLastChannel: () -> Unit = {},
@@ -143,9 +151,11 @@ fun PlayerScreen(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val channel = activeChannelWithEpg?.channel
+    val channelAspectOverride = channel?.id?.let { preferences.customAspectRatios[it] }
+    val effectiveAspectRatio = channelAspectOverride ?: preferences.aspectRatioMode
 
     val computedResizeMode = PlayerTrackAndAspectHelper.resolveResizeMode(
-        mode = preferences.aspectRatioMode,
+        mode = effectiveAspectRatio,
         videoWidth = playbackState.videoInfo.width,
         videoHeight = playbackState.videoInfo.height,
         pixelWidthHeightRatio = playbackState.videoInfo.pixelWidthHeightRatio,
@@ -153,11 +163,28 @@ fun PlayerScreen(
         containerHeight = containerSize.height
     )
 
+    var dragAccumulator by remember { mutableStateOf(0f) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { containerSize = it }
+            .pointerInput(activeDrawer, quickChannelDrawerOpen) {
+                if (activeDrawer != PlayerDrawerPanel.NONE || quickChannelDrawerOpen) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccumulator = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragAccumulator += dragAmount },
+                    onDragEnd = {
+                        when {
+                            dragAccumulator < -90f -> onStepChannel(1)  // Swipe left -> next channel
+                            dragAccumulator > 90f -> onStepChannel(-1)  // Swipe right -> prev channel
+                        }
+                        dragAccumulator = 0f
+                    },
+                    onDragCancel = { dragAccumulator = 0f }
+                )
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -387,27 +414,116 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Center Play / Pause Button (only control in the middle — clean & unobstructed)
-                    Surface(
-                        onClick = {
-                            onKeepHudAlive()
-                            onTogglePlayPause()
-                        },
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.62f),
-                        border = BorderStroke(2.dp, OmniColors.PrimaryGold.copy(alpha = 0.85f)),
-                        shadowElevation = 12.dp,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(72.dp)
+                    // Center Transport Cluster: [Prev] [-10s] [Play/Pause] [+10s] [Next]
+                    // (-10s / +10s appear automatically on seekable/catchup streams)
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                                tint = OmniColors.PrimaryGold,
-                                modifier = Modifier.size(38.dp)
-                            )
+                        Surface(
+                            onClick = {
+                                onKeepHudAlive()
+                                onStepChannel(-1)
+                            },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.58f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipPrevious,
+                                    contentDescription = "Previous channel",
+                                    tint = OmniColors.TextPrimary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        if (playbackState.isSeekable) {
+                            Surface(
+                                onClick = {
+                                    onKeepHudAlive()
+                                    onSeekBy(-10_000L)
+                                },
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.58f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Replay10,
+                                        contentDescription = "Rewind 10 seconds",
+                                        tint = OmniColors.TextPrimary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                onKeepHudAlive()
+                                onTogglePlayPause()
+                            },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.68f),
+                            border = BorderStroke(2.dp, OmniColors.PrimaryGold.copy(alpha = 0.9f)),
+                            shadowElevation = 12.dp,
+                            modifier = Modifier.size(72.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                                    tint = OmniColors.PrimaryGold,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                            }
+                        }
+
+                        if (playbackState.isSeekable) {
+                            Surface(
+                                onClick = {
+                                    onKeepHudAlive()
+                                    onSeekBy(10_000L)
+                                },
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.58f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Forward10,
+                                        contentDescription = "Forward 10 seconds",
+                                        tint = OmniColors.TextPrimary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                onKeepHudAlive()
+                                onStepChannel(1)
+                            },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.58f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipNext,
+                                    contentDescription = "Next channel",
+                                    tint = OmniColors.TextPrimary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
                     }
 
@@ -975,16 +1091,50 @@ fun PlayerScreen(
 
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Screen Fit / Aspect Ratio",
+                    text = if (channel != null) {
+                        "Aspect Ratio for ${channel.name}"
+                    } else {
+                        "Screen Fit / Aspect Ratio"
+                    },
                     color = OmniColors.PrimaryGold,
                     fontWeight = FontWeight.Bold,
                     fontSize = scaledSp(16f)
                 )
-                AspectRatioMode.entries.forEach { mode ->
+                if (channel != null) {
                     DrawerOptionRow(
-                        label = "${mode.label} — ${mode.description}",
-                        selected = preferences.aspectRatioMode == mode,
-                        onClick = { onSelectAspectRatio(mode) }
+                        label = "Use Global Default (${preferences.aspectRatioMode.label})",
+                        selected = channelAspectOverride == null,
+                        onClick = { onSelectChannelAspectRatio(channel.id, null) }
+                    )
+                }
+                AspectRatioMode.entries.forEach { mode ->
+                    val modeLabel = when (mode) {
+                        AspectRatioMode.AUTO -> "Auto — Smart 16:9 / 4:3"
+                        AspectRatioMode.FIT -> "Fit (Original 4:3 / 16:9)"
+                        AspectRatioMode.FILL -> "Fill (Stretch to 16:9)"
+                        AspectRatioMode.ZOOM -> "Zoom (Crop to 16:9)"
+                    }
+                    DrawerOptionRow(
+                        label = modeLabel,
+                        selected = if (channel != null) channelAspectOverride == mode else preferences.aspectRatioMode == mode,
+                        onClick = {
+                            if (channel != null) {
+                                onSelectChannelAspectRatio(channel.id, mode)
+                            } else {
+                                onSelectAspectRatio(mode)
+                            }
+                        }
+                    )
+                }
+                if (channel != null && channelAspectOverride != null) {
+                    Spacer(Modifier.height(6.dp))
+                    DrawerOptionRow(
+                        label = "Apply ${channelAspectOverride.label} to All Channels",
+                        selected = false,
+                        onClick = {
+                            onSelectAspectRatio(channelAspectOverride)
+                            onSelectChannelAspectRatio(channel.id, null)
+                        }
                     )
                 }
             }
