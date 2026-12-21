@@ -102,6 +102,7 @@ fun OmniGridUi(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(scaledDp(if (isCompactPhone) 128f else 176f))
                         .padding(if (isCompactPhone) 8.dp else 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -112,7 +113,8 @@ fun OmniGridUi(
                     ) {
                         Column(
                             horizontalAlignment = Alignment.Start,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.height(if (isCompactPhone) 38.dp else 44.dp)
                         ) {
                             ChannelNumberPill(
                                 number = channel.channelNumber,

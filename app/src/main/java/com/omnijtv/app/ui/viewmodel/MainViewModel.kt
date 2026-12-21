@@ -664,7 +664,8 @@ class MainViewModel(
             invertChannelDirection = prefs.invertChannelDirection,
             isPlayerFullscreen = screen == AppScreen.PLAYER && !_quickChannelDrawerOpen.value,
             hasActiveDialerDigits = _dialerState.value.digits.isNotEmpty(),
-            isTextInputFocused = _isTextInputFocused.value
+            isTextInputFocused = _isTextInputFocused.value,
+            isPlayerHudVisible = screen == AppScreen.PLAYER && _playerHudVisible.value
         )
 
         return when (mapped) {
@@ -711,6 +712,16 @@ class MainViewModel(
             RemoteAction.RecallLastChannel -> {
                 recallLastChannel()
             }
+            RemoteAction.OpenGuide -> {
+                if (_currentScreen.value == AppScreen.PLAYER) {
+                    playerManager.stopPlayback()
+                    _quickChannelDrawerOpen.value = false
+                }
+                _playerHudVisible.value = false
+                hudAutoHideJob?.cancel()
+                navigateTo(AppScreen.GUIDE)
+                true
+            }
         }
     }
 
@@ -728,11 +739,16 @@ class MainViewModel(
         }
     }
 
+    fun hidePlayerHud() {
+        hudAutoHideJob?.cancel()
+        _playerHudVisible.value = false
+    }
+
     fun showHudTemporarily() {
         _playerHudVisible.value = true
         hudAutoHideJob?.cancel()
         hudAutoHideJob = viewModelScope.launch {
-            delay(5_000L)
+            delay(8_000L)
             _playerHudVisible.value = false
         }
     }

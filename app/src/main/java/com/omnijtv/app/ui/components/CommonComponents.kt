@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,19 +66,14 @@ fun FocusableCard(
     content: @Composable (isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    // Apple tvOS-style GPU-accelerated spring animation (smooth, crisp, zero layout jitter)
+    // Snappy GPU-only Apple tvOS focus animation (zero per-frame layout/shadow thrashing on TV!)
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.045f else 1.0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
+            stiffness = Spring.StiffnessMedium
         ),
         label = "tvScale"
-    )
-    val elevation by animateDpAsState(
-        targetValue = if (isFocused) 14.dp else 1.dp,
-        animationSpec = tween(durationMillis = 160),
-        label = "tvElevation"
     )
     val bgColor by animateColorAsState(
         targetValue = when {
@@ -84,7 +81,7 @@ fun FocusableCard(
             isSelected -> focusedColor
             else -> containerColor
         },
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = tween(durationMillis = 100),
         label = "tvBg"
     )
     val borderColor by animateColorAsState(
@@ -93,18 +90,14 @@ fun FocusableCard(
             isSelected -> OmniColors.PrimaryGold.copy(alpha = 0.65f)
             else -> OmniColors.BorderSubtle
         },
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = 100),
         label = "tvBorder"
     )
-    val borderWidth by animateDpAsState(
-        targetValue = when {
-            isFocused -> 3.dp
-            isSelected -> 2.dp
-            else -> 1.dp
-        },
-        animationSpec = tween(durationMillis = 140),
-        label = "tvBorderWidth"
-    )
+    val borderWidth = when {
+        isFocused -> 3.dp
+        isSelected -> 2.dp
+        else -> 1.dp
+    }
 
     Surface(
         modifier = modifier
@@ -112,14 +105,16 @@ fun FocusableCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                shadowElevation = if (isFocused) 18f else 0f
+                shape = RoundedCornerShape(cornerRadius)
+                clip = false
             }
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(cornerRadius),
         color = bgColor,
-        border = BorderStroke(borderWidth, borderColor),
-        shadowElevation = elevation
+        border = BorderStroke(borderWidth, borderColor)
     ) {
         content(isFocused)
     }
@@ -154,31 +149,43 @@ fun ChannelLogoBox(
                 model = channel.logoUrl,
                 contentDescription = channel.name,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(size - 12.dp),
+                modifier = Modifier.fillMaxSize(),
                 error = {
-                    Text(
-                        text = initials,
-                        color = OmniColors.Background,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(18f)
-                    )
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = initials,
+                            color = OmniColors.Background,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = scaledSp(16f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                    }
                 },
                 loading = {
-                    Text(
-                        text = initials,
-                        color = OmniColors.Background.copy(alpha = 0.6f),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(16f)
-                    )
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = initials,
+                            color = OmniColors.Background.copy(alpha = 0.6f),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = scaledSp(15f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                    }
                 }
             )
         } else {
-            Text(
-                text = initials,
-                color = OmniColors.Background,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = scaledSp(18f)
-            )
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = initials,
+                    color = OmniColors.Background,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = scaledSp(16f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

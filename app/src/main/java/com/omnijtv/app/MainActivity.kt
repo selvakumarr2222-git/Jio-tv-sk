@@ -19,6 +19,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -154,6 +162,7 @@ class MainActivity : ComponentActivity() {
                     isJioLoginDialogOpen -> viewModel.dismissJioLoginDialog()
                     dialerState.isTvOsdVisible || dialerState.isTouchDialpadOpen -> viewModel.dismissDialer()
                     quickDrawerOpen -> viewModel.setQuickChannelDrawerOpen(false)
+                    currentScreen == AppScreen.PLAYER && hudVisible && isTvDevice -> viewModel.hidePlayerHud()
                     currentScreen == AppScreen.PLAYER -> viewModel.exitPlayerToHome()
                     currentScreen == AppScreen.GUIDE -> viewModel.navigateTo(AppScreen.HOME)
                     currentScreen == AppScreen.SETTINGS -> viewModel.navigateTo(AppScreen.HOME)
@@ -185,7 +194,28 @@ class MainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .safeDrawingPadding()
 
-                    when (currentScreen) {
+                    val screenKey = if (currentScreen == AppScreen.GUIDE) AppScreen.HOME else currentScreen
+                    AnimatedContent(
+                        targetState = screenKey,
+                        transitionSpec = {
+                            if (targetState == AppScreen.SETTINGS) {
+                                (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
+                                    fadeIn(tween(220))) togetherWith
+                                    (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                        fadeOut(tween(180)))
+                            } else if (initialState == AppScreen.SETTINGS) {
+                                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                    fadeIn(tween(200))) togetherWith
+                                    (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
+                                        fadeOut(tween(180)))
+                            } else {
+                                fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        label = "rootScreenTransition"
+                    ) { targetScreen ->
+                    when (targetScreen) {
                         AppScreen.ONBOARDING -> {
                             Box(modifier = safeAreaModifier) {
                                 OnboardingWizardScreen(
@@ -212,7 +242,11 @@ class MainActivity : ComponentActivity() {
                         }
 
                         AppScreen.HOME, AppScreen.GUIDE -> {
-                            val activeTab = if (currentScreen == AppScreen.GUIDE) DockTab.GUIDE else DockTab.LIVE_TV
+                            val activeTab = when {
+                                isSearchDialogOpen -> DockTab.SEARCH
+                                currentScreen == AppScreen.GUIDE -> DockTab.GUIDE
+                                else -> DockTab.LIVE_TV
+                            }
                             Box(modifier = safeAreaModifier) {
                                 HomeScreen(
                                     homeState = homeState,
@@ -363,6 +397,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                    }
                     }
 
                     // Global TV Remote Top-Right Numeric Dialer OSD

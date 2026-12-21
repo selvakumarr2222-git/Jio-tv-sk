@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -180,9 +181,18 @@ fun HomeScreen(
                                 onSelectLanguage = onChangeLanguage
                             )
                             if (activeTab == DockTab.LIVE_TV) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(24.dp)
+                                        .background(OmniColors.BorderSubtle)
+                                )
                                 LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clipToBounds()
                                 ) {
                                     items(ChannelCategory.entries, key = { it.name }) { category ->
                                         val count = homeState.categoryCounts[category] ?: 0

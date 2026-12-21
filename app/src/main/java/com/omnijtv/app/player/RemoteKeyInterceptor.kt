@@ -14,6 +14,7 @@ sealed interface RemoteAction {
     data object OpenQuickControls : RemoteAction
     data object TogglePlayPause : RemoteAction
     data object RecallLastChannel : RemoteAction
+    data object OpenGuide : RemoteAction
 }
 
 /**
@@ -32,7 +33,8 @@ object RemoteKeyInterceptor {
         invertChannelDirection: Boolean,
         isPlayerFullscreen: Boolean,
         hasActiveDialerDigits: Boolean,
-        isTextInputFocused: Boolean = false
+        isTextInputFocused: Boolean = false,
+        isPlayerHudVisible: Boolean = false
     ): RemoteAction {
         if (action != KeyEvent.ACTION_DOWN) return RemoteAction.None
 
@@ -56,7 +58,10 @@ object RemoteKeyInterceptor {
             }
         }
 
-        // 2. Physical Channel Up / Channel Down keys work in Mode B and Mode C
+        // 2. Color & Channel hotkeys work even outside D-pad navigation
+        if (keyCode == KeyEvent.KEYCODE_PROG_RED) {
+            return RemoteAction.OpenGuide
+        }
         if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_PAGE_UP) {
             if (dpadMode == RemoteDpadMode.CHANNEL_BUTTONS_ONLY || dpadMode == RemoteDpadMode.BOTH) {
                 val delta = if (invertChannelDirection) -1 else 1
@@ -73,6 +78,17 @@ object RemoteKeyInterceptor {
         // 3. Fullscreen player D-Pad & media keys
         if (!isPlayerFullscreen) {
             return RemoteAction.None
+        }
+
+        // While the OK/HUD overlay is open on screen, let D-pad Up/Down/Left/Right and OK
+        // navigate freely to Play/Pause and the top-right Settings/Dial/Last buttons!
+        if (isPlayerHudVisible) {
+            return when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> RemoteAction.TogglePlayPause
+                KeyEvent.KEYCODE_PROG_YELLOW,
+                KeyEvent.KEYCODE_LAST_CHANNEL -> RemoteAction.RecallLastChannel
+                else -> RemoteAction.None
+            }
         }
 
         return when (keyCode) {

@@ -387,58 +387,85 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Slim single-row bottom transport pill
+                    // Center Play / Pause Button (only control in the middle — clean & unobstructed)
+                    Surface(
+                        onClick = {
+                            onKeepHudAlive()
+                            onTogglePlayPause()
+                        },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.62f),
+                        border = BorderStroke(2.dp, OmniColors.PrimaryGold.copy(alpha = 0.85f)),
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(72.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                                tint = OmniColors.PrimaryGold,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+
+                    // Semi-transparent Bottom Info Banner: channel #, name, resolution & current program
                     if (channel != null) {
+                        val currentProg = activeChannelWithEpg?.currentProgram
+                        val nextProg = activeChannelWithEpg?.nextProgram
                         Surface(
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            shape = RoundedCornerShape(50),
-                            color = OmniColors.Surface.copy(alpha = 0.86f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                            shadowElevation = 10.dp
+                                .padding(horizontal = 24.dp, vertical = 14.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Black.copy(alpha = 0.62f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                TransportPillButton(
-                                    icon = Icons.Rounded.KeyboardArrowDown,
-                                    label = "CH -",
-                                    isPrimary = false,
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        onStepChannel(-1)
+                                ChannelLogoBox(channel = channel, size = 48.dp)
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ChannelNumberPill(number = channel.channelNumber, highlighted = true, compact = true)
+                                        Text(
+                                            text = channel.name,
+                                            color = OmniColors.TextPrimary,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = scaledSp(17f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
                                     }
-                                )
-                                TransportPillButton(
-                                    icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    label = if (playbackState.isPlaying) "Pause" else "Play",
-                                    isPrimary = true,
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        onTogglePlayPause()
+                                    if (currentProg != null) {
+                                        EpgProgramSummary(
+                                            current = currentProg,
+                                            next = nextProg,
+                                            compact = false
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "${channel.language.displayName} • ${channel.category.label}",
+                                            color = OmniColors.TextSecondary,
+                                            fontSize = scaledSp(12.5f)
+                                        )
                                     }
-                                )
-                                TransportPillButton(
-                                    icon = Icons.Rounded.KeyboardArrowUp,
-                                    label = "CH +",
-                                    isPrimary = false,
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        onStepChannel(1)
-                                    }
-                                )
-                                TransportPillButton(
-                                    icon = Icons.AutoMirrored.Rounded.List,
-                                    label = "Channels",
-                                    isPrimary = false,
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        onOpenQuickDrawer()
-                                    }
-                                )
+                                }
                             }
                         }
                     }

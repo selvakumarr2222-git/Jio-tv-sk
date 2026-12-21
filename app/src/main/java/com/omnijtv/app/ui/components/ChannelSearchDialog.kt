@@ -152,9 +152,10 @@ fun ChannelSearchDialog(
                     },
                     placeholder = {
                         Text(
-                            text = "Type channel name or # number (all languages)...",
+                            text = "Channel name or number...",
                             color = OmniColors.TextMuted,
-                            fontSize = scaledSp(14f)
+                            fontSize = scaledSp(14f),
+                            maxLines = 1
                         )
                     },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

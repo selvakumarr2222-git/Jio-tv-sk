@@ -6,9 +6,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -139,62 +142,76 @@ fun AppNavigationRail(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxHeight()
-            .width(96.dp),
-        color = OmniColors.Surface,
-        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-    ) {
-        Column(
+    Row(modifier = modifier.fillMaxHeight()) {
+        Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 10.dp, vertical = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .width(104.dp),
+            color = OmniColors.Surface
         ) {
-            Text(
-                text = "Omni\nJTV",
-                color = OmniColors.PrimaryGold,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = scaledSp(16f),
-                lineHeight = scaledSp(18f)
-            )
-            Spacer(Modifier.height(10.dp))
-            DockItem(
-                label = "Live TV",
-                icon = Icons.Rounded.LiveTv,
-                selected = activeTab == DockTab.LIVE_TV,
-                verticalLayout = true,
-                onClick = onSelectLiveTv,
-                modifier = Modifier.fillMaxWidth()
-            )
-            DockItem(
-                label = "Guide",
-                icon = Icons.Rounded.CalendarViewDay,
-                selected = activeTab == DockTab.GUIDE,
-                verticalLayout = true,
-                onClick = onSelectGuide,
-                modifier = Modifier.fillMaxWidth()
-            )
-            DockItem(
-                label = "Search",
-                icon = Icons.Rounded.Search,
-                selected = activeTab == DockTab.SEARCH,
-                verticalLayout = true,
-                onClick = onOpenSearch,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.weight(1f))
-            DockItem(
-                label = "Settings",
-                icon = Icons.Rounded.Settings,
-                selected = activeTab == DockTab.SETTINGS,
-                verticalLayout = true,
-                onClick = onOpenSettings,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 10.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Omni\nJTV",
+                    color = OmniColors.PrimaryGold,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = scaledSp(16.5f),
+                    lineHeight = scaledSp(18.5f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.weight(1f))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    DockItem(
+                        label = "Live TV",
+                        icon = Icons.Rounded.LiveTv,
+                        selected = activeTab == DockTab.LIVE_TV,
+                        verticalLayout = true,
+                        onClick = onSelectLiveTv,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    DockItem(
+                        label = "Guide",
+                        icon = Icons.Rounded.CalendarViewDay,
+                        selected = activeTab == DockTab.GUIDE,
+                        verticalLayout = true,
+                        onClick = onSelectGuide,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    DockItem(
+                        label = "Search",
+                        icon = Icons.Rounded.Search,
+                        selected = activeTab == DockTab.SEARCH,
+                        verticalLayout = true,
+                        onClick = onOpenSearch,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                DockItem(
+                    label = "Settings",
+                    icon = Icons.Rounded.Settings,
+                    selected = activeTab == DockTab.SETTINGS,
+                    verticalLayout = true,
+                    onClick = onOpenSettings,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(OmniColors.BorderSubtle)
+        )
     }
 }
 

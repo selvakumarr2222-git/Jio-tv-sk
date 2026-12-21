@@ -2,12 +2,14 @@ package com.omnijtv.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,13 +59,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.server.EmbeddedServerState
+import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
 
 /**
- * Reusable Jio OTP sign-in form used inside BOTH the Onboarding Wizard and the
- * Settings "Edit / Sign in Jio Number" modal dialog (so Settings itself never has
- * an inline keyboard-trapping text box on TV!).
+ * Reusable Jio OTP sign-in form used inside BOTH Onboarding Step 1 and Settings login dialog.
+ * - Phones/Tablets: clean soft-keyboard inputs.
+ * - Android TV: built-in 2-column D-pad numeric keypad with a large always-visible `+91` / OTP
+ *   digit preview so the TV system keyboard NEVER covers or hides what you're typing.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -79,6 +84,7 @@ fun JioOtpLoginForm(
     onInputFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val isTv = LocalIsTv.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val sendOtpFocus = remember { FocusRequester() }
@@ -96,6 +102,215 @@ fun JioOtpLoginForm(
     val canConnect = targetServerUrl != EmbeddedJioTvGoService.LOCAL_SERVER_URL ||
         embeddedServerState is EmbeddedServerState.Running
 
+    val (serverLabel, serverBorderColor) = when (embeddedServerState) {
+        is EmbeddedServerState.Running -> "Built-in server ready" to OmniColors.PrimaryGold
+        is EmbeddedServerState.Starting -> "Starting built-in server..." to OmniColors.PrimaryGold
+        is EmbeddedServerState.Error -> "Server error: ${embeddedServerState.message}" to OmniColors.DangerRed
+        EmbeddedServerState.Stopped -> "Built-in server stopped" to OmniColors.DangerRed
+    }
+
+    if (isTv) {
+        // Android TV: side-by-side live digit preview + built-in D-pad keypad (NO floating IME!)
+        val enteringOtp = otpSentForNumber != null
+        val activeDigits = if (enteringOtp) otpInput else mobileInput
+        val maxDigits = if (enteringOtp) 6 else 10
+
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            // Left: Server status + Always-visible huge readout + Actions
+            Column(
+                modifier = Modifier.weight(1.15f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ServerStatusBadge(
+                    label = serverLabel,
+                    borderColor = serverBorderColor,
+                    isStarting = embeddedServerState is EmbeddedServerState.Starting,
+                    showStartButton = embeddedServerState !is EmbeddedServerState.Running &&
+                        embeddedServerState !is EmbeddedServerState.Starting,
+                    onStart = onStartEmbeddedServer
+                )
+
+                StatusFeedbackBanner(statusMessage)
+
+                // Always-visible live readout for mobile number OR OTP
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = OmniColors.Background,
+                    border = BorderStroke(2.dp, OmniColors.PrimaryGold)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (enteringOtp) {
+                                "ENTER SMS OTP (••••${otpSentForNumber!!.takeLast(4)})"
+                            } else {
+                                "JIO MOBILE NUMBER (${mobileInput.length}/10)"
+                            },
+                            color = OmniColors.TextMuted,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = scaledSp(11.5f)
+                        )
+                        val displayText = if (enteringOtp) {
+                            otpInput.padEnd(6, '•').chunked(1).joinToString(" ")
+                        } else {
+                            val padded = mobileInput.padEnd(10, '_')
+                            "+91  ${padded.substring(0, 5)} ${padded.substring(5, 10)}"
+                        }
+                        Text(
+                            text = displayText,
+                            color = if (activeDigits.isEmpty()) OmniColors.TextMuted else OmniColors.PrimaryGold,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = scaledSp(26f),
+                            letterSpacing = scaledSp(1.5f)
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (enteringOtp) {
+                        Button(
+                            onClick = { onVerifyJioOtp(targetServerUrl, otpSentForNumber!!, otpInput) },
+                            enabled = !isSourceBusy && otpInput.length >= 4 && canConnect,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold,
+                                disabledContainerColor = OmniColors.SurfaceElevated,
+                                disabledContentColor = OmniColors.TextMuted
+                            )
+                        ) {
+                            Text("Verify OTP & Load", fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                    Button(
+                        onClick = { onSendJioOtp(targetServerUrl, mobileInput) },
+                        enabled = !isSourceBusy && mobileInput.length == 10 && canConnect,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (!enteringOtp) OmniColors.PrimaryGold else OmniColors.SurfaceElevated,
+                            contentColor = if (!enteringOtp) OmniColors.OnPrimaryGold else OmniColors.TextPrimary,
+                            disabledContainerColor = OmniColors.SurfaceElevated,
+                            disabledContentColor = OmniColors.TextMuted
+                        )
+                    ) {
+                        Text(
+                            text = if (enteringOtp) "Resend OTP" else "Send Jio OTP",
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onSyncJioTvGo(targetServerUrl) },
+                        enabled = !isSourceBusy && canConnect,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                    ) {
+                        Text("Sync Existing", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (isSourceBusy) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = OmniColors.PrimaryGold,
+                            strokeWidth = 2.dp
+                        )
+                        Text("Connecting & loading channels...", color = OmniColors.TextSecondary, fontSize = scaledSp(13f))
+                    }
+                }
+            }
+
+            // Right: Built-in TV D-pad Numeric Keypad (never triggers floating keyboard)
+            Column(
+                modifier = Modifier.weight(0.85f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val appendDigit: (Int) -> Unit = { d ->
+                    if (enteringOtp) {
+                        if (otpInput.length < 8) otpInput += d.toString()
+                    } else {
+                        if (mobileInput.length < 10) mobileInput += d.toString()
+                    }
+                }
+                val rows = listOf(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7, 8, 9))
+                rows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        row.forEach { digit ->
+                            TvLoginKeypadButton(
+                                label = digit.toString(),
+                                enabled = activeDigits.length < if (enteringOtp) 8 else maxDigits,
+                                onClick = { appendDigit(digit) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (enteringOtp) otpInput = "" else mobileInput = ""
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                    ) {
+                        Text("Clear", color = OmniColors.TextSecondary, fontWeight = FontWeight.Bold)
+                    }
+                    TvLoginKeypadButton(
+                        label = "0",
+                        enabled = activeDigits.length < if (enteringOtp) 8 else maxDigits,
+                        onClick = { appendDigit(0) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (enteringOtp) {
+                                if (otpInput.isNotEmpty()) otpInput = otpInput.dropLast(1)
+                            } else {
+                                if (mobileInput.isNotEmpty()) mobileInput = mobileInput.dropLast(1)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                            contentDescription = "Backspace",
+                            tint = OmniColors.TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Phones & Tablets: clean soft-keyboard layout
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = OmniColors.PrimaryGold,
         unfocusedBorderColor = OmniColors.BorderSubtle,
@@ -114,77 +329,16 @@ fun JioOtpLoginForm(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Built-in server readiness badge
-        val (serverLabel, serverBorderColor) = when (embeddedServerState) {
-            is EmbeddedServerState.Running -> "Built-in server ready" to OmniColors.PrimaryGold
-            is EmbeddedServerState.Starting -> "Starting built-in server..." to OmniColors.PrimaryGold
-            is EmbeddedServerState.Error -> "Server error: ${embeddedServerState.message}" to OmniColors.DangerRed
-            EmbeddedServerState.Stopped -> "Built-in server stopped" to OmniColors.DangerRed
-        }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            color = serverBorderColor.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, serverBorderColor)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (embeddedServerState is EmbeddedServerState.Starting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            color = OmniColors.PrimaryGold,
-                            strokeWidth = 2.dp
-                        )
-                    }
-                    Text(
-                        text = serverLabel,
-                        color = OmniColors.TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = scaledSp(13f)
-                    )
-                }
-                if (embeddedServerState !is EmbeddedServerState.Running &&
-                    embeddedServerState !is EmbeddedServerState.Starting
-                ) {
-                    OutlinedButton(
-                        onClick = onStartEmbeddedServer,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OmniColors.PrimaryGold)
-                    ) {
-                        Text("Start", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
+        ServerStatusBadge(
+            label = serverLabel,
+            borderColor = serverBorderColor,
+            isStarting = embeddedServerState is EmbeddedServerState.Starting,
+            showStartButton = embeddedServerState !is EmbeddedServerState.Running &&
+                embeddedServerState !is EmbeddedServerState.Starting,
+            onStart = onStartEmbeddedServer
+        )
 
-        if (!statusMessage.isNullOrBlank()) {
-            val isError = statusMessage.contains("could not", ignoreCase = true) ||
-                statusMessage.contains("failed", ignoreCase = true) ||
-                statusMessage.contains("error", ignoreCase = true) ||
-                statusMessage.contains("no valid", ignoreCase = true)
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = OmniColors.SurfaceElevated,
-                border = BorderStroke(1.dp, if (isError) OmniColors.DangerRed else OmniColors.PrimaryGold)
-            ) {
-                Text(
-                    text = statusMessage,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    color = OmniColors.TextPrimary,
-                    fontSize = scaledSp(13f),
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
+        StatusFeedbackBanner(statusMessage)
 
         OutlinedTextField(
             value = mobileInput,
@@ -362,6 +516,109 @@ fun JioOtpLoginForm(
                 )
                 Text("Connecting & syncing channels...", color = OmniColors.TextSecondary, fontSize = scaledSp(13f))
             }
+        }
+    }
+}
+
+@Composable
+private fun ServerStatusBadge(
+    label: String,
+    borderColor: Color,
+    isStarting: Boolean,
+    showStartButton: Boolean,
+    onStart: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = borderColor.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (isStarting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = OmniColors.PrimaryGold,
+                        strokeWidth = 2.dp
+                    )
+                }
+                Text(
+                    text = label,
+                    color = OmniColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = scaledSp(13f)
+                )
+            }
+            if (showStartButton) {
+                OutlinedButton(
+                    onClick = onStart,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, OmniColors.PrimaryGold)
+                ) {
+                    Text("Start", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusFeedbackBanner(statusMessage: String?) {
+    if (statusMessage.isNullOrBlank()) return
+    val isError = statusMessage.contains("could not", ignoreCase = true) ||
+        statusMessage.contains("failed", ignoreCase = true) ||
+        statusMessage.contains("error", ignoreCase = true) ||
+        statusMessage.contains("no valid", ignoreCase = true)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = OmniColors.SurfaceElevated,
+        border = BorderStroke(1.dp, if (isError) OmniColors.DangerRed else OmniColors.PrimaryGold)
+    ) {
+        Text(
+            text = statusMessage,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            color = OmniColors.TextPrimary,
+            fontSize = scaledSp(13f),
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun TvLoginKeypadButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FocusableCard(
+        onClick = { if (enabled) onClick() },
+        cornerRadius = 14.dp,
+        containerColor = OmniColors.SurfaceElevated,
+        modifier = modifier.height(48.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (enabled) OmniColors.TextPrimary else OmniColors.TextMuted,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = scaledSp(19f)
+            )
         }
     }
 }
