@@ -1,35 +1,44 @@
 package com.omnijtv.app.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material.icons.rounded.VerticalAlignTop
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,16 +49,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
 
-@OptIn(ExperimentalLayoutApi::class)
+private enum class ManageSheetMode {
+    MAIN,
+    EDIT_NUMBER,
+    JUMP_POSITION
+}
+
+/**
+ * Modern, TV-safe Channel Options sheet inspired by Apple tvOS grouped settings.
+ * - Zero inline text fields (so D-pad navigation on TV NEVER opens the keyboard).
+ * - Built-in numeric keypad sub-view for changing channel # or jumping to a list position.
+ * - Duplicate channel numbers show a clear warning with Swap and Free # options.
+ */
 @Composable
 fun ChannelManageDialog(
     channel: Channel,
@@ -66,17 +90,15 @@ fun ChannelManageDialog(
     onInputFocusChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var positionInput by remember(channel.id, currentPosition) {
-        mutableStateOf(currentPosition.toString())
-    }
-    var numberInput by remember(channel.id, channel.channelNumber) {
-        mutableStateOf(channel.channelNumber.toString())
-    }
+    var mode by remember(channel.id) { mutableStateOf(ManageSheetMode.MAIN) }
+    var digits by remember(channel.id) { mutableStateOf("") }
     var conflictChannel by remember(channel.id) { mutableStateOf<Channel?>(null) }
     var suggestedFreeNumber by remember(channel.id) { mutableStateOf<Int?>(null) }
-    var numberFeedback by remember(channel.id) { mutableStateOf<String?>(null) }
+    var feedback by remember(channel.id) { mutableStateOf<String?>(null) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(mode) {
+        // Prevent TV remote global dialer from hijacking keys while using the keypad sub-view
+        onInputFocusChange(mode != ManageSheetMode.MAIN)
         onDispose { onInputFocusChange(false) }
     }
 
@@ -86,92 +108,103 @@ fun ChannelManageDialog(
 
     fun findNearestFree(start: Int): Int {
         var candidate = start.coerceIn(1, 9999)
-        while (candidate in usedNumbers && candidate < 9999) {
-            candidate++
-        }
+        while (candidate in usedNumbers && candidate < 9999) candidate++
         if (candidate in usedNumbers) {
             candidate = 1
-            while (candidate in usedNumbers && candidate < 9999) {
-                candidate++
-            }
+            while (candidate in usedNumbers && candidate < 9999) candidate++
         }
         return candidate
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = OmniColors.Surface,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ChannelLogoBox(channel = channel, size = 44.dp)
-                Column {
-                    Text(
-                        text = channel.name,
-                        color = OmniColors.TextPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(18f)
-                    )
-                    Text(
-                        text = "#${channel.channelNumber} • Position $currentPosition of $totalCount",
-                        color = OmniColors.TextMuted,
-                        fontSize = scaledSp(12.5f)
-                    )
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // 1. Change Channel Number (with duplicate warning -> Swap or Free Number)
-                Text(
-                    text = "Change Channel Number",
-                    color = OmniColors.PrimaryGold,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = scaledSp(14f)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = numberInput,
-                        onValueChange = { raw ->
-                            numberInput = raw.filter { ch -> ch.isDigit() }.take(4)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 460.dp)
+                .padding(vertical = 20.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = OmniColors.Surface,
+            border = BorderStroke(1.dp, OmniColors.BorderSubtle),
+            shadowElevation = 24.dp
+        ) {
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                label = "manageSheetMode"
+            ) { currentMode ->
+                when (currentMode) {
+                    ManageSheetMode.MAIN -> MainManageView(
+                        channel = channel,
+                        isCustomNumber = isCustomNumber,
+                        currentPosition = currentPosition,
+                        totalCount = totalCount,
+                        onOpenEditNumber = {
+                            digits = ""
                             conflictChannel = null
                             suggestedFreeNumber = null
-                            numberFeedback = null
+                            feedback = null
+                            mode = ManageSheetMode.EDIT_NUMBER
                         },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .onFocusChanged { onInputFocusChange(it.isFocused) },
-                        label = { Text("Channel # (1–9999)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = OmniColors.PrimaryGold,
-                            unfocusedBorderColor = OmniColors.BorderSubtle,
-                            focusedTextColor = OmniColors.TextPrimary,
-                            unfocusedTextColor = OmniColors.TextPrimary,
-                            focusedLabelColor = OmniColors.PrimaryGold,
-                            unfocusedLabelColor = OmniColors.TextSecondary
-                        )
+                        onResetChannelNumber = {
+                            onResetChannelNumber()
+                            onDismiss()
+                        },
+                        onOpenJumpPosition = {
+                            digits = ""
+                            feedback = null
+                            mode = ManageSheetMode.JUMP_POSITION
+                        },
+                        onMoveDelta = onMoveDelta,
+                        onMoveToPosition = onMoveToPosition,
+                        onHideChannel = {
+                            onHideChannel()
+                            onDismiss()
+                        },
+                        onDismiss = onDismiss
                     )
-                    Button(
-                        onClick = {
-                            val target = numberInput.toIntOrNull()
+
+                    ManageSheetMode.EDIT_NUMBER -> BuiltInKeypadView(
+                        title = "Set Channel Number",
+                        subtitle = "Current: #${channel.channelNumber} • Enter 1–9999",
+                        digits = digits,
+                        maxDigits = 4,
+                        feedback = feedback,
+                        conflictChannel = conflictChannel,
+                        suggestedFreeNumber = suggestedFreeNumber,
+                        onDigit = { d ->
+                            if (digits.length < 4) {
+                                digits += d.toString()
+                                conflictChannel = null
+                                suggestedFreeNumber = null
+                                feedback = null
+                            }
+                        },
+                        onBackspace = {
+                            if (digits.isNotEmpty()) {
+                                digits = digits.dropLast(1)
+                                conflictChannel = null
+                                suggestedFreeNumber = null
+                                feedback = null
+                            }
+                        },
+                        onClear = {
+                            digits = ""
+                            conflictChannel = null
+                            suggestedFreeNumber = null
+                            feedback = null
+                        },
+                        onConfirm = {
+                            val target = digits.toIntOrNull()
                             if (target == null || target !in 1..9999) {
-                                numberFeedback = "Enter a valid number from 1 to 9999."
-                                return@Button
+                                feedback = "Enter a number between 1 and 9999."
+                                return@BuiltInKeypadView
                             }
                             if (target == channel.channelNumber) {
-                                numberFeedback = "Already set to #$target."
-                                return@Button
+                                feedback = "Already set to #$target."
+                                return@BuiltInKeypadView
                             }
                             val existing = allChannels.firstOrNull {
                                 it.channelNumber == target && it.id != channel.id
@@ -179,242 +212,673 @@ fun ChannelManageDialog(
                             if (existing != null) {
                                 conflictChannel = existing
                                 suggestedFreeNumber = findNearestFree(target + 1)
-                                numberFeedback = null
+                                feedback = null
                             } else {
                                 onSetChannelNumber(target)
                                 onDismiss()
                             }
                         },
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = OmniColors.PrimaryGold,
-                            contentColor = OmniColors.OnPrimaryGold
-                        )
-                    ) {
-                        Text("Save #", fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
-                    }
-                }
-
-                if (numberFeedback != null) {
-                    Text(
-                        text = numberFeedback.orEmpty(),
-                        color = OmniColors.TextSecondary,
-                        fontSize = scaledSp(12.5f)
-                    )
-                }
-
-                val existing = conflictChannel
-                if (existing != null) {
-                    val freeNum = suggestedFreeNumber ?: findNearestFree(existing.channelNumber + 1)
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = OmniColors.PrimaryGold.copy(alpha = 0.14f),
-                        border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Number #${existing.channelNumber} is already used by ${existing.name}.",
-                                color = OmniColors.TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = scaledSp(13f)
-                            )
-                            Text(
-                                text = "Choose whether to swap numbers or use the next free number (#$freeNum):",
-                                color = OmniColors.TextSecondary,
-                                fontSize = scaledSp(12f)
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        onSwapChannelNumbers(existing)
-                                        onDismiss()
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = OmniColors.PrimaryGold,
-                                        contentColor = OmniColors.OnPrimaryGold
-                                    )
-                                ) {
-                                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "Swap",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        onSetChannelNumber(freeNum)
-                                        onDismiss()
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
-                                ) {
-                                    Text(
-                                        text = "Free # ($freeNum)",
-                                        color = OmniColors.PrimaryGold,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (isCustomNumber) {
-                    OutlinedButton(
-                        onClick = {
-                            onResetChannelNumber()
+                        onSwapWithConflict = { other ->
+                            onSwapChannelNumbers(other)
                             onDismiss()
                         },
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-                    ) {
-                        Text(
-                            text = "Reset to Default Number",
-                            color = OmniColors.TextSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = scaledSp(12.5f)
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = OmniColors.BorderSubtle)
-
-                // 2. Reorder Position
-                Text(
-                    text = "Move Channel Position",
-                    color = OmniColors.PrimaryGold,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = scaledSp(14f)
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { onMoveDelta(-1) },
-                        enabled = currentPosition > 1,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Up", color = OmniColors.TextPrimary, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = { onMoveDelta(1) },
-                        enabled = currentPosition < totalCount,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-                    ) {
-                        Icon(Icons.Rounded.ArrowDownward, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Down", color = OmniColors.TextPrimary, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = { onMoveToPosition(1) },
-                        enabled = currentPosition > 1,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-                    ) {
-                        Icon(Icons.Rounded.VerticalAlignTop, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Top", color = OmniColors.TextPrimary, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = { onMoveToPosition(totalCount) },
-                        enabled = currentPosition < totalCount,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-                    ) {
-                        Icon(Icons.Rounded.VerticalAlignBottom, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Bottom", color = OmniColors.TextPrimary, maxLines = 1, softWrap = false)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = positionInput,
-                        onValueChange = { positionInput = it.filter { ch -> ch.isDigit() }.take(4) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .onFocusChanged { onInputFocusChange(it.isFocused) },
-                        label = { Text("Jump to position (1–$totalCount)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = OmniColors.PrimaryGold,
-                            unfocusedBorderColor = OmniColors.BorderSubtle,
-                            focusedTextColor = OmniColors.TextPrimary,
-                            unfocusedTextColor = OmniColors.TextPrimary,
-                            focusedLabelColor = OmniColors.PrimaryGold,
-                            unfocusedLabelColor = OmniColors.TextSecondary
-                        )
+                        onUseFreeNumber = { freeNum ->
+                            onSetChannelNumber(freeNum)
+                            onDismiss()
+                        },
+                        onBack = { mode = ManageSheetMode.MAIN }
                     )
-                    Button(
-                        onClick = {
-                            val target = positionInput.toIntOrNull() ?: return@Button
+
+                    ManageSheetMode.JUMP_POSITION -> BuiltInKeypadView(
+                        title = "Move to Position",
+                        subtitle = "Current: $currentPosition of $totalCount • Enter 1–$totalCount",
+                        digits = digits,
+                        maxDigits = 4,
+                        feedback = feedback,
+                        conflictChannel = null,
+                        suggestedFreeNumber = null,
+                        onDigit = { d ->
+                            if (digits.length < 4) {
+                                digits += d.toString()
+                                feedback = null
+                            }
+                        },
+                        onBackspace = {
+                            if (digits.isNotEmpty()) {
+                                digits = digits.dropLast(1)
+                                feedback = null
+                            }
+                        },
+                        onClear = {
+                            digits = ""
+                            feedback = null
+                        },
+                        onConfirm = {
+                            val target = digits.toIntOrNull()
+                            if (target == null || target !in 1..totalCount) {
+                                feedback = "Enter a position from 1 to $totalCount."
+                                return@BuiltInKeypadView
+                            }
                             onMoveToPosition(target)
                             onDismiss()
                         },
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = OmniColors.PrimaryGold,
-                            contentColor = OmniColors.OnPrimaryGold
-                        )
-                    ) {
-                        Text("Move", fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = {
-                        onHideChannel()
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = OmniColors.DangerRed,
-                        contentColor = Color.White
+                        onSwapWithConflict = {},
+                        onUseFreeNumber = {},
+                        onBack = { mode = ManageSheetMode.MAIN }
                     )
-                ) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Remove from Channel List", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
-                Text(
-                    text = "You can restore removed channels or reset custom numbers anytime in Settings → Manage Channels.",
-                    color = OmniColors.TextMuted,
-                    fontSize = scaledSp(11.5f)
-                )
-            }
-        },
-        confirmButton = {
-            OutlinedButton(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(50)
-            ) {
-                Text("Done", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
             }
         }
-    )
+    }
+}
+
+@Composable
+private fun MainManageView(
+    channel: Channel,
+    isCustomNumber: Boolean,
+    currentPosition: Int,
+    totalCount: Int,
+    onOpenEditNumber: () -> Unit,
+    onResetChannelNumber: () -> Unit,
+    onOpenJumpPosition: () -> Unit,
+    onMoveDelta: (Int) -> Unit,
+    onMoveToPosition: (Int) -> Unit,
+    onHideChannel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Refined Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ChannelLogoBox(channel = channel, size = 50.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = channel.name,
+                        color = OmniColors.TextPrimary,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = scaledSp(18.5f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ChannelNumberPill(number = channel.channelNumber, highlighted = true, compact = true)
+                        Text(
+                            text = "Pos $currentPosition / $totalCount",
+                            color = OmniColors.TextMuted,
+                            fontSize = scaledSp(12.5f),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(OmniColors.SurfaceElevated)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close",
+                    tint = OmniColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Section 1: Channel Number (grouped card, zero inline text box)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "CHANNEL NUMBER",
+                color = OmniColors.TextMuted,
+                fontWeight = FontWeight.Bold,
+                fontSize = scaledSp(11f),
+                modifier = Modifier.padding(start = 4.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = OmniColors.Background,
+                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "#${channel.channelNumber}",
+                                color = OmniColors.TextPrimary,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(24f)
+                            )
+                            Text(
+                                text = if (isCustomNumber) "Custom number" else "Default JioTV+ number",
+                                color = OmniColors.TextMuted,
+                                fontSize = scaledSp(12f)
+                            )
+                        }
+                        Button(
+                            onClick = onOpenEditNumber,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Dialpad,
+                                contentDescription = null,
+                                tint = OmniColors.OnPrimaryGold,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Change #",
+                                color = OmniColors.OnPrimaryGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(13.5f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    if (isCustomNumber) {
+                        OutlinedButton(
+                            onClick = onResetChannelNumber,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                tint = OmniColors.TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Reset to Default Number",
+                                color = OmniColors.TextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = scaledSp(13f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2: List Position (balanced symmetrical buttons + keypad jump)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "LIST ORDER",
+                color = OmniColors.TextMuted,
+                fontWeight = FontWeight.Bold,
+                fontSize = scaledSp(11f),
+                modifier = Modifier.padding(start = 4.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = OmniColors.Background,
+                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CompactMoveButton(
+                            label = "Up",
+                            icon = Icons.Rounded.ArrowUpward,
+                            enabled = currentPosition > 1,
+                            onClick = { onMoveDelta(-1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactMoveButton(
+                            label = "Down",
+                            icon = Icons.Rounded.ArrowDownward,
+                            enabled = currentPosition < totalCount,
+                            onClick = { onMoveDelta(1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CompactMoveButton(
+                            label = "Top",
+                            icon = Icons.Rounded.VerticalAlignTop,
+                            enabled = currentPosition > 1,
+                            onClick = { onMoveToPosition(1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactMoveButton(
+                            label = "Bottom",
+                            icon = Icons.Rounded.VerticalAlignBottom,
+                            enabled = currentPosition < totalCount,
+                            onClick = { onMoveToPosition(totalCount) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenJumpPosition,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, OmniColors.PrimaryGold.copy(alpha = 0.55f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Dialpad,
+                            contentDescription = null,
+                            tint = OmniColors.PrimaryGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = "Jump to Position #",
+                            color = OmniColors.PrimaryGold,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = scaledSp(13.5f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 3: Refined Destructive Action (tinted, not harsh neon slab)
+        Surface(
+            onClick = onHideChannel,
+            shape = RoundedCornerShape(16.dp),
+            color = OmniColors.DangerRed.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, OmniColors.DangerRed.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = OmniColors.DangerRed,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Remove from Channel List",
+                    color = OmniColors.DangerRed,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = scaledSp(14.5f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        Text(
+            text = "Saved permanently across updates. Restore removed channels or reset numbers in Settings → Manage Channels.",
+            color = OmniColors.TextMuted,
+            fontSize = scaledSp(11.5f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun CompactMoveButton(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fg = if (enabled) OmniColors.TextPrimary else OmniColors.TextMuted.copy(alpha = 0.5f)
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            if (enabled) OmniColors.BorderSubtle else OmniColors.BorderSubtle.copy(alpha = 0.35f)
+        )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) OmniColors.PrimaryGold else fg,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+            fontSize = scaledSp(13.5f),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * TV-safe built-in numeric keypad so Android TV users NEVER get trapped in the system keyboard.
+ * Supports D-pad navigation, touch, duplicate warnings, Swap, and Free # selection.
+ */
+@Composable
+private fun BuiltInKeypadView(
+    title: String,
+    subtitle: String,
+    digits: String,
+    maxDigits: Int,
+    feedback: String?,
+    conflictChannel: Channel?,
+    suggestedFreeNumber: Int?,
+    onDigit: (Int) -> Unit,
+    onBackspace: () -> Unit,
+    onClear: () -> Unit,
+    onConfirm: () -> Unit,
+    onSwapWithConflict: (Channel) -> Unit,
+    onUseFreeNumber: (Int) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(OmniColors.SurfaceElevated)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = OmniColors.TextPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = OmniColors.TextPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = scaledSp(18f)
+                )
+                Text(
+                    text = subtitle,
+                    color = OmniColors.TextMuted,
+                    fontSize = scaledSp(12f)
+                )
+            }
+        }
+
+        // Large crisp digit readout
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = OmniColors.Background,
+            border = BorderStroke(
+                1.5.dp,
+                if (conflictChannel != null) OmniColors.DangerRed else OmniColors.PrimaryGold.copy(alpha = 0.7f)
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (digits.isEmpty()) "—" else digits,
+                    color = if (digits.isEmpty()) OmniColors.TextMuted else OmniColors.PrimaryGold,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = scaledSp(32f),
+                    letterSpacing = scaledSp(4f)
+                )
+            }
+        }
+
+        if (feedback != null) {
+            Text(
+                text = feedback,
+                color = OmniColors.DangerRed,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = scaledSp(12.5f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Duplicate warning with Swap / Free # options
+        if (conflictChannel != null && suggestedFreeNumber != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = OmniColors.PrimaryGold.copy(alpha = 0.14f),
+                border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "#${conflictChannel.channelNumber} is already used by ${conflictChannel.name}.",
+                        color = OmniColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = scaledSp(13f)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onSwapWithConflict(conflictChannel) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = null,
+                                tint = OmniColors.OnPrimaryGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Swap",
+                                color = OmniColors.OnPrimaryGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onUseFreeNumber(suggestedFreeNumber) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
+                        ) {
+                            Text(
+                                text = "Free #$suggestedFreeNumber",
+                                color = OmniColors.PrimaryGold,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Symmetrical 3x4 built-in keypad (D-pad & touch friendly)
+        val rows = listOf(
+            listOf(1, 2, 3),
+            listOf(4, 5, 6),
+            listOf(7, 8, 9)
+        )
+        rows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                row.forEach { digit ->
+                    KeypadKey(
+                        label = digit.toString(),
+                        enabled = digits.length < maxDigits,
+                        onClick = { onDigit(digit) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onClear,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+            ) {
+                Text(
+                    text = "Clear",
+                    color = OmniColors.TextSecondary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = scaledSp(13.5f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            KeypadKey(
+                label = "0",
+                enabled = digits.length < maxDigits,
+                onClick = { onDigit(0) },
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onBackspace,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                    contentDescription = "Backspace",
+                    tint = OmniColors.TextPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(2.dp))
+        Button(
+            onClick = onConfirm,
+            enabled = digits.isNotEmpty(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(50),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = OmniColors.PrimaryGold,
+                contentColor = OmniColors.OnPrimaryGold,
+                disabledContainerColor = OmniColors.SurfaceElevated,
+                disabledContentColor = OmniColors.TextMuted
+            )
+        ) {
+            Text(
+                text = "Confirm",
+                color = if (digits.isNotEmpty()) OmniColors.OnPrimaryGold else OmniColors.TextMuted,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = scaledSp(15.5f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun KeypadKey(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FocusableCard(
+        onClick = { if (enabled) onClick() },
+        cornerRadius = 14.dp,
+        containerColor = OmniColors.SurfaceElevated,
+        modifier = modifier.height(50.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (enabled) OmniColors.TextPrimary else OmniColors.TextMuted,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = scaledSp(20f)
+            )
+        }
+    }
 }

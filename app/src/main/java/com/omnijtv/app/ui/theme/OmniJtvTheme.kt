@@ -129,41 +129,36 @@ fun scaledDp(baseDp: Float): Dp {
 
 private fun buildScaledTypography(scale: AccessibilityScale, palette: OmniPalette): Typography {
     val m = scale.fontMultiplier
+    // Leave TextStyle.color unspecified so Material 3 Buttons, Chips, and Surfaces apply
+    // their own high-contrast LocalContentColor (fixes unreadable white-on-gold buttons!).
     return Typography(
         headlineLarge = TextStyle(
             fontSize = (30f * m).sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = palette.textPrimary
+            fontWeight = FontWeight.ExtraBold
         ),
         headlineMedium = TextStyle(
             fontSize = (24f * m).sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.textPrimary
+            fontWeight = FontWeight.Bold
         ),
         titleLarge = TextStyle(
             fontSize = (20f * m).sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.textPrimary
+            fontWeight = FontWeight.Bold
         ),
         titleMedium = TextStyle(
             fontSize = (17f * m).sp,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.textPrimary
+            fontWeight = FontWeight.SemiBold
         ),
         bodyLarge = TextStyle(
             fontSize = (16f * m).sp,
-            fontWeight = FontWeight.Normal,
-            color = palette.textPrimary
+            fontWeight = FontWeight.Normal
         ),
         bodyMedium = TextStyle(
             fontSize = (14f * m).sp,
-            fontWeight = FontWeight.Normal,
-            color = palette.textSecondary
+            fontWeight = FontWeight.Normal
         ),
         labelLarge = TextStyle(
             fontSize = (15f * m).sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.textPrimary
+            fontWeight = FontWeight.Bold
         )
     )
 }
