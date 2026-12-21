@@ -43,7 +43,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
@@ -110,6 +123,10 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val isTv = LocalIsTv.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val sendOtpFocus = remember { FocusRequester() }
+    val verifyOtpFocus = remember { FocusRequester() }
     var showM3uDialog by remember { mutableStateOf(false) }
     var m3uDraft by remember { mutableStateOf("") }
     var serverUrlInput by remember(preferences.jiotvGoServerUrl) {
@@ -323,11 +340,61 @@ fun SettingsScreen(
                         value = mobileInput,
                         onValueChange = { mobileInput = it.filter { ch -> ch.isDigit() }.take(10) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown) {
+                                    when (event.key) {
+                                        Key.DirectionDown -> {
+                                            keyboardController?.hide()
+                                            if (mobileInput.length == 10) {
+                                                runCatching { sendOtpFocus.requestFocus() }
+                                                    .onFailure { focusManager.moveFocus(FocusDirection.Down) }
+                                            } else {
+                                                focusManager.moveFocus(FocusDirection.Down)
+                                            }
+                                            true
+                                        }
+                                        Key.DirectionUp -> {
+                                            keyboardController?.hide()
+                                            focusManager.moveFocus(FocusDirection.Up)
+                                            true
+                                        }
+                                        Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
+                                            if (mobileInput.length == 10) {
+                                                keyboardController?.hide()
+                                                runCatching { sendOtpFocus.requestFocus() }
+                                                    .onFailure { focusManager.moveFocus(FocusDirection.Down) }
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            },
                         label = { Text("Jio Mobile Number (+91)") },
                         prefix = { Text("+91 ", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold) },
                         placeholder = { Text("10-digit Jio number") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Phone,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = {
+                                keyboardController?.hide()
+                                runCatching { sendOtpFocus.requestFocus() }
+                                    .onFailure { focusManager.moveFocus(FocusDirection.Down) }
+                            },
+                            onDone = {
+                                keyboardController?.hide()
+                                runCatching { sendOtpFocus.requestFocus() }
+                                    .onFailure { focusManager.moveFocus(FocusDirection.Down) }
+                            }
+                        ),
                         colors = fieldColors
                     )
 
@@ -336,10 +403,51 @@ fun SettingsScreen(
                             value = otpInput,
                             onValueChange = { otpInput = it.filter { ch -> ch.isDigit() }.take(8) },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown) {
+                                        when (event.key) {
+                                            Key.DirectionDown -> {
+                                                keyboardController?.hide()
+                                                runCatching { verifyOtpFocus.requestFocus() }
+                                                    .onFailure { focusManager.moveFocus(FocusDirection.Down) }
+                                                true
+                                            }
+                                            Key.DirectionUp -> {
+                                                keyboardController?.hide()
+                                                focusManager.moveFocus(FocusDirection.Up)
+                                                true
+                                            }
+                                            Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
+                                                if (otpInput.length >= 4) {
+                                                    keyboardController?.hide()
+                                                    runCatching { verifyOtpFocus.requestFocus() }
+                                                        .onFailure { focusManager.moveFocus(FocusDirection.Down) }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                },
                             label = { Text("OTP Code") },
                             placeholder = { Text("Enter SMS OTP") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    keyboardController?.hide()
+                                    runCatching { verifyOtpFocus.requestFocus() }
+                                        .onFailure { focusManager.moveFocus(FocusDirection.Down) }
+                                }
+                            ),
                             colors = fieldColors
                         )
                     }
@@ -353,11 +461,16 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (otpSentForNumber != null) {
+                            var verifyFocused by remember { mutableStateOf(false) }
                             Button(
                                 onClick = {
                                     onVerifyJioOtp(targetServerUrl, otpSentForNumber, otpInput)
                                 },
                                 enabled = !isSourceBusy && otpInput.length >= 4 && canSendToBuiltIn,
+                                modifier = Modifier
+                                    .focusRequester(verifyOtpFocus)
+                                    .onFocusChanged { verifyFocused = it.isFocused },
+                                border = if (verifyFocused) BorderStroke(3.dp, OmniColors.PrimaryGold) else null,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = OmniColors.AccentGreen,
                                     contentColor = Color.Black
@@ -366,9 +479,14 @@ fun SettingsScreen(
                                 Text("Verify OTP & Load Channels", fontWeight = FontWeight.ExtraBold)
                             }
                         }
+                        var sendFocused by remember { mutableStateOf(false) }
                         Button(
                             onClick = { onSendJioOtp(targetServerUrl, mobileInput) },
                             enabled = !isSourceBusy && mobileInput.length == 10 && canSendToBuiltIn,
+                            modifier = Modifier
+                                .focusRequester(sendOtpFocus)
+                                .onFocusChanged { sendFocused = it.isFocused },
+                            border = if (sendFocused) BorderStroke(3.dp, Color.White) else null,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold
@@ -379,10 +497,15 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.ExtraBold
                             )
                         }
+                        var syncFocused by remember { mutableStateOf(false) }
                         OutlinedButton(
                             onClick = { onSyncJioTvGo(targetServerUrl) },
                             enabled = !isSourceBusy && canSendToBuiltIn,
-                            border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
+                            modifier = Modifier.onFocusChanged { syncFocused = it.isFocused },
+                            border = BorderStroke(
+                                if (syncFocused) 3.dp else 1.5.dp,
+                                if (syncFocused) OmniColors.PrimaryGold else OmniColors.SecondaryCyan
+                            )
                         ) {
                             Text("Sync Existing Login", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
                         }
@@ -1038,16 +1161,22 @@ private fun ChoiceChipButton(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    var focused by remember { mutableStateOf(false) }
     Button(
         onClick = onClick,
         shape = RoundedCornerShape(50),
+        modifier = Modifier.onFocusChanged { focused = it.isFocused },
         colors = ButtonDefaults.buttonColors(
             containerColor = if (selected) OmniColors.PrimaryGold else OmniColors.SurfaceElevated,
             contentColor = if (selected) OmniColors.OnPrimaryGold else OmniColors.TextPrimary
         ),
         border = BorderStroke(
-            1.dp,
-            if (selected) OmniColors.PrimaryGold else OmniColors.BorderSubtle
+            if (focused) 3.dp else 1.dp,
+            when {
+                focused -> if (selected) Color.White else OmniColors.PrimaryGold
+                selected -> OmniColors.PrimaryGold
+                else -> OmniColors.BorderSubtle
+            }
         )
     ) {
         Text(

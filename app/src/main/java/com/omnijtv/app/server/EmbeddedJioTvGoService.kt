@@ -28,6 +28,8 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 
 sealed class EmbeddedServerState {
@@ -145,6 +147,13 @@ class EmbeddedJioTvGoService : Service() {
                                 if (buffer.size >= 25) buffer.removeFirst()
                                 buffer.addLast(line)
                                 _logTail.value = buffer.joinToString("\n")
+                                // Slow Android TV CPUs may take 3-4s on initial GET / — mark Running as soon as server answers
+                                if (_state.value !is EmbeddedServerState.Running &&
+                                    (line.contains("200 -") || line.contains("listening on", ignoreCase = true) || line.contains("GET /"))
+                                ) {
+                                    _state.value = EmbeddedServerState.Running(LOCAL_SERVER_URL)
+                                    updateNotification("Built-in JioTV Go ready ($LOCAL_SERVER_URL)")
+                                }
                             }
                         }
                     } catch (_: Exception) {
@@ -159,12 +168,12 @@ class EmbeddedJioTvGoService : Service() {
                     }
                 }
 
-                // Wait for localhost:5001 HTTP listener to become ready
-                val ready = awaitServerReady(LOCAL_SERVER_URL, timeoutMs = 15_000L)
+                // Wait for localhost:5001 TCP listener (up to 30s for slower Android TV CPUs)
+                val ready = awaitServerReady(LOCAL_SERVER_URL, timeoutMs = 30_000L)
                 if (ready) {
                     _state.value = EmbeddedServerState.Running(LOCAL_SERVER_URL)
                     updateNotification("Built-in JioTV Go ready ($LOCAL_SERVER_URL)")
-                } else if (proc.isAlive) {
+                } else if (proc.isAlive && _state.value !is EmbeddedServerState.Running) {
                     _state.value = EmbeddedServerState.Error(
                         "Server started but port $SERVER_PORT did not respond in time. ${_logTail.value.lines().lastOrNull().orEmpty()}"
                     )
@@ -231,12 +240,24 @@ class EmbeddedJioTvGoService : Service() {
     }
 
     private fun isPortResponding(urlString: String): Boolean {
+        // 1. Fast TCP handshake check (<1ms) so slow TV CPUs rendering "/" never false-timeout
+        val tcpOk = try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", SERVER_PORT), 1_000)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (tcpOk) return true
+
+        // 2. Fallback HTTP probe
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            conn = (URL("$urlString/favicon.ico").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 800
-                readTimeout = 800
+                connectTimeout = 2_000
+                readTimeout = 4_000
                 instanceFollowRedirects = false
             }
             conn.responseCode > 0

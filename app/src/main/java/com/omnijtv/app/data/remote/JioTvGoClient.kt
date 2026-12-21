@@ -113,8 +113,8 @@ object JioTvGoClient {
             connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 10_000
-                readTimeout = 15_000
+                connectTimeout = 12_000
+                readTimeout = 25_000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
             }
