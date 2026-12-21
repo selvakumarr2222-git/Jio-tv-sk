@@ -38,9 +38,26 @@ class ChannelRepository(
         if (channelDao.count() == 0) {
             val seedChannels = seedDataLoader.loadSeedChannels(mapper)
             channelDao.upsertAll(seedChannels.map { ChannelEntity.fromDomain(it) })
+            val seedEpg = seedDataLoader.loadSeedEpg()
+            epgDao.upsertAll(seedEpg.map { EpgEntity.fromDomain(it) })
         }
-        val seedEpg = seedDataLoader.loadSeedEpg()
-        epgDao.upsertAll(seedEpg.map { EpgEntity.fromDomain(it) })
+    }
+
+    suspend fun replaceAllEpg(programs: List<EpgProgram>) = withContext(Dispatchers.IO) {
+        if (programs.isNotEmpty()) {
+            epgDao.clearAll()
+            epgDao.upsertAll(programs.map { EpgEntity.fromDomain(it) })
+        }
+    }
+
+    suspend fun upsertChannelEpg(programs: List<EpgProgram>) = withContext(Dispatchers.IO) {
+        if (programs.isNotEmpty()) {
+            epgDao.upsertAll(programs.map { EpgEntity.fromDomain(it) })
+        }
+    }
+
+    suspend fun clearEpg() = withContext(Dispatchers.IO) {
+        epgDao.clearAll()
     }
 
     suspend fun toggleFavorite(channelId: String, currentlyFavorite: Boolean) {

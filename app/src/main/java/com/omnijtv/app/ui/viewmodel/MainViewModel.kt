@@ -19,6 +19,7 @@ import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
 import com.omnijtv.app.data.local.PreferencesRepository
 import com.omnijtv.app.data.remote.ApiResult
+import com.omnijtv.app.data.remote.EpgSyncManager
 import com.omnijtv.app.data.remote.JioTvGoClient
 import com.omnijtv.app.data.repository.ChannelRepository
 import com.omnijtv.app.server.EmbeddedJioTvGoService
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 enum class AppScreen {
     ONBOARDING,
     HOME,
+    GUIDE,
     PLAYER,
     SETTINGS
 }
@@ -174,14 +176,31 @@ class MainViewModel(
     private val _isSourceBusy = MutableStateFlow(false)
     val isSourceBusy: StateFlow<Boolean> = _isSourceBusy.asStateFlow()
 
+    private val _isEpgSyncing = MutableStateFlow(false)
+    val isEpgSyncing: StateFlow<Boolean> = _isEpgSyncing.asStateFlow()
+
+    private val _epgStatusMessage = MutableStateFlow<String?>(null)
+    val epgStatusMessage: StateFlow<String?> = _epgStatusMessage.asStateFlow()
+
+    private val _isSearchDialogOpen = MutableStateFlow(false)
+    val isSearchDialogOpen: StateFlow<Boolean> = _isSearchDialogOpen.asStateFlow()
+
+    private val _isJioLoginDialogOpen = MutableStateFlow(false)
+    val isJioLoginDialogOpen: StateFlow<Boolean> = _isJioLoginDialogOpen.asStateFlow()
+
     private val _otpSentForNumber = MutableStateFlow<String?>(null)
     val otpSentForNumber: StateFlow<String?> = _otpSentForNumber.asStateFlow()
 
     private val _isTextInputFocused = MutableStateFlow(false)
 
+    // Dedupes per-channel EPG fetches for 20 minutes so scrolling Guide stays snappy
+    private val channelEpgFetchTimestamps = mutableMapOf<String, Long>()
+    private val inFlightChannelEpg = mutableSetOf<String>()
+
     private var dialerTimeoutJob: Job? = null
     private var hudAutoHideJob: Job? = null
     private var didAttemptStartupAutoPlay = false
+    private var didAttemptStartupEpgSync = false
 
     init {
         viewModelScope.launch {
@@ -215,6 +234,10 @@ class MainViewModel(
                         if (lastChannel != null) {
                             tuneToChannel(lastChannel, openPlayer = true)
                         }
+                    }
+                    if (!didAttemptStartupEpgSync && prefs.channelSourceType == ChannelSourceType.JIOTV_GO) {
+                        didAttemptStartupEpgSync = true
+                        syncAllEpg(silent = true)
                     }
                 }
             }
@@ -252,9 +275,111 @@ class MainViewModel(
 
     fun navigateTo(screen: AppScreen) {
         _currentScreen.value = screen
-        if (screen == AppScreen.HOME) {
+        if (screen == AppScreen.HOME || screen == AppScreen.GUIDE) {
             _quickChannelDrawerOpen.value = false
         }
+        if (screen == AppScreen.GUIDE && preferences.value.channelSourceType == ChannelSourceType.JIOTV_GO) {
+            if (homeUiState.value.displayedChannels.none { it.currentProgram != null }) {
+                syncAllEpg(silent = true)
+            }
+        }
+    }
+
+    fun openSearchDialog() {
+        _isSearchDialogOpen.value = true
+    }
+
+    fun dismissSearchDialog() {
+        _isSearchDialogOpen.value = false
+        _isTextInputFocused.value = false
+    }
+
+    fun openJioLoginDialog() {
+        _isJioLoginDialogOpen.value = true
+    }
+
+    fun dismissJioLoginDialog() {
+        _isJioLoginDialogOpen.value = false
+        _isTextInputFocused.value = false
+    }
+
+    fun syncAllEpg(silent: Boolean = false) {
+        val prefs = preferences.value
+        if (prefs.channelSourceType != ChannelSourceType.JIOTV_GO) {
+            if (!silent) {
+                _epgStatusMessage.value = "Live EPG requires a JioTV Go login. Sign in with your Jio number to load schedules."
+            }
+            return
+        }
+        if (_isEpgSyncing.value) return
+        val serverUrl = prefs.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+        viewModelScope.launch {
+            _isEpgSyncing.value = true
+            if (!silent) _epgStatusMessage.value = "Updating live TV program guide..."
+            val idMap = buildChannelEpgAliasMap(allChannelsFlow.value)
+            when (val res = EpgSyncManager.fetchBulkXmltvEpg(serverUrl, idMap)) {
+                is ApiResult.Success -> {
+                    if (res.data.isNotEmpty()) {
+                        channelRepository.replaceAllEpg(res.data)
+                        channelEpgFetchTimestamps.clear()
+                        val msg = "Updated live TV guide (${res.data.size} programs)."
+                        _epgStatusMessage.value = msg
+                        if (!silent) _statusMessage.value = msg
+                    } else {
+                        if (!silent) {
+                            _epgStatusMessage.value = "Bulk guide is still building. Fetching individual channel schedules as you browse."
+                        }
+                    }
+                }
+                is ApiResult.Error -> {
+                    _epgStatusMessage.value = "Live guide will load per channel as you scroll."
+                    if (!silent) _statusMessage.value = res.message
+                }
+            }
+            _isEpgSyncing.value = false
+        }
+    }
+
+    fun requestChannelEpg(channel: Channel) {
+        if (preferences.value.channelSourceType != ChannelSourceType.JIOTV_GO) return
+        val now = System.currentTimeMillis()
+        val lastFetched = channelEpgFetchTimestamps[channel.id] ?: 0L
+        if (now - lastFetched < 20 * 60 * 1000L) return
+        if (!inFlightChannelEpg.add(channel.id)) return
+
+        val serverUrl = preferences.value.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+        viewModelScope.launch {
+            try {
+                when (val res = EpgSyncManager.fetchChannelJsonEpg(serverUrl, channel.id, channel.streamUrl)) {
+                    is ApiResult.Success -> {
+                        if (res.data.isNotEmpty()) {
+                            channelRepository.upsertChannelEpg(res.data)
+                            channelEpgFetchTimestamps[channel.id] = System.currentTimeMillis()
+                        } else {
+                            // Backoff 5 min for channels that have no published schedule
+                            channelEpgFetchTimestamps[channel.id] = System.currentTimeMillis() - 15 * 60 * 1000L
+                        }
+                    }
+                    is ApiResult.Error -> {
+                        channelEpgFetchTimestamps[channel.id] = System.currentTimeMillis() - 18 * 60 * 1000L
+                    }
+                }
+            } finally {
+                inFlightChannelEpg.remove(channel.id)
+            }
+        }
+    }
+
+    private fun buildChannelEpgAliasMap(channels: List<Channel>): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        channels.forEach { ch ->
+            map[ch.id] = ch.id
+            val jioId = EpgSyncManager.extractJioChannelId(ch.id, ch.streamUrl)
+            if (jioId.isNotEmpty()) {
+                map[jioId] = ch.id
+            }
+        }
+        return map
     }
 
     fun selectCategory(category: ChannelCategory) {
@@ -449,9 +574,14 @@ class MainViewModel(
     }
 
     fun handleKeyEvent(keyCode: Int, action: Int): Boolean {
-        // Never hijack soft/hardware keyboard keys during Onboarding, Settings, or while typing in a text field
+        // Never hijack soft/hardware keyboard keys during Onboarding, Settings, dialogs, or while typing in a text field
         val screen = _currentScreen.value
-        if (screen == AppScreen.ONBOARDING || screen == AppScreen.SETTINGS || _isTextInputFocused.value) {
+        if (screen == AppScreen.ONBOARDING ||
+            screen == AppScreen.SETTINGS ||
+            _isSearchDialogOpen.value ||
+            _isJioLoginDialogOpen.value ||
+            _isTextInputFocused.value
+        ) {
             return false
         }
 
@@ -744,10 +874,14 @@ class MainViewModel(
                     when (val playlist = JioTvGoClient.fetchJioTvGoPlaylist(normalizedUrl)) {
                         is ApiResult.Success -> {
                             val count = channelRepository.importM3uPlaylist(playlist.data)
-                            _statusMessage.value = if (count > 0) {
-                                "Signed in! Synced $count live channels from JioTV Go with exact JioTV+ numbers."
+                            if (count > 0) {
+                                channelRepository.clearEpg()
+                                channelEpgFetchTimestamps.clear()
+                                _isJioLoginDialogOpen.value = false
+                                _statusMessage.value = "Signed in! Synced $count live channels from JioTV Go. Updating TV guide..."
+                                syncAllEpg(silent = true)
                             } else {
-                                "Signed in, but playlist returned no valid channels. Tap Sync Existing Login to retry."
+                                _statusMessage.value = "Signed in, but playlist returned no valid channels. Tap Sync Existing Login to retry."
                             }
                         }
                         is ApiResult.Error -> {
@@ -776,7 +910,11 @@ class MainViewModel(
                             serverUrl = normalizedUrl,
                             loggedIn = true
                         )
-                        _statusMessage.value = "Synced $count live channels from JioTV Go!"
+                        channelRepository.clearEpg()
+                        channelEpgFetchTimestamps.clear()
+                        _isJioLoginDialogOpen.value = false
+                        _statusMessage.value = "Synced $count live channels from JioTV Go! Updating TV guide..."
+                        syncAllEpg(silent = true)
                     } else {
                         _statusMessage.value = "Connected, but no valid #EXTINF channels found. Please sign in with OTP first."
                     }

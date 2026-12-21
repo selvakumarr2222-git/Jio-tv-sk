@@ -130,6 +130,7 @@ class EmbeddedJioTvGoService : Service() {
                     redirectErrorStream(true)
                     environment()["HOME"] = filesDir.absolutePath
                     environment()["JIOTV_PATH_PREFIX"] = filesDir.absolutePath
+                    environment()["JIOTV_EPG"] = "true"
                     environment()["JIOTV_LOG_TO_STDOUT"] = "true"
                 }
 
@@ -214,7 +215,7 @@ class EmbeddedJioTvGoService : Service() {
         val dir = File(filesDir, "jiotv_go").apply { mkdirs() }
         val configFile = File(dir, "jtv_config.json")
         val json = JSONObject().apply {
-            put("epg", false)
+            put("epg", true)
             put("debug", false)
             put("disable_ts_handler", false)
             put("disable_logout", false)

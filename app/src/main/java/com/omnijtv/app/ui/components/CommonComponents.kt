@@ -1,7 +1,11 @@
 package com.omnijtv.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,9 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,31 +64,62 @@ fun FocusableCard(
     content: @Composable (isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (isFocused) 1.035f else 1.0f, label = "cardScale")
+    // Apple tvOS-style GPU-accelerated spring animation (smooth, crisp, zero layout jitter)
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.045f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "tvScale"
+    )
+    val elevation by animateDpAsState(
+        targetValue = if (isFocused) 14.dp else 1.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "tvElevation"
+    )
     val bgColor by animateColorAsState(
         targetValue = when {
             isFocused -> focusedColor
             isSelected -> focusedColor.copy(alpha = 0.85f)
             else -> containerColor
         },
-        label = "cardBg"
+        animationSpec = tween(durationMillis = 160),
+        label = "tvBg"
     )
-    val borderStroke = when {
-        isFocused -> BorderStroke(3.5.dp, OmniColors.PrimaryGold)
-        isSelected -> BorderStroke(2.dp, OmniColors.SecondaryCyan)
-        else -> BorderStroke(1.dp, OmniColors.BorderSubtle)
-    }
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> OmniColors.PrimaryGold
+            isSelected -> OmniColors.PrimaryGold.copy(alpha = 0.65f)
+            else -> OmniColors.BorderSubtle
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "tvBorder"
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = when {
+            isFocused -> 3.dp
+            isSelected -> 2.dp
+            else -> 1.dp
+        },
+        animationSpec = tween(durationMillis = 140),
+        label = "tvBorderWidth"
+    )
 
     Surface(
         modifier = modifier
-            .scale(scale)
+            .zIndex(if (isFocused) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(cornerRadius),
         color = bgColor,
-        border = borderStroke,
-        tonalElevation = if (isFocused) 8.dp else 2.dp
+        border = BorderStroke(borderWidth, borderColor),
+        shadowElevation = elevation
     ) {
         content(isFocused)
     }

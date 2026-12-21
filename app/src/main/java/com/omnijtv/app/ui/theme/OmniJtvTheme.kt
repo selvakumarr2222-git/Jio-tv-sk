@@ -20,8 +20,9 @@ import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppThemeMode
 
 /**
- * High-contrast color palettes tuned for distance readability on TVs and phones.
- * Notice: selected/focused items use strong border + fill contrast in BOTH Dark and Light modes.
+ * Single-accent design system (no Material You dynamic rainbow colours).
+ * Uses clean neutral surfaces + ONE unified accent color across the entire app,
+ * keeping red strictly for error/destructive states.
  */
 data class OmniPalette(
     val isDark: Boolean,
@@ -29,11 +30,11 @@ data class OmniPalette(
     val surface: Color,
     val surfaceElevated: Color,
     val cardFocused: Color,
-    val primaryGold: Color,
+    val primaryGold: Color,      // Unified single accent colour
     val onPrimaryGold: Color,
-    val secondaryCyan: Color,
-    val accentGreen: Color,
-    val dangerRed: Color,
+    val secondaryCyan: Color,    // Mapped to neutral/accent family for cohesive single-accent look
+    val accentGreen: Color,      // Mapped to unified accent (no competing neon green)
+    val dangerRed: Color,        // Semantic error/delete only
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
@@ -44,46 +45,49 @@ data class OmniPalette(
     val crossLangBg: Color
 )
 
+private val DarkAccent = Color(0xFFFFB800)
+private val LightAccent = Color(0xFFC97A00)
+
 val DarkOmniPalette = OmniPalette(
     isDark = true,
-    background = Color(0xFF070B14),
-    surface = Color(0xFF101726),
-    surfaceElevated = Color(0xFF19243A),
-    cardFocused = Color(0xFF233457),
-    primaryGold = Color(0xFFFFC300),
-    onPrimaryGold = Color(0xFF0A0D14),
-    secondaryCyan = Color(0xFF38BDF8),
-    accentGreen = Color(0xFF22C55E),
+    background = Color(0xFF090B10),
+    surface = Color(0xFF121620),
+    surfaceElevated = Color(0xFF1B2130),
+    cardFocused = Color(0xFF252D40),
+    primaryGold = DarkAccent,
+    onPrimaryGold = Color(0xFF0B0D12),
+    secondaryCyan = Color(0xFFFFD166),     // Soft tint of the same single accent
+    accentGreen = DarkAccent,
     dangerRed = Color(0xFFEF4444),
-    textPrimary = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFDCE4F0),
-    textMuted = Color(0xFFA3B1C6),
-    borderSubtle = Color(0x28FFFFFF),
+    textPrimary = Color(0xFFF8FAFC),
+    textSecondary = Color(0xFFD5DCE6),
+    textMuted = Color(0xFF8E9AAF),
+    borderSubtle = Color(0x1EFFFFFF),
     logoPlate = Color(0xFFCBD5E1),
-    badge4kBg = Color(0xFFFFC300),
-    badgeHdBg = Color(0xFF0284C7),
-    crossLangBg = Color(0xFF6D28D9)
+    badge4kBg = DarkAccent,
+    badgeHdBg = Color(0xFF2B3548),
+    crossLangBg = Color(0xFF2B3548)
 )
 
 val LightOmniPalette = OmniPalette(
     isDark = false,
-    background = Color(0xFFF1F5F9),
+    background = Color(0xFFF4F5F7),
     surface = Color(0xFFFFFFFF),
-    surfaceElevated = Color(0xFFE2E8F0),
-    cardFocused = Color(0xFFFEF3C7),
-    primaryGold = Color(0xFFD97706),
+    surfaceElevated = Color(0xFFE9ECF1),
+    cardFocused = Color(0xFFFFF4DB),
+    primaryGold = LightAccent,
     onPrimaryGold = Color(0xFFFFFFFF),
-    secondaryCyan = Color(0xFF0369A1),
-    accentGreen = Color(0xFF15803D),
+    secondaryCyan = LightAccent,
+    accentGreen = LightAccent,
     dangerRed = Color(0xFFB91C1C),
-    textPrimary = Color(0xFF0F172A),
-    textSecondary = Color(0xFF1E293B),
-    textMuted = Color(0xFF475569),
-    borderSubtle = Color(0xFFCBD5E1),
-    logoPlate = Color(0xFFE2E8F0),
-    badge4kBg = Color(0xFFB45309),
-    badgeHdBg = Color(0xFF0369A1),
-    crossLangBg = Color(0xFF5B21B6)
+    textPrimary = Color(0xFF111318),
+    textSecondary = Color(0xFF2D3340),
+    textMuted = Color(0xFF5C6678),
+    borderSubtle = Color(0xFFD6DCE5),
+    logoPlate = Color(0xFFE2E6EC),
+    badge4kBg = LightAccent,
+    badgeHdBg = Color(0xFF2D3340),
+    crossLangBg = Color(0xFF2D3340)
 )
 
 val LocalOmniPalette = staticCompositionLocalOf { DarkOmniPalette }
@@ -91,10 +95,6 @@ val LocalIsTv = staticCompositionLocalOf { false }
 val LocalIsTablet = staticCompositionLocalOf { false }
 val LocalAccessibilityScale = staticCompositionLocalOf { AccessibilityScale.LARGE }
 
-/**
- * Dynamic theme-aware accessor so every screen updates immediately when switching
- * between Light, Dark, and System Default themes.
- */
 object OmniColors {
     val Background: Color @Composable @ReadOnlyComposable get() = LocalOmniPalette.current.background
     val Surface: Color @Composable @ReadOnlyComposable get() = LocalOmniPalette.current.surface
@@ -189,7 +189,7 @@ fun OmniJtvTheme(
         darkColorScheme(
             primary = palette.primaryGold,
             onPrimary = palette.onPrimaryGold,
-            secondary = palette.secondaryCyan,
+            secondary = palette.primaryGold,
             onSecondary = palette.onPrimaryGold,
             background = palette.background,
             onBackground = palette.textPrimary,
@@ -204,8 +204,8 @@ fun OmniJtvTheme(
         lightColorScheme(
             primary = palette.primaryGold,
             onPrimary = palette.onPrimaryGold,
-            secondary = palette.secondaryCyan,
-            onSecondary = Color.White,
+            secondary = palette.primaryGold,
+            onSecondary = palette.onPrimaryGold,
             background = palette.background,
             onBackground = palette.textPrimary,
             surface = palette.surface,

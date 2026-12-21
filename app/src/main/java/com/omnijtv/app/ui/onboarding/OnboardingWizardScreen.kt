@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -37,12 +39,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.VideoQuality
+import com.omnijtv.app.server.EmbeddedJioTvGoService
+import com.omnijtv.app.server.EmbeddedServerState
 import com.omnijtv.app.ui.components.FocusableCard
+import com.omnijtv.app.ui.components.JioOtpLoginForm
 import com.omnijtv.app.ui.theme.LocalIsTablet
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -54,8 +58,21 @@ fun OnboardingWizardScreen(
     initialLanguage: AppLanguage,
     initialQuality: VideoQuality,
     initialAudioPriority: List<String>,
+    serverUrl: String,
+    isJioLoggedIn: Boolean,
+    jioPhoneLast4: String,
+    embeddedServerState: EmbeddedServerState,
+    isSourceBusy: Boolean,
+    otpSentForNumber: String?,
+    statusMessage: String?,
+    onStartEmbeddedServer: () -> Unit,
+    onSendJioOtp: (serverUrl: String, mobileNumber: String) -> Unit,
+    onVerifyJioOtp: (serverUrl: String, mobileNumber: String, otp: String) -> Unit,
+    onSyncJioTvGo: (serverUrl: String) -> Unit,
+    onInputFocusChange: (Boolean) -> Unit,
     onComplete: (AppLanguage, VideoQuality, List<String>) -> Unit
 ) {
+    val totalSteps = 4
     var step by remember { mutableIntStateOf(1) }
     var selectedLanguage by remember { mutableStateOf(initialLanguage) }
     var selectedQuality by remember { mutableStateOf(initialQuality) }
@@ -73,7 +90,7 @@ fun OnboardingWizardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(OmniColors.Background)
-            .padding(horizontal = if (isTv) 48.dp else 20.dp, vertical = 24.dp)
+            .padding(horizontal = if (isTv) 48.dp else 20.dp, vertical = 22.dp)
     ) {
         // Header + step progress
         Row(
@@ -86,17 +103,18 @@ fun OnboardingWizardScreen(
                     text = "Welcome to Omni JTV",
                     color = OmniColors.PrimaryGold,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(26f)
+                    fontSize = scaledSp(25f)
                 )
                 Text(
                     text = when (step) {
-                        1 -> "Step 1 of 3 • Choose Your Main Language"
-                        2 -> "Step 2 of 3 • Choose Default Picture Quality"
-                        else -> "Step 3 of 3 • Audio Language Priority"
+                        1 -> "Step 1 of 4 • Sign in with Jio Account"
+                        2 -> "Step 2 of 4 • Choose Your Main Language"
+                        3 -> "Step 3 of 4 • Choose Default Picture Quality"
+                        else -> "Step 4 of 4 • Audio Language Priority"
                     },
                     color = OmniColors.TextSecondary,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = scaledSp(16f)
+                    fontSize = scaledSp(15.5f)
                 )
             }
             Surface(
@@ -105,11 +123,11 @@ fun OnboardingWizardScreen(
                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
             ) {
                 Text(
-                    text = "$step / 3",
+                    text = "$step / $totalSteps",
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     color = OmniColors.PrimaryGold,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(15f),
+                    fontSize = scaledSp(14.5f),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -117,12 +135,11 @@ fun OnboardingWizardScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-        // Sleek 3-segment pill progress bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            for (segment in 1..3) {
+            for (segment in 1..totalSteps) {
                 Surface(
                     modifier = Modifier
                         .weight(1f)
@@ -133,14 +150,79 @@ fun OnboardingWizardScreen(
             }
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
 
         // Step Body
         Column(modifier = Modifier.weight(1f)) {
             when (step) {
                 1 -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Sign in with your Jio mobile number now to unlock all live TV channels and the program guide. You can also skip this and sign in later from Settings.",
+                            color = OmniColors.TextSecondary,
+                            fontSize = scaledSp(14.5f)
+                        )
+                        if (isJioLoggedIn) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = OmniColors.PrimaryGold.copy(alpha = 0.14f),
+                                border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Signed in",
+                                        tint = OmniColors.PrimaryGold
+                                    )
+                                    Text(
+                                        text = if (jioPhoneLast4.isNotEmpty()) {
+                                            "Signed in with Jio number ending in ••••$jioPhoneLast4"
+                                        } else {
+                                            "Jio account connected!"
+                                        },
+                                        color = OmniColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = scaledSp(15f)
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = OmniColors.Surface,
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                        ) {
+                            JioOtpLoginForm(
+                                serverUrl = serverUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL },
+                                embeddedServerState = embeddedServerState,
+                                isSourceBusy = isSourceBusy,
+                                otpSentForNumber = otpSentForNumber,
+                                statusMessage = statusMessage,
+                                onStartEmbeddedServer = onStartEmbeddedServer,
+                                onSendJioOtp = onSendJioOtp,
+                                onVerifyJioOtp = onVerifyJioOtp,
+                                onSyncJioTvGo = onSyncJioTvGo,
+                                onInputFocusChange = onInputFocusChange,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                2 -> {
                     Text(
-                        text = "Pick your preferred browsing language. Don't worry — dialing any channel number always works across ALL languages!",
+                        text = "Pick your preferred browsing language. Dialing any channel number always works across ALL languages.",
                         color = OmniColors.TextSecondary,
                         fontSize = scaledSp(15f)
                     )
@@ -196,7 +278,7 @@ fun OnboardingWizardScreen(
                     }
                 }
 
-                2 -> {
+                3 -> {
                     Text(
                         text = "Choose your preferred video quality cap. Selecting Auto or 4K UHD enables full 2160p Ultra HD playback whenever available.",
                         color = OmniColors.TextSecondary,
@@ -228,8 +310,8 @@ fun OnboardingWizardScreen(
                                             color = OmniColors.TextPrimary
                                         )
                                         val note = when (quality) {
-                                            VideoQuality.AUTO -> "Recommended: adapts smoothly up to 4K UHD (2160p) with no artificial cap."
-                                            VideoQuality.UHD_4K -> "Forces highest bitrate up to 4K (2160p) when stream provides UHD."
+                                            VideoQuality.AUTO -> "Recommended: adapts smoothly up to 4K UHD (2160p)."
+                                            VideoQuality.UHD_4K -> "Forces highest bitrate up to 4K (2160p) when available."
                                             VideoQuality.FHD_1080P -> "Caps playback at 1080p Full HD."
                                             VideoQuality.HD_720P -> "Caps playback at 720p HD for balanced bandwidth."
                                             VideoQuality.SD_480P -> "Standard definition (480p) for slower connections."
@@ -256,12 +338,11 @@ fun OnboardingWizardScreen(
 
                 else -> {
                     Text(
-                        text = "For channels with multiple audio tracks, tap Move Up to set your preferred audio priority. You can also switch audio anytime inside the player.",
+                        text = "For channels with multiple audio tracks, tap Higher to set your preferred audio priority.",
                         color = OmniColors.TextSecondary,
                         fontSize = scaledSp(15f)
                     )
                     Spacer(Modifier.height(12.dp))
-                    // Quick 1-tap presets for elderly simplicity
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -275,7 +356,7 @@ fun OnboardingWizardScreen(
                         presets.forEach { (title, list) ->
                             OutlinedButton(
                                 onClick = { audioPriority = list },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(50),
                                 border = BorderStroke(
                                     1.5.dp,
                                     if (audioPriority == list) OmniColors.PrimaryGold else OmniColors.BorderSubtle
@@ -330,9 +411,10 @@ fun OnboardingWizardScreen(
                                                 mutable.add(index - 1, item)
                                                 audioPriority = mutable
                                             },
+                                            shape = RoundedCornerShape(50),
                                             colors = ButtonDefaults.buttonColors(
-                                                containerColor = OmniColors.SecondaryCyan,
-                                                contentColor = Color.Black
+                                                containerColor = OmniColors.PrimaryGold,
+                                                contentColor = OmniColors.OnPrimaryGold
                                             )
                                         ) {
                                             Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move Up")
@@ -365,7 +447,7 @@ fun OnboardingWizardScreen(
             if (step > 1) {
                 OutlinedButton(
                     onClick = { step-- },
-                    modifier = Modifier.height(54.dp),
+                    modifier = Modifier.height(52.dp),
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                 ) {
@@ -379,18 +461,32 @@ fun OnboardingWizardScreen(
                     )
                 }
             } else {
-                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { step = 2 },
+                    modifier = Modifier.height(52.dp),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                ) {
+                    Text(
+                        text = "Skip for now",
+                        fontSize = scaledSp(15f),
+                        fontWeight = FontWeight.Bold,
+                        color = OmniColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             Button(
                 onClick = {
-                    if (step < 3) {
+                    if (step < totalSteps) {
                         step++
                     } else {
                         onComplete(selectedLanguage, selectedQuality, audioPriority)
                     }
                 },
-                modifier = Modifier.height(54.dp),
+                modifier = Modifier.height(52.dp),
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = OmniColors.PrimaryGold,
@@ -398,10 +494,10 @@ fun OnboardingWizardScreen(
                 )
             ) {
                 Text(
-                    text = if (step < 3) "Continue" else "Start Watching",
+                    text = if (step < totalSteps) "Continue" else "Start Watching",
                     fontSize = scaledSp(16f),
                     fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp),
                     maxLines = 1,
                     softWrap = false
                 )

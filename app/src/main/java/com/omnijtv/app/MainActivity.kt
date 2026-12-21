@@ -33,6 +33,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.server.EmbeddedJioTvGoService
+import com.omnijtv.app.ui.components.ChannelSearchDialog
+import com.omnijtv.app.ui.components.DockTab
+import com.omnijtv.app.ui.components.JioLoginDialog
 import com.omnijtv.app.ui.components.TouchNumberDialpadDialog
 import com.omnijtv.app.ui.components.TvNumberDialerOsd
 import com.omnijtv.app.ui.home.HomeScreen
@@ -88,23 +91,34 @@ class MainActivity : ComponentActivity() {
             val quickDrawerOpen by viewModel.quickChannelDrawerOpen.collectAsStateWithLifecycle()
             val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
             val isSourceBusy by viewModel.isSourceBusy.collectAsStateWithLifecycle()
+            val isEpgSyncing by viewModel.isEpgSyncing.collectAsStateWithLifecycle()
+            val epgStatusMessage by viewModel.epgStatusMessage.collectAsStateWithLifecycle()
+            val isSearchDialogOpen by viewModel.isSearchDialogOpen.collectAsStateWithLifecycle()
+            val isJioLoginDialogOpen by viewModel.isJioLoginDialogOpen.collectAsStateWithLifecycle()
             val otpSentForNumber by viewModel.otpSentForNumber.collectAsStateWithLifecycle()
             val embeddedServerState by EmbeddedJioTvGoService.state.collectAsStateWithLifecycle()
             val embeddedServerLog by EmbeddedJioTvGoService.logTail.collectAsStateWithLifecycle()
             val classicListState = rememberLazyListState()
             val omniGridState = rememberLazyGridState()
+            val guideListState = rememberLazyListState()
 
             BackHandler(
-                enabled = dialerState.isTvOsdVisible ||
+                enabled = isSearchDialogOpen ||
+                    isJioLoginDialogOpen ||
+                    dialerState.isTvOsdVisible ||
                     dialerState.isTouchDialpadOpen ||
                     quickDrawerOpen ||
                     currentScreen == AppScreen.PLAYER ||
+                    currentScreen == AppScreen.GUIDE ||
                     currentScreen == AppScreen.SETTINGS
             ) {
                 when {
+                    isSearchDialogOpen -> viewModel.dismissSearchDialog()
+                    isJioLoginDialogOpen -> viewModel.dismissJioLoginDialog()
                     dialerState.isTvOsdVisible || dialerState.isTouchDialpadOpen -> viewModel.dismissDialer()
                     quickDrawerOpen -> viewModel.setQuickChannelDrawerOpen(false)
                     currentScreen == AppScreen.PLAYER -> viewModel.exitPlayerToHome()
+                    currentScreen == AppScreen.GUIDE -> viewModel.navigateTo(AppScreen.HOME)
                     currentScreen == AppScreen.SETTINGS -> viewModel.navigateTo(AppScreen.HOME)
                 }
             }
@@ -141,23 +155,42 @@ class MainActivity : ComponentActivity() {
                                     initialLanguage = preferences.appLanguage,
                                     initialQuality = preferences.defaultQuality,
                                     initialAudioPriority = preferences.audioPriorityOrder,
+                                    serverUrl = preferences.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL },
+                                    isJioLoggedIn = preferences.isJioLoggedIn,
+                                    jioPhoneLast4 = preferences.jioPhoneLast4,
+                                    embeddedServerState = embeddedServerState,
+                                    isSourceBusy = isSourceBusy,
+                                    otpSentForNumber = otpSentForNumber,
+                                    statusMessage = statusMessage,
+                                    onStartEmbeddedServer = { EmbeddedJioTvGoService.start(this@MainActivity) },
+                                    onSendJioOtp = viewModel::sendJioOtp,
+                                    onVerifyJioOtp = viewModel::verifyJioOtpAndSync,
+                                    onSyncJioTvGo = viewModel::syncJioTvGoPlaylist,
+                                    onInputFocusChange = viewModel::setTextInputFocused,
                                     onComplete = viewModel::completeOnboarding
                                 )
                             }
                         }
 
-                        AppScreen.HOME -> {
+                        AppScreen.HOME, AppScreen.GUIDE -> {
+                            val activeTab = if (currentScreen == AppScreen.GUIDE) DockTab.GUIDE else DockTab.LIVE_TV
                             Box(modifier = safeAreaModifier) {
                                 HomeScreen(
                                     homeState = homeState,
+                                    activeTab = activeTab,
                                     preferences = preferences,
                                     activeChannel = activeChannel,
                                     embeddedServerState = embeddedServerState,
+                                    isEpgSyncing = isEpgSyncing,
+                                    epgStatusMessage = epgStatusMessage,
+                                    onSelectLiveTv = { viewModel.navigateTo(AppScreen.HOME) },
+                                    onSelectGuide = { viewModel.navigateTo(AppScreen.GUIDE) },
+                                    onOpenSearch = viewModel::openSearchDialog,
+                                    onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
+                                    onOpenJioLogin = viewModel::openJioLoginDialog,
                                     onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onSelectCategory = viewModel::selectCategory,
-                                    onSearchQueryChange = viewModel::updateSearchQuery,
-                                    onSearchFocusChange = viewModel::setTextInputFocused,
                                     onChangeLanguage = viewModel::setAppLanguage,
                                     onToggleUiMode = {
                                         val nextMode = if (preferences.uiMode == UiMode.OMNI) {
@@ -168,13 +201,14 @@ class MainActivity : ComponentActivity() {
                                         viewModel.setUiMode(nextMode)
                                     },
                                     onOpenDialpad = viewModel::openTouchDialpad,
-                                    onResumePlayer = { viewModel.navigateTo(AppScreen.PLAYER) },
-                                    onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
+                                    onRefreshEpg = { viewModel.syncAllEpg(silent = false) },
+                                    onRequestChannelEpg = viewModel::requestChannelEpg,
                                     onMoveChannelDelta = viewModel::moveChannelByDelta,
                                     onMoveChannelToPosition = viewModel::moveChannelToPosition,
                                     onHideChannel = viewModel::hideChannel,
                                     classicListState = classicListState,
-                                    omniGridState = omniGridState
+                                    omniGridState = omniGridState,
+                                    guideListState = guideListState
                                 )
                             }
                         }
@@ -222,15 +256,15 @@ class MainActivity : ComponentActivity() {
                                     preferences = preferences,
                                     statusMessage = statusMessage,
                                     isSourceBusy = isSourceBusy,
-                                    otpSentForNumber = otpSentForNumber,
+                                    isEpgSyncing = isEpgSyncing,
                                     embeddedServerState = embeddedServerState,
                                     embeddedServerLog = embeddedServerLog,
                                     onStartEmbeddedServer = { EmbeddedJioTvGoService.start(this@MainActivity) },
                                     onStopEmbeddedServer = { EmbeddedJioTvGoService.stop(this@MainActivity) },
                                     onDismissStatus = viewModel::clearStatusMessage,
-                                    onSendJioOtp = viewModel::sendJioOtp,
-                                    onVerifyJioOtp = viewModel::verifyJioOtpAndSync,
+                                    onOpenJioLoginDialog = viewModel::openJioLoginDialog,
                                     onSyncJioTvGo = viewModel::syncJioTvGoPlaylist,
+                                    onSyncEpg = { viewModel.syncAllEpg(silent = false) },
                                     onSyncCustomM3uUrl = viewModel::syncCustomM3uUrl,
                                     onSetUiMode = viewModel::setUiMode,
                                     onSetAccessibilityScale = viewModel::setAccessibilityScale,
@@ -291,6 +325,32 @@ class MainActivity : ComponentActivity() {
                         },
                         onDismiss = viewModel::dismissDialer
                     )
+
+                    if (isSearchDialogOpen) {
+                        ChannelSearchDialog(
+                            allChannels = homeState.allChannels,
+                            activeLanguageFilter = preferences.appLanguage,
+                            onInputFocusChange = viewModel::setTextInputFocused,
+                            onSelectChannel = { channel -> viewModel.tuneToChannel(channel, openPlayer = true) },
+                            onDismiss = viewModel::dismissSearchDialog
+                        )
+                    }
+
+                    if (isJioLoginDialogOpen) {
+                        JioLoginDialog(
+                            serverUrl = preferences.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL },
+                            embeddedServerState = embeddedServerState,
+                            isSourceBusy = isSourceBusy,
+                            otpSentForNumber = otpSentForNumber,
+                            statusMessage = statusMessage,
+                            onStartEmbeddedServer = { EmbeddedJioTvGoService.start(this@MainActivity) },
+                            onSendJioOtp = viewModel::sendJioOtp,
+                            onVerifyJioOtp = viewModel::verifyJioOtpAndSync,
+                            onSyncJioTvGo = viewModel::syncJioTvGoPlaylist,
+                            onInputFocusChange = viewModel::setTextInputFocused,
+                            onDismiss = viewModel::dismissJioLoginDialog
+                        )
+                    }
                 }
             }
         }

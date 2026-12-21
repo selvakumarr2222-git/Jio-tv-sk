@@ -57,6 +57,7 @@ fun ClassicListUi(
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onManageChannel: (Channel) -> Unit = {},
+    onRequestChannelEpg: (Channel) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -89,6 +90,11 @@ fun ClassicListUi(
         items(channels, key = { it.channel.id }) { item ->
             val channel = item.channel
             val isActive = channel.id == activeChannelId
+            LaunchedEffect(channel.id, showEpg, item.currentProgram == null) {
+                if (showEpg && item.currentProgram == null) {
+                    onRequestChannelEpg(channel)
+                }
+            }
             FocusableCard(
                 onClick = { onChannelClick(channel) },
                 isSelected = isActive,
