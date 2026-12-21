@@ -17,13 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -40,11 +41,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
@@ -65,6 +66,11 @@ import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
 
+/**
+ * Concise, scannable Settings screen optimized for both phones and Android TV D-pad remotes.
+ * Every option uses short clear labels and compact pills with zero text clutter or inline
+ * keyboard-trapping fields.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -122,6 +128,10 @@ fun SettingsScreen(
         mutableStateOf(preferences.customM3uUrl)
     }
 
+    val targetServerUrl = serverUrlInput.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+    val canConnect = targetServerUrl != EmbeddedJioTvGoService.LOCAL_SERVER_URL ||
+        embeddedServerState is EmbeddedServerState.Running
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -132,7 +142,7 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isTv) 32.dp else 14.dp, vertical = 14.dp),
+                    .padding(horizontal = if (isTv) 32.dp else 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
@@ -142,12 +152,12 @@ fun SettingsScreen(
                         tint = OmniColors.TextPrimary
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = "Settings",
                     color = OmniColors.PrimaryGold,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(24f)
+                    fontSize = scaledSp(22f)
                 )
             }
         }
@@ -160,16 +170,16 @@ fun SettingsScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = OmniColors.SurfaceElevated,
                 border = BorderStroke(
-                    1.5.dp,
-                    if (isErrorBanner) OmniColors.DangerRed else OmniColors.AccentGreen
+                    1.dp,
+                    if (isErrorBanner) OmniColors.DangerRed else OmniColors.PrimaryGold
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -177,10 +187,17 @@ fun SettingsScreen(
                         text = statusMessage,
                         color = OmniColors.TextPrimary,
                         fontWeight = FontWeight.SemiBold,
+                        fontSize = scaledSp(13f),
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedButton(onClick = onDismissStatus) {
-                        Text("OK", color = OmniColors.PrimaryGold)
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onDismissStatus,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text("OK", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -189,306 +206,249 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                horizontal = if (isTv) 36.dp else 16.dp,
-                vertical = 16.dp
+                horizontal = if (isTv) 36.dp else 14.dp,
+                vertical = 12.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 0. JioTV Account Sign-In & Live Channel Source
+            // 1. Account & Source
             item {
-                val fieldColors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = OmniColors.PrimaryGold,
-                    unfocusedBorderColor = OmniColors.BorderSubtle,
-                    focusedTextColor = OmniColors.TextPrimary,
-                    unfocusedTextColor = OmniColors.TextPrimary,
-                    focusedPlaceholderColor = OmniColors.TextMuted,
-                    unfocusedPlaceholderColor = OmniColors.TextMuted,
-                    focusedLabelColor = OmniColors.PrimaryGold,
-                    unfocusedLabelColor = OmniColors.TextSecondary,
-                    cursorColor = OmniColors.PrimaryGold,
-                    focusedContainerColor = OmniColors.Background,
-                    unfocusedContainerColor = OmniColors.Background
-                )
-                SettingsSectionCard(title = "JioTV Account & Live Channel Source") {
-                    val statusLabel = when (preferences.channelSourceType) {
+                SettingsSectionCard(title = "Account & Source") {
+                    val accountLabel = when (preferences.channelSourceType) {
                         ChannelSourceType.JIOTV_GO -> if (preferences.isJioLoggedIn && preferences.jioPhoneLast4.isNotEmpty()) {
-                            "Active: JioTV Go (Signed in ••••${preferences.jioPhoneLast4})"
+                            "JioTV Go ••••${preferences.jioPhoneLast4}"
                         } else {
-                            "Active: JioTV Go Server"
+                            "JioTV Go"
                         }
-                        ChannelSourceType.CUSTOM_M3U -> "Active: Custom M3U Playlist"
-                        ChannelSourceType.DEMO -> "Active: Demo Test Streams (No Jio account linked)"
+                        ChannelSourceType.CUSTOM_M3U -> "Custom M3U"
+                        ChannelSourceType.DEMO -> "Demo (Not signed in)"
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (preferences.channelSourceType == ChannelSourceType.DEMO) {
-                            OmniColors.PrimaryGold.copy(alpha = 0.16f)
-                        } else {
-                            OmniColors.AccentGreen.copy(alpha = 0.18f)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (preferences.channelSourceType == ChannelSourceType.DEMO) OmniColors.PrimaryGold else OmniColors.AccentGreen
-                        )
-                    ) {
-                        Text(
-                            text = statusLabel,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            color = OmniColors.TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = scaledSp(14f)
-                        )
+                    val (serverLabel, serverColor) = when (embeddedServerState) {
+                        is EmbeddedServerState.Running -> "Server Running" to OmniColors.PrimaryGold
+                        is EmbeddedServerState.Starting -> "Server Starting..." to OmniColors.PrimaryGold
+                        is EmbeddedServerState.Error -> "Server Error" to OmniColors.DangerRed
+                        EmbeddedServerState.Stopped -> "Server Stopped" to OmniColors.TextMuted
                     }
 
-                    // Built-in JioTV Go Server status (runs directly inside this app — no Termux/PC needed)
-                    val (serverStatusText, serverColor) = when (embeddedServerState) {
-                        is EmbeddedServerState.Running -> "Built-in Server: Running (${embeddedServerState.url})" to OmniColors.AccentGreen
-                        is EmbeddedServerState.Starting -> "Built-in Server: Starting on this device..." to OmniColors.PrimaryGold
-                        is EmbeddedServerState.Error -> "Built-in Server Error: ${embeddedServerState.message}" to OmniColors.DangerRed
-                        EmbeddedServerState.Stopped -> "Built-in Server: Stopped" to OmniColors.TextMuted
-                    }
-                    Surface(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = serverColor.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, serverColor)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = accountLabel,
+                                color = OmniColors.TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = scaledSp(15f)
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (embeddedServerState is EmbeddedServerState.Starting) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(12.dp),
                                         color = OmniColors.PrimaryGold,
                                         strokeWidth = 2.dp
                                     )
                                 }
                                 Text(
-                                    text = serverStatusText,
+                                    text = serverLabel,
+                                    color = serverColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = scaledSp(12f)
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    serverUrlInput = EmbeddedJioTvGoService.LOCAL_SERVER_URL
+                                    onStartEmbeddedServer()
+                                },
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp),
+                                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                            ) {
+                                Text(
+                                    text = if (embeddedServerState is EmbeddedServerState.Running) "Restart" else "Start",
                                     color = OmniColors.TextPrimary,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = scaledSp(13.5f)
+                                    fontSize = scaledSp(12f)
                                 )
                             }
-                            if (embeddedServerState is EmbeddedServerState.Error && embeddedServerLog.isNotBlank()) {
-                                Text(
-                                    text = embeddedServerLog.lines().takeLast(3).joinToString("\n"),
-                                    color = OmniColors.TextSecondary,
-                                    fontSize = scaledSp(11.5f)
-                                )
-                            }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                            if (embeddedServerState is EmbeddedServerState.Running || embeddedServerState is EmbeddedServerState.Starting) {
                                 OutlinedButton(
-                                    onClick = {
-                                        serverUrlInput = EmbeddedJioTvGoService.LOCAL_SERVER_URL
-                                        onStartEmbeddedServer()
-                                    },
-                                    border = BorderStroke(1.dp, OmniColors.AccentGreen)
+                                    onClick = onStopEmbeddedServer,
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(34.dp),
+                                    border = BorderStroke(1.dp, OmniColors.DangerRed.copy(alpha = 0.7f))
                                 ) {
-                                    Text(
-                                        text = if (embeddedServerState is EmbeddedServerState.Running) "Restart Server" else "Start Built-in Server",
-                                        color = OmniColors.TextPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = scaledSp(13f)
-                                    )
-                                }
-                                if (embeddedServerState is EmbeddedServerState.Running || embeddedServerState is EmbeddedServerState.Starting) {
-                                    OutlinedButton(
-                                        onClick = onStopEmbeddedServer,
-                                        border = BorderStroke(1.dp, OmniColors.DangerRed)
-                                    ) {
-                                        Text(
-                                            text = "Stop",
-                                            color = OmniColors.TextPrimary,
-                                            fontSize = scaledSp(13f)
-                                        )
-                                    }
+                                    Text("Stop", color = OmniColors.DangerRed, fontSize = scaledSp(12f))
                                 }
                             }
                         }
                     }
 
-                    Text(
-                        text = "Manage your JioTV account using the button below so navigating Settings with a TV remote never opens the keyboard accidentally.",
-                        color = OmniColors.TextSecondary,
-                        fontSize = scaledSp(13.5f)
-                    )
-
-                    val targetServerUrl = serverUrlInput.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
-                    val canSendToBuiltIn = targetServerUrl != EmbeddedJioTvGoService.LOCAL_SERVER_URL ||
-                        embeddedServerState is EmbeddedServerState.Running
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        var editLoginFocused by remember { mutableStateOf(false) }
-                        Button(
-                            onClick = onOpenJioLoginDialog,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.onFocusChanged { editLoginFocused = it.isFocused },
-                            border = if (editLoginFocused) BorderStroke(3.dp, Color.White) else null,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OmniColors.PrimaryGold,
-                                contentColor = OmniColors.OnPrimaryGold
-                            )
-                        ) {
-                            Text(
-                                text = if (preferences.isJioLoggedIn) "Edit Jio Number" else "Sign in with Jio Number",
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                        var syncFocused by remember { mutableStateOf(false) }
-                        OutlinedButton(
-                            onClick = { onSyncJioTvGo(targetServerUrl) },
-                            enabled = !isSourceBusy && canSendToBuiltIn,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.onFocusChanged { syncFocused = it.isFocused },
-                            border = BorderStroke(
-                                if (syncFocused) 3.dp else 1.dp,
-                                if (syncFocused) OmniColors.PrimaryGold else OmniColors.BorderSubtle
-                            )
-                        ) {
-                            Text("Sync Channels", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
-                        }
-                        var syncEpgFocused by remember { mutableStateOf(false) }
-                        OutlinedButton(
-                            onClick = onSyncEpg,
-                            enabled = !isEpgSyncing && canSendToBuiltIn,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.onFocusChanged { syncEpgFocused = it.isFocused },
-                            border = BorderStroke(
-                                if (syncEpgFocused) 3.dp else 1.dp,
-                                if (syncEpgFocused) OmniColors.PrimaryGold else OmniColors.BorderSubtle
-                            )
-                        ) {
-                            Text(
-                                text = if (isEpgSyncing) "Updating Guide..." else "Sync TV Guide",
-                                color = OmniColors.TextPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    // Advanced toggle for external server or custom M3U URL
-                    OutlinedButton(
-                        onClick = { showAdvancedServerOptions = !showAdvancedServerOptions },
-                        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-                    ) {
+                    if (embeddedServerState is EmbeddedServerState.Error && embeddedServerLog.isNotBlank()) {
                         Text(
-                            text = if (showAdvancedServerOptions) "Hide Advanced Server / M3U Options" else "Advanced: External Server or M3U URL",
-                            color = OmniColors.TextSecondary,
-                            fontSize = scaledSp(13f)
+                            text = embeddedServerLog.lines().lastOrNull { it.isNotBlank() }.orEmpty(),
+                            color = OmniColors.DangerRed,
+                            fontSize = scaledSp(11.5f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenJioLoginDialog,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            modifier = Modifier.height(38.dp)
+                        ) {
+                            Text(
+                                text = if (preferences.isJioLoggedIn) "Edit Jio Number" else "Sign in Jio Number",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(13f)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onSyncJioTvGo(targetServerUrl) },
+                            enabled = !isSourceBusy && canConnect,
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                        ) {
+                            Text("Sync Channels", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = onSyncEpg,
+                            enabled = !isEpgSyncing && canConnect,
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                        ) {
+                            Text(
+                                text = if (isEpgSyncing) "Syncing..." else "Sync Guide",
+                                color = OmniColors.TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = scaledSp(12.5f)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { showAdvancedServerOptions = !showAdvancedServerOptions },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                        ) {
+                            Text(
+                                text = if (showAdvancedServerOptions) "Hide Advanced" else "Advanced",
+                                color = OmniColors.TextSecondary,
+                                fontSize = scaledSp(12.5f)
+                            )
+                        }
+                    }
+
                     if (showAdvancedServerOptions) {
+                        val fieldColors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = OmniColors.PrimaryGold,
+                            unfocusedBorderColor = OmniColors.BorderSubtle,
+                            focusedTextColor = OmniColors.TextPrimary,
+                            unfocusedTextColor = OmniColors.TextPrimary,
+                            focusedLabelColor = OmniColors.PrimaryGold,
+                            unfocusedLabelColor = OmniColors.TextSecondary,
+                            cursorColor = OmniColors.PrimaryGold,
+                            focusedContainerColor = OmniColors.Background,
+                            unfocusedContainerColor = OmniColors.Background
+                        )
                         OutlinedTextField(
                             value = serverUrlInput,
                             onValueChange = { serverUrlInput = it },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("JioTV Go Server URL") },
-                            placeholder = { Text("http://127.0.0.1:5001") },
+                            label = { Text("Server URL") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                             colors = fieldColors
                         )
-
-                        OutlinedTextField(
-                            value = customM3uUrlInput,
-                            onValueChange = { customM3uUrlInput = it },
-                            singleLine = true,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Or Custom M3U Playlist URL") },
-                            placeholder = { Text("https://example.com/playlist.m3u") },
-                            colors = fieldColors
-                        )
-                        Button(
-                            onClick = { onSyncCustomM3uUrl(customM3uUrlInput) },
-                            enabled = !isSourceBusy && customM3uUrlInput.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OmniColors.SecondaryCyan,
-                                contentColor = OmniColors.OnPrimaryGold
-                            )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Load M3U URL", fontWeight = FontWeight.ExtraBold)
+                            OutlinedTextField(
+                                value = customM3uUrlInput,
+                                onValueChange = { customM3uUrlInput = it },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                label = { Text("M3U URL") },
+                                colors = fieldColors
+                            )
+                            Button(
+                                onClick = { onSyncCustomM3uUrl(customM3uUrlInput) },
+                                enabled = !isSourceBusy && customM3uUrlInput.isNotBlank(),
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = OmniColors.PrimaryGold,
+                                    contentColor = OmniColors.OnPrimaryGold
+                                )
+                            ) {
+                                Text("Load", fontWeight = FontWeight.ExtraBold)
+                            }
                         }
                     }
 
                     if (isSourceBusy) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            CircularProgressIndicator(color = OmniColors.PrimaryGold)
-                            Text("Connecting & syncing channels...", color = OmniColors.TextSecondary)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = OmniColors.PrimaryGold,
+                                strokeWidth = 2.dp
+                            )
+                            Text("Syncing...", color = OmniColors.TextSecondary, fontSize = scaledSp(12.5f))
                         }
                     }
                 }
             }
 
-            // 1. UI Mode & Elderly Accessibility
+            // 2. Appearance
             item {
-                SettingsSectionCard(title = "Theme & Elderly Accessibility") {
-                    Text(
-                        text = "App Theme",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                SettingsSectionCard(title = "Appearance") {
+                    LabeledChipGroup(label = "Theme") {
                         AppThemeMode.entries.forEach { mode ->
                             ChoiceChipButton(
-                                label = mode.label,
+                                label = if (mode == AppThemeMode.SYSTEM) "System" else mode.label,
                                 selected = preferences.themeMode == mode,
                                 onClick = { onSetThemeMode(mode) }
                             )
                         }
                     }
-                    Text(
-                        text = "Note: Most Android TV boxes report Dark permanently and lack a system theme switch, so choose Light or Dark manually on TV.",
-                        color = OmniColors.TextMuted,
-                        fontSize = scaledSp(12f)
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Interface Mode",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    UiMode.entries.forEach { mode ->
-                        SelectionRow(
-                            title = mode.title,
-                            subtitle = mode.subtitle,
-                            selected = preferences.uiMode == mode,
-                            onClick = { onSetUiMode(mode) }
-                        )
+                    LabeledChipGroup(label = "Layout") {
+                        UiMode.entries.forEach { mode ->
+                            ChoiceChipButton(
+                                label = mode.title,
+                                selected = preferences.uiMode == mode,
+                                onClick = { onSetUiMode(mode) }
+                            )
+                        }
                     }
-
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Text & Tile Size",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    LabeledChipGroup(label = "Text Size") {
                         AccessibilityScale.entries.forEach { scale ->
                             ChoiceChipButton(
                                 label = scale.label,
@@ -497,84 +457,34 @@ fun SettingsScreen(
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(10.dp))
-                    ToggleSettingRow(
+                    CompactToggleRow(
                         title = "Show Program Guide (EPG)",
-                        subtitle = "Display current & next TV show names and progress bars",
                         checked = preferences.showEpg,
                         onCheckedChange = onSetShowEpg
                     )
                 }
             }
 
-            // 2. Remote Control Mapping (TV Mode)
+            // 3. Language & Filters
             item {
-                SettingsSectionCard(title = "Remote Control (TV / STB Mode)") {
-                    RemoteDpadMode.entries.forEach { mode ->
-                        SelectionRow(
-                            title = mode.title,
-                            subtitle = mode.description,
-                            selected = preferences.remoteDpadMode == mode,
-                            onClick = { onSetRemoteDpadMode(mode) }
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    ToggleSettingRow(
-                        title = "Invert Channel Up / Down Direction",
-                        subtitle = if (preferences.invertChannelDirection) {
-                            "Up goes to lower channel number; Down goes to higher number"
-                        } else {
-                            "Normal: Up goes to next higher channel number"
-                        },
-                        checked = preferences.invertChannelDirection,
-                        onCheckedChange = onSetInvertChannelDirection
-                    )
-                }
-            }
-
-            // 3. Language & Channel Filter
-            item {
-                SettingsSectionCard(title = "Language & Channel Filters") {
-                    Text(
-                        text = "Primary Browsing Language (Dialing # still searches ALL languages)",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                SettingsSectionCard(title = "Language & Filters") {
+                    LabeledChipGroup(label = "Browsing Language") {
                         AppLanguage.selectableBrowsingLanguages.forEach { lang ->
                             ChoiceChipButton(
-                                label = "${lang.displayName} (${lang.nativeName})",
+                                label = if (lang == AppLanguage.ALL) "All" else lang.displayName,
                                 selected = preferences.appLanguage == lang,
                                 onClick = { onSetAppLanguage(lang) }
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "Preferred Multi-Audio Priority",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    val audioPresets = listOf(
-                        "Tamil > English > Hindi" to listOf("ta", "en", "hi", "orig"),
-                        "English > Tamil > Hindi" to listOf("en", "ta", "hi", "orig"),
-                        "Hindi > English > Tamil" to listOf("hi", "en", "ta", "orig"),
-                        "Malayalam > English" to listOf("ml", "en", "ta", "orig"),
-                        "Telugu > English" to listOf("te", "en", "ta", "orig")
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    LabeledChipGroup(label = "Audio Priority") {
+                        val audioPresets = listOf(
+                            "Tamil" to listOf("ta", "en", "hi", "orig"),
+                            "English" to listOf("en", "ta", "hi", "orig"),
+                            "Hindi" to listOf("hi", "en", "ta", "orig"),
+                            "Malayalam" to listOf("ml", "en", "ta", "orig"),
+                            "Telugu" to listOf("te", "en", "ta", "orig")
+                        )
                         audioPresets.forEach { (label, list) ->
                             ChoiceChipButton(
                                 label = label,
@@ -583,266 +493,119 @@ fun SettingsScreen(
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(10.dp))
-                    ToggleSettingRow(
+                    HorizontalDivider(color = OmniColors.BorderSubtle)
+                    CompactToggleRow(
                         title = "Group Languages Together",
-                        subtitle = "Combine duplicate multi-language channels (e.g. Discovery Kids, Cartoon Network) into one card",
                         checked = preferences.groupLanguagesTogether,
                         onCheckedChange = onSetGroupLanguagesTogether
                     )
-                    ToggleSettingRow(
-                        title = "Include Multi-Audio Channels (Kids, Sports, Info)",
-                        subtitle = "Shows multi-audio channels with your language audio (Cartoon Network, Nick, Disney, Hungama, Sony Sports Ten 4). English-only channels stay hidden.",
+                    CompactToggleRow(
+                        title = "Include Multi-Audio Channels",
                         checked = preferences.includeMultiAudioInFilter,
                         onCheckedChange = onSetIncludeMultiAudioInFilter
                     )
-                    ToggleSettingRow(
-                        title = "Free-to-Air Channels Only",
-                        subtitle = "Hide subscription channels from the guide",
+                    CompactToggleRow(
+                        title = "Free-to-Air Only",
                         checked = preferences.freeToAirOnly,
                         onCheckedChange = onSetFreeToAirOnly
                     )
                 }
             }
 
-            // 3b. Startup & TV Power-On
+            // 4. Playback
             item {
-                SettingsSectionCard(title = "Startup & TV Power-On") {
-                    ToggleSettingRow(
-                        title = "Play Last Played Channel When Opening App",
-                        subtitle = "Resume your last watched channel automatically when Omni JTV starts",
-                        checked = preferences.autoPlayLastChannel,
-                        onCheckedChange = onSetAutoPlayLastChannel
-                    )
-                    ToggleSettingRow(
-                        title = "Open App When TV Turns On",
-                        subtitle = "Automatically launch Omni JTV when your Android TV or set-top box powers on",
-                        checked = preferences.launchOnBoot,
-                        onCheckedChange = onSetLaunchOnBoot
-                    )
-                }
-            }
-
-            // 3c. Audio Enhancement (Voice Boost & Volume Levelling)
-            item {
-                SettingsSectionCard(title = "Audio Enhancement") {
-                    ToggleSettingRow(
-                        title = "Voice Enhancement (Clear Dialogue)",
-                        subtitle = "Reduces deep background bass/music and boosts human speech frequencies (1–3.5 kHz)",
-                        checked = preferences.voiceEnhancementEnabled,
-                        onCheckedChange = onSetVoiceEnhancementEnabled
-                    )
-                    ToggleSettingRow(
-                        title = "Volume Levelling",
-                        subtitle = "Tames sudden loud movie music and evens out loudness differences between channels",
-                        checked = preferences.volumeLevellingEnabled,
-                        onCheckedChange = onSetVolumeLevellingEnabled
-                    )
-                    val note = audioFxStatus.hardwareNote
-                        ?: "Works best on PCM / Stereo output (phones, tablets, Bluetooth, TV PCM mode). HDMI Dolby passthrough may bypass Android AudioFX."
-                    Text(
-                        text = note,
-                        color = OmniColors.TextMuted,
-                        fontSize = scaledSp(12f)
-                    )
-                }
-            }
-
-            // 3d. Manage Channels (Removed & Custom Reordering)
-            item {
-                val removedChannels = allChannels.filter { it.id in preferences.hiddenChannelIds }
-                SettingsSectionCard(title = "Manage Channels (Reorder & Restore)") {
-                    Text(
-                        text = "Tap the ⋮ button on any channel on the Home screen to move it up/down, jump to an exact position #, or remove it. Your order and removed channels are saved across restarts, updates, and playlist refreshes.",
-                        color = OmniColors.TextSecondary,
-                        fontSize = scaledSp(13.5f)
-                    )
-
-                    if (preferences.customChannelOrder.isNotEmpty() || preferences.customChannelNumbers.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (preferences.customChannelOrder.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = onResetCustomOrder,
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.dp, OmniColors.SecondaryCyan)
-                                ) {
-                                    Text("Reset Custom Order", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            if (preferences.customChannelNumbers.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = onResetAllCustomNumbers,
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.dp, OmniColors.PrimaryGold)
-                                ) {
-                                    Text(
-                                        text = "Reset Custom Numbers (${preferences.customChannelNumbers.size})",
-                                        color = OmniColors.PrimaryGold,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Removed Channels (${removedChannels.size})",
-                            color = OmniColors.TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = scaledSp(15f)
-                        )
-                        if (removedChannels.isNotEmpty()) {
-                            Button(
-                                onClick = onRestoreAllHiddenChannels,
-                                shape = RoundedCornerShape(50),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = OmniColors.AccentGreen,
-                                    contentColor = Color.Black
-                                )
-                            ) {
-                                Text("Restore All", fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-
-                    if (removedChannels.isEmpty()) {
-                        Text(
-                            text = "No channels removed.",
-                            color = OmniColors.TextMuted,
-                            fontSize = scaledSp(13f)
-                        )
-                    } else {
-                        removedChannels.forEach { ch ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "#${ch.channelNumber} • ${ch.name}",
-                                    color = OmniColors.TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = scaledSp(14.5f),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedButton(
-                                    onClick = { onRestoreChannel(ch.id) },
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.dp, OmniColors.AccentGreen)
-                                ) {
-                                    Text("Restore", color = OmniColors.AccentGreen, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. 4K Video Quality, Aspect Ratio & Buffer Tuning
-            item {
-                SettingsSectionCard(title = "4K Playback, Aspect Ratio & Buffering") {
-                    Text(
-                        text = "Default Picture Quality",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                SettingsSectionCard(title = "Playback") {
+                    LabeledChipGroup(label = "Video Quality") {
                         VideoQuality.entries.forEach { quality ->
+                            val shortLabel = when (quality) {
+                                VideoQuality.AUTO -> "Auto (4K)"
+                                VideoQuality.UHD_4K -> "4K"
+                                VideoQuality.FHD_1080P -> "1080p"
+                                VideoQuality.HD_720P -> "720p"
+                                VideoQuality.SD_480P -> "480p"
+                                VideoQuality.LOW_360P -> "360p"
+                            }
                             ChoiceChipButton(
-                                label = quality.label,
+                                label = shortLabel,
                                 selected = preferences.defaultQuality == quality,
                                 onClick = { onSetDefaultQuality(quality) }
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "Aspect Ratio Handling",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    AspectRatioMode.entries.forEach { mode ->
-                        SelectionRow(
-                            title = mode.label,
-                            subtitle = mode.description,
-                            selected = preferences.aspectRatioMode == mode,
-                            onClick = { onSetAspectRatioMode(mode) }
-                        )
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    ToggleSettingRow(
-                        title = "Prefer Hardware Video Decoding",
-                        subtitle = "Recommended for smooth 4K 2160p playback & battery efficiency",
-                        checked = preferences.preferHardwareDecoding,
-                        onCheckedChange = onSetPreferHardwareDecoding
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Live Stream Buffer Profile",
-                        color = OmniColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(14f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        BufferProfile.entries.forEach { profile ->
+                    LabeledChipGroup(label = "Aspect Ratio") {
+                        AspectRatioMode.entries.forEach { mode ->
+                            val shortLabel = when (mode) {
+                                AspectRatioMode.AUTO -> "Auto"
+                                AspectRatioMode.FIT -> "Fit"
+                                AspectRatioMode.FILL -> "Fill"
+                                AspectRatioMode.ZOOM -> "Zoom"
+                            }
                             ChoiceChipButton(
-                                label = profile.label,
+                                label = shortLabel,
+                                selected = preferences.aspectRatioMode == mode,
+                                onClick = { onSetAspectRatioMode(mode) }
+                            )
+                        }
+                    }
+                    LabeledChipGroup(label = "Buffer") {
+                        BufferProfile.entries.forEach { profile ->
+                            val shortLabel = when (profile) {
+                                BufferProfile.LOW_LATENCY -> "Fast"
+                                BufferProfile.BALANCED -> "Balanced"
+                                BufferProfile.HIGH_BUFFER -> "High"
+                            }
+                            ChoiceChipButton(
+                                label = shortLabel,
                                 selected = preferences.bufferProfile == profile,
                                 onClick = { onSetBufferProfile(profile) }
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = OmniColors.BorderSubtle)
+                    CompactToggleRow(
+                        title = "Hardware Decoding",
+                        checked = preferences.preferHardwareDecoding,
+                        onCheckedChange = onSetPreferHardwareDecoding
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-Reconnect Retries: ${preferences.maxRetryCount}",
-                                color = OmniColors.TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = scaledSp(16f)
-                            )
-                            Text(
-                                text = "Automatic stream recovery attempts on network drops",
-                                color = OmniColors.TextMuted,
-                                fontSize = scaledSp(13f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { onSetMaxRetryCount(preferences.maxRetryCount - 1) }) {
-                                Text("-", fontWeight = FontWeight.ExtraBold, color = OmniColors.TextPrimary)
+                        Text(
+                            text = "Auto-Reconnect Retries",
+                            color = OmniColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = scaledSp(14.5f)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onSetMaxRetryCount(preferences.maxRetryCount - 1) },
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(34.dp),
+                                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                            ) {
+                                Text("−", fontWeight = FontWeight.ExtraBold, color = OmniColors.TextPrimary)
                             }
-                            OutlinedButton(onClick = { onSetMaxRetryCount(preferences.maxRetryCount + 1) }) {
+                            Text(
+                                text = preferences.maxRetryCount.toString(),
+                                color = OmniColors.PrimaryGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(15f)
+                            )
+                            OutlinedButton(
+                                onClick = { onSetMaxRetryCount(preferences.maxRetryCount + 1) },
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(34.dp),
+                                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                            ) {
                                 Text("+", fontWeight = FontWeight.ExtraBold, color = OmniColors.TextPrimary)
                             }
                         }
@@ -850,33 +613,159 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Playlist & Channel Number Persistence
+            // 5. Audio
             item {
-                SettingsSectionCard(title = "Playlist & JioTV+ Channel Numbers") {
-                    Text(
-                        text = "Channel numbers are locked to channel_number_map.json so refreshing playlists never shifts your memorized numbers.",
-                        color = OmniColors.TextSecondary,
-                        fontSize = scaledSp(14f)
+                SettingsSectionCard(title = "Audio") {
+                    CompactToggleRow(
+                        title = "Voice Enhancement",
+                        checked = preferences.voiceEnhancementEnabled,
+                        onCheckedChange = onSetVoiceEnhancementEnabled
                     )
-                    Spacer(Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { showM3uDialog = true },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OmniColors.PrimaryGold,
-                                contentColor = OmniColors.OnPrimaryGold
+                    CompactToggleRow(
+                        title = "Volume Levelling",
+                        checked = preferences.volumeLevellingEnabled,
+                        onCheckedChange = onSetVolumeLevellingEnabled
+                    )
+                    audioFxStatus.hardwareNote?.let { note ->
+                        Text(
+                            text = note,
+                            color = OmniColors.TextMuted,
+                            fontSize = scaledSp(11.5f)
+                        )
+                    }
+                }
+            }
+
+            // 6. Remote Control & Startup
+            item {
+                SettingsSectionCard(title = "Remote & Startup") {
+                    LabeledChipGroup(label = "Channel Switching") {
+                        RemoteDpadMode.entries.forEach { mode ->
+                            val shortLabel = when (mode) {
+                                RemoteDpadMode.DPAD_ONLY -> "D-Pad"
+                                RemoteDpadMode.CHANNEL_BUTTONS_ONLY -> "CH+/-"
+                                RemoteDpadMode.BOTH -> "Both"
+                            }
+                            ChoiceChipButton(
+                                label = shortLabel,
+                                selected = preferences.remoteDpadMode == mode,
+                                onClick = { onSetRemoteDpadMode(mode) }
                             )
+                        }
+                    }
+                    HorizontalDivider(color = OmniColors.BorderSubtle)
+                    CompactToggleRow(
+                        title = "Invert Channel Up / Down",
+                        checked = preferences.invertChannelDirection,
+                        onCheckedChange = onSetInvertChannelDirection
+                    )
+                    CompactToggleRow(
+                        title = "Play Last Channel on Open",
+                        checked = preferences.autoPlayLastChannel,
+                        onCheckedChange = onSetAutoPlayLastChannel
+                    )
+                    CompactToggleRow(
+                        title = "Open App on TV Power-On",
+                        checked = preferences.launchOnBoot,
+                        onCheckedChange = onSetLaunchOnBoot
+                    )
+                }
+            }
+
+            // 7. Manage Channels & Playlist
+            item {
+                val removedChannels = allChannels.filter { it.id in preferences.hiddenChannelIds }
+                SettingsSectionCard(title = "Channels & Playlist") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showM3uDialog = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.PrimaryGold)
                         ) {
-                            Text("Paste M3U Text", fontWeight = FontWeight.ExtraBold)
+                            Text("Paste M3U", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
                         }
                         OutlinedButton(
                             onClick = onResetCatalog,
-                            border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
-                            Text("Restore Demo Channels", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                            Text("Restore Demo", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        if (preferences.customChannelOrder.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onResetCustomOrder,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                            ) {
+                                Text("Reset Order", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                            }
+                        }
+                        if (preferences.customChannelNumbers.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onResetAllCustomNumbers,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, OmniColors.PrimaryGold)
+                            ) {
+                                Text(
+                                    text = "Reset Numbers (${preferences.customChannelNumbers.size})",
+                                    color = OmniColors.PrimaryGold,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = scaledSp(12.5f)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Removed Channels (${removedChannels.size})",
+                            color = OmniColors.TextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = scaledSp(13.5f)
+                        )
+                        if (removedChannels.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onRestoreAllHiddenChannels,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, OmniColors.PrimaryGold),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text("Restore All", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12f))
+                            }
+                        }
+                    }
+
+                    removedChannels.forEach { ch ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "#${ch.channelNumber} • ${ch.name}",
+                                color = OmniColors.TextPrimary,
+                                fontSize = scaledSp(13.5f),
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            OutlinedButton(
+                                onClick = { onRestoreChannel(ch.id) },
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, OmniColors.BorderSubtle),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text("Restore", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12f))
+                            }
                         }
                     }
                 }
@@ -897,8 +786,8 @@ fun SettingsScreen(
                     onValueChange = { m3uDraft = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp),
-                    placeholder = { Text("#EXTM3U\n#EXTINF:-1 tvg-id=\"jtv_sun_tv_hd\",Sun TV HD\nhttps://...") }
+                        .height(160.dp),
+                    placeholder = { Text("#EXTM3U\n#EXTINF:-1,Channel Name\nhttps://...") }
                 )
             },
             confirmButton = {
@@ -908,6 +797,7 @@ fun SettingsScreen(
                         m3uDraft = ""
                         showM3uDialog = false
                     },
+                    shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = OmniColors.PrimaryGold,
                         contentColor = OmniColors.OnPrimaryGold
@@ -917,7 +807,10 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                OutlinedButton(onClick = { showM3uDialog = false }) {
+                OutlinedButton(
+                    onClick = { showM3uDialog = false },
+                    shape = RoundedCornerShape(50)
+                ) {
                     Text("Cancel", color = OmniColors.TextPrimary)
                 }
             }
@@ -932,101 +825,77 @@ private fun SettingsSectionCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = OmniColors.Surface,
         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = title,
+                text = title.uppercase(),
                 color = OmniColors.PrimaryGold,
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = scaledSp(18f)
+                fontSize = scaledSp(11.5f),
+                letterSpacing = scaledSp(0.8f)
             )
             content()
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SelectionRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit
+private fun LabeledChipGroup(
+    label: String,
+    content: @Composable () -> Unit
 ) {
-    FocusableCard(
-        onClick = onClick,
-        isSelected = selected,
-        cornerRadius = 14.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            color = OmniColors.TextSecondary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = scaledSp(12.5f)
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = OmniColors.TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = scaledSp(16f)
-                )
-                Text(
-                    text = subtitle,
-                    color = OmniColors.TextSecondary,
-                    fontSize = scaledSp(13f)
-                )
-            }
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Selected",
-                    tint = OmniColors.PrimaryGold
-                )
-            }
+            content()
         }
     }
 }
 
 @Composable
-private fun ToggleSettingRow(
+private fun CompactToggleRow(
     title: String,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
     FocusableCard(
         onClick = { onCheckedChange(!checked) },
-        isSelected = checked,
-        cornerRadius = 14.dp
+        isSelected = false,
+        containerColor = Color.Transparent,
+        cornerRadius = 12.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = OmniColors.TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = scaledSp(16f)
-                )
-                Text(
-                    text = subtitle,
-                    color = OmniColors.TextSecondary,
-                    fontSize = scaledSp(13f)
-                )
-            }
-            Spacer(Modifier.width(12.dp))
+            Text(
+                text = title,
+                color = OmniColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = scaledSp(14.5f),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(10.dp))
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
@@ -1049,13 +918,16 @@ private fun ChoiceChipButton(
     Button(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        modifier = Modifier.onFocusChanged { focused = it.isFocused },
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+        modifier = Modifier
+            .height(36.dp)
+            .onFocusChanged { focused = it.isFocused },
         colors = ButtonDefaults.buttonColors(
             containerColor = if (selected) OmniColors.PrimaryGold else OmniColors.SurfaceElevated,
             contentColor = if (selected) OmniColors.OnPrimaryGold else OmniColors.TextPrimary
         ),
         border = BorderStroke(
-            if (focused) 3.dp else 1.dp,
+            if (focused) 2.5.dp else 1.dp,
             when {
                 focused -> if (selected) Color.White else OmniColors.PrimaryGold
                 selected -> OmniColors.PrimaryGold
@@ -1065,8 +937,8 @@ private fun ChoiceChipButton(
     ) {
         Text(
             text = label,
-            fontWeight = FontWeight.Bold,
-            fontSize = scaledSp(13.5f),
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+            fontSize = scaledSp(12.5f),
             maxLines = 1,
             softWrap = false
         )
