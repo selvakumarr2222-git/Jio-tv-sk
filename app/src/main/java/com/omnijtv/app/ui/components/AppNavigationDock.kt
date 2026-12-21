@@ -77,7 +77,7 @@ fun AppNavigationDock(
 
     Surface(
         modifier = containerModifier,
-        shape = RoundedCornerShape(if (isBottomDock) 26.dp else 50),
+        shape = RoundedCornerShape(if (isBottomDock) 26.dp else 50.dp),
         color = OmniColors.Surface.copy(alpha = 0.96f),
         border = BorderStroke(1.dp, OmniColors.BorderSubtle),
         shadowElevation = if (isBottomDock) 12.dp else 2.dp
@@ -180,7 +180,7 @@ private fun DockItem(
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(if (verticalLayout) 18.dp else 50),
+        shape = RoundedCornerShape(if (verticalLayout) 18.dp else 50.dp),
         color = bgColor,
         border = if (focused) BorderStroke(2.5.dp, borderColor) else null
     ) {
