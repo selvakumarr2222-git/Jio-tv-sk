@@ -83,5 +83,6 @@ data class UserPreferences(
     val volumeLevellingEnabled: Boolean = false,
     val hiddenChannelIds: Set<String> = emptySet(),
     val customChannelOrder: List<String> = emptyList(),
+    val customChannelNumbers: Map<String, Int> = emptyMap(),
     val previousWatchedChannelNumber: Int? = null
 )

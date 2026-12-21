@@ -80,12 +80,34 @@ class MainViewModel(
             initialValue = UserPreferences()
         )
 
-    private val allChannelsFlow: StateFlow<List<Channel>> = channelRepository.observeAllChannels()
+    private val rawChannelsFlow: StateFlow<List<Channel>> = channelRepository.observeAllChannels()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
+
+    /**
+     * Master channel pool with persistent user custom channel number overrides applied.
+     * Feeds the O(1) dialer, Home, Guide, Search, and Player uniformly.
+     */
+    private val allChannelsFlow: StateFlow<List<Channel>> = combine(
+        rawChannelsFlow,
+        preferences
+    ) { channels, prefs ->
+        val overrides = prefs.customChannelNumbers
+        if (overrides.isEmpty()) {
+            channels
+        } else {
+            channels
+                .map { ch -> overrides[ch.id]?.let { ch.copy(channelNumber = it) } ?: ch }
+                .sortedBy { it.channelNumber }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
 
     /**
      * O(1) master lookup across ALL languages so channel dialing works regardless of UI filter.
@@ -869,6 +891,44 @@ class MainViewModel(
     fun resetCustomChannelOrder() = viewModelScope.launch {
         preferencesRepository.setCustomChannelOrder(emptyList())
         _statusMessage.value = "Reset channel list to default JioTV+ numbering order."
+    }
+
+    fun setCustomChannelNumber(channel: Channel, newNumber: Int) = viewModelScope.launch {
+        val safeNumber = newNumber.coerceIn(1, 9999)
+        val updated = preferences.value.customChannelNumbers.toMutableMap()
+        updated[channel.id] = safeNumber
+        preferencesRepository.setCustomChannelNumbers(updated)
+        if (_activeChannel.value?.id == channel.id) {
+            _activeChannel.value = channel.copy(channelNumber = safeNumber)
+        }
+        _statusMessage.value = "Changed \"${channel.name}\" to channel #$safeNumber."
+    }
+
+    fun swapChannelNumbers(channelA: Channel, channelB: Channel) = viewModelScope.launch {
+        val numA = channelA.channelNumber
+        val numB = channelB.channelNumber
+        val updated = preferences.value.customChannelNumbers.toMutableMap()
+        updated[channelA.id] = numB
+        updated[channelB.id] = numA
+        preferencesRepository.setCustomChannelNumbers(updated)
+        if (_activeChannel.value?.id == channelA.id) {
+            _activeChannel.value = channelA.copy(channelNumber = numB)
+        } else if (_activeChannel.value?.id == channelB.id) {
+            _activeChannel.value = channelB.copy(channelNumber = numA)
+        }
+        _statusMessage.value = "Swapped numbers: \"${channelA.name}\" is now #$numB and \"${channelB.name}\" is now #$numA."
+    }
+
+    fun resetChannelNumber(channelId: String) = viewModelScope.launch {
+        val updated = preferences.value.customChannelNumbers.toMutableMap()
+        updated.remove(channelId)
+        preferencesRepository.setCustomChannelNumbers(updated)
+        _statusMessage.value = "Restored default JioTV+ channel number."
+    }
+
+    fun resetAllCustomChannelNumbers() = viewModelScope.launch {
+        preferencesRepository.setCustomChannelNumbers(emptyMap())
+        _statusMessage.value = "Reset all channels to default JioTV+ numbers."
     }
 
     fun setBufferProfile(profile: BufferProfile) = viewModelScope.launch {

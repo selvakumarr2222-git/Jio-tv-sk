@@ -55,6 +55,7 @@ class PreferencesRepository(private val context: Context) {
         val VOLUME_LEVELLING = booleanPreferencesKey("volume_levelling")
         val HIDDEN_CHANNEL_IDS = stringPreferencesKey("hidden_channel_ids")
         val CUSTOM_CHANNEL_ORDER = stringPreferencesKey("custom_channel_order")
+        val CUSTOM_CHANNEL_NUMBERS = stringPreferencesKey("custom_channel_numbers")
         val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
     }
 
@@ -103,6 +104,19 @@ class PreferencesRepository(private val context: Context) {
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?: emptyList(),
+            customChannelNumbers = prefs[Keys.CUSTOM_CHANNEL_NUMBERS]
+                ?.split("\n")
+                ?.mapNotNull { line ->
+                    val sep = line.lastIndexOf('=')
+                    if (sep <= 0) null
+                    else {
+                        val id = line.substring(0, sep).trim()
+                        val num = line.substring(sep + 1).trim().toIntOrNull()
+                        if (id.isNotEmpty() && num != null && num > 0) id to num else null
+                    }
+                }
+                ?.toMap()
+                ?: emptyMap(),
             previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER]
         )
     }
@@ -175,6 +189,11 @@ class PreferencesRepository(private val context: Context) {
     }
     suspend fun setCustomChannelOrder(order: List<String>) = update {
         it[Keys.CUSTOM_CHANNEL_ORDER] = order.joinToString("\n")
+    }
+    suspend fun setCustomChannelNumbers(numbers: Map<String, Int>) = update {
+        it[Keys.CUSTOM_CHANNEL_NUMBERS] = numbers.entries
+            .filter { (_, num) -> num > 0 }
+            .joinToString("\n") { (id, num) -> "$id=$num" }
     }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number

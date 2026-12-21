@@ -103,6 +103,7 @@ fun SettingsScreen(
     onRestoreChannel: (String) -> Unit,
     onRestoreAllHiddenChannels: () -> Unit,
     onResetCustomOrder: () -> Unit,
+    onResetAllCustomNumbers: () -> Unit = {},
     onSetBufferProfile: (BufferProfile) -> Unit,
     onSetMaxRetryCount: (Int) -> Unit,
     onSetAudioPriority: (List<String>) -> Unit,
@@ -658,13 +659,33 @@ fun SettingsScreen(
                         fontSize = scaledSp(13.5f)
                     )
 
-                    if (preferences.customChannelOrder.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = onResetCustomOrder,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, OmniColors.SecondaryCyan)
+                    if (preferences.customChannelOrder.isNotEmpty() || preferences.customChannelNumbers.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Reset Custom Channel Order", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                            if (preferences.customChannelOrder.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = onResetCustomOrder,
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, OmniColors.SecondaryCyan)
+                                ) {
+                                    Text("Reset Custom Order", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (preferences.customChannelNumbers.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = onResetAllCustomNumbers,
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, OmniColors.PrimaryGold)
+                                ) {
+                                    Text(
+                                        text = "Reset Custom Numbers (${preferences.customChannelNumbers.size})",
+                                        color = OmniColors.PrimaryGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
 

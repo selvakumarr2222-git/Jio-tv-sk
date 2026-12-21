@@ -92,6 +92,10 @@ fun HomeScreen(
     onRequestChannelEpg: (Channel, Int) -> Unit = { _, _ -> },
     onMoveChannelDelta: (Channel, Int) -> Unit = { _, _ -> },
     onMoveChannelToPosition: (Channel, Int) -> Unit = { _, _ -> },
+    onSetChannelNumber: (Channel, Int) -> Unit = { _, _ -> },
+    onSwapChannelNumbers: (Channel, Channel) -> Unit = { _, _ -> },
+    onResetChannelNumber: (String) -> Unit = {},
+    onInputFocusChange: (Boolean) -> Unit = {},
     onHideChannel: (Channel) -> Unit = {},
     classicListState: LazyListState = rememberLazyListState(),
     omniGridState: LazyGridState = rememberLazyGridState(),
@@ -498,11 +502,17 @@ fun HomeScreen(
             val posIdx = homeState.displayedChannels.indexOfFirst { it.channel.id == target.id }
             ChannelManageDialog(
                 channel = target,
+                allChannels = homeState.allChannels,
+                isCustomNumber = preferences.customChannelNumbers.containsKey(target.id),
                 currentPosition = (posIdx + 1).coerceAtLeast(1),
                 totalCount = homeState.displayedChannels.size.coerceAtLeast(1),
+                onSetChannelNumber = { newNum -> onSetChannelNumber(target, newNum) },
+                onSwapChannelNumbers = { other -> onSwapChannelNumbers(target, other) },
+                onResetChannelNumber = { onResetChannelNumber(target.id) },
                 onMoveDelta = { delta -> onMoveChannelDelta(target, delta) },
                 onMoveToPosition = { pos -> onMoveChannelToPosition(target, pos) },
                 onHideChannel = { onHideChannel(target) },
+                onInputFocusChange = onInputFocusChange,
                 onDismiss = { managingChannel = null }
             )
         }
