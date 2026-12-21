@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Icon
@@ -52,6 +53,7 @@ fun OmniGridUi(
     showEpg: Boolean,
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    onManageChannel: (Channel) -> Unit = {},
     gridState: LazyGridState = rememberLazyGridState(),
     modifier: Modifier = Modifier
 ) {
@@ -111,16 +113,29 @@ fun OmniGridUi(
                             number = channel.channelNumber,
                             highlighted = channel.id == activeChannelId
                         )
-                        IconButton(
-                            onClick = { onToggleFavorite(channel) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                contentDescription = "Favorite",
-                                tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onToggleFavorite(channel) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    contentDescription = "Favorite",
+                                    tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onManageChannel(channel) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Reorder or remove channel",
+                                    tint = OmniColors.TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
 

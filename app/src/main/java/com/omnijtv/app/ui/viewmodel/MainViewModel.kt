@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.AppThemeMode
 import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.BufferProfile
 import com.omnijtv.app.core.model.Channel
@@ -115,14 +116,17 @@ class MainViewModel(
             freeToAirOnly = prefs.freeToAirOnly,
             searchQuery = query,
             groupLanguagesTogether = prefs.groupLanguagesTogether,
-            includeMultiAudio = prefs.includeMultiAudioInFilter
+            includeMultiAudio = prefs.includeMultiAudioInFilter,
+            hiddenChannelIds = prefs.hiddenChannelIds,
+            customChannelOrder = prefs.customChannelOrder
         )
         val counts = ChannelIndexEngine.computeCategoryCounts(
             allChannels = allChannels,
             languageFilter = prefs.appLanguage,
             freeToAirOnly = prefs.freeToAirOnly,
             groupLanguagesTogether = prefs.groupLanguagesTogether,
-            includeMultiAudio = prefs.includeMultiAudioInFilter
+            includeMultiAudio = prefs.includeMultiAudioInFilter,
+            hiddenChannelIds = prefs.hiddenChannelIds
         )
         HomeUiState(
             allChannels = allChannels,
@@ -145,6 +149,9 @@ class MainViewModel(
 
     private val _activeChannel = MutableStateFlow<Channel?>(null)
     val activeChannel: StateFlow<Channel?> = _activeChannel.asStateFlow()
+
+    private val _previousChannel = MutableStateFlow<Channel?>(null)
+    val previousChannel: StateFlow<Channel?> = _previousChannel.asStateFlow()
 
     private val _activeChannelWithEpg = MutableStateFlow<ChannelWithEpg?>(null)
     val activeChannelWithEpg: StateFlow<ChannelWithEpg?> = _activeChannelWithEpg.asStateFlow()
@@ -200,6 +207,10 @@ class MainViewModel(
                     }
                     if (prefs.autoPlayLastChannel) {
                         val lastNum = prefs.lastWatchedChannelNumber
+                        val prevNum = prefs.previousWatchedChannelNumber
+                        if (prevNum != null) {
+                            _previousChannel.value = map[prevNum]
+                        }
                         val lastChannel = lastNum?.let { map[it] }
                         if (lastChannel != null) {
                             tuneToChannel(lastChannel, openPlayer = true)
@@ -269,6 +280,13 @@ class MainViewModel(
      */
     fun tuneToChannel(channel: Channel, openPlayer: Boolean = true) {
         val prefs = preferences.value
+        val outgoing = _activeChannel.value
+        if (outgoing != null && outgoing.id != channel.id) {
+            _previousChannel.value = outgoing
+            viewModelScope.launch {
+                preferencesRepository.setPreviousWatchedChannelNumber(outgoing.channelNumber)
+            }
+        }
         _activeChannel.value = channel
         _crossLanguageBadge.value = if (
             ChannelIndexEngine.isCrossLanguageSwitch(channel, prefs.appLanguage, prefs.includeMultiAudioInFilter)
@@ -286,6 +304,21 @@ class MainViewModel(
 
         viewModelScope.launch {
             preferencesRepository.setLastWatchedChannelNumber(channel.channelNumber)
+        }
+    }
+
+    /**
+     * Switches back and forth between the current and immediately previous viewed channels
+     * (mapped to the Yellow button on TV remotes and the yellow Last button in the Player HUD).
+     */
+    fun recallLastChannel(): Boolean {
+        val prev = _previousChannel.value
+            ?: preferences.value.previousWatchedChannelNumber?.let { channelByNumber.value[it] }
+        return if (prev != null && prev.id != _activeChannel.value?.id) {
+            tuneToChannel(prev, openPlayer = true)
+            true
+        } else {
+            false
         }
     }
 
@@ -474,6 +507,9 @@ class MainViewModel(
                 showHudTemporarily()
                 true
             }
+            RemoteAction.RecallLastChannel -> {
+                recallLastChannel()
+            }
         }
     }
 
@@ -580,6 +616,81 @@ class MainViewModel(
 
     fun setLaunchOnBoot(enabled: Boolean) = viewModelScope.launch {
         preferencesRepository.setLaunchOnBoot(enabled)
+    }
+
+    fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch {
+        preferencesRepository.setThemeMode(mode)
+    }
+
+    fun setVoiceEnhancementEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setVoiceEnhancementEnabled(enabled)
+    }
+
+    fun setVolumeLevellingEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setVolumeLevellingEnabled(enabled)
+    }
+
+    fun hideChannel(channel: Channel) = viewModelScope.launch {
+        val updated = preferences.value.hiddenChannelIds + channel.id
+        preferencesRepository.setHiddenChannelIds(updated)
+        _statusMessage.value = "Removed \"${channel.name}\" from channel list. Restore anytime in Settings → Manage Channels."
+    }
+
+    fun restoreChannel(channelId: String) = viewModelScope.launch {
+        val updated = preferences.value.hiddenChannelIds - channelId
+        preferencesRepository.setHiddenChannelIds(updated)
+    }
+
+    fun restoreAllHiddenChannels() = viewModelScope.launch {
+        preferencesRepository.setHiddenChannelIds(emptySet())
+        _statusMessage.value = "Restored all removed channels."
+    }
+
+    private fun ensureFullOrderList(): MutableList<String> {
+        val currentVisibleIds = homeUiState.value.displayedChannels.map { it.channel.id }
+        val saved = preferences.value.customChannelOrder
+        val merged = mutableListOf<String>()
+        saved.forEach { if (it !in merged) merged.add(it) }
+        currentVisibleIds.forEach { if (it !in merged) merged.add(it) }
+        allChannelsFlow.value.forEach { if (it.id !in merged) merged.add(it.id) }
+        return merged
+    }
+
+    fun moveChannelByDelta(channel: Channel, delta: Int) = viewModelScope.launch {
+        val visibleIds = homeUiState.value.displayedChannels.map { it.channel.id }
+        val visibleIdx = visibleIds.indexOf(channel.id)
+        if (visibleIdx < 0) return@launch
+        val targetVisibleIdx = (visibleIdx + delta).coerceIn(0, visibleIds.lastIndex)
+        if (targetVisibleIdx == visibleIdx) return@launch
+
+        val mutableVisible = visibleIds.toMutableList()
+        val moved = mutableVisible.removeAt(visibleIdx)
+        mutableVisible.add(targetVisibleIdx, moved)
+
+        val remaining = ensureFullOrderList().filterNot { it in mutableVisible }
+        preferencesRepository.setCustomChannelOrder(mutableVisible + remaining)
+    }
+
+    fun moveChannelToPosition(channel: Channel, oneBasedPosition: Int) = viewModelScope.launch {
+        val visibleIds = homeUiState.value.displayedChannels.map { it.channel.id }
+        if (visibleIds.isEmpty()) return@launch
+        val currentIdx = visibleIds.indexOf(channel.id)
+        if (currentIdx < 0) return@launch
+        val targetIdx = (oneBasedPosition - 1).coerceIn(0, visibleIds.lastIndex)
+        if (targetIdx == currentIdx) return@launch
+
+        val mutableVisible = visibleIds.toMutableList()
+        val moved = mutableVisible.removeAt(currentIdx)
+        mutableVisible.add(targetIdx, moved)
+
+        val remaining = ensureFullOrderList().filterNot { it in mutableVisible }
+        preferencesRepository.setCustomChannelOrder(mutableVisible + remaining)
+        _statusMessage.value = "Moved \"${channel.name}\" to position #${targetIdx + 1}."
+    }
+
+    fun resetCustomChannelOrder() = viewModelScope.launch {
+        preferencesRepository.setCustomChannelOrder(emptyList())
+        _statusMessage.value = "Reset channel list to default JioTV+ numbering order."
     }
 
     fun setBufferProfile(profile: BufferProfile) = viewModelScope.launch {

@@ -13,6 +13,7 @@ sealed interface RemoteAction {
     data object CancelDialerOrBack : RemoteAction
     data object OpenQuickControls : RemoteAction
     data object TogglePlayPause : RemoteAction
+    data object RecallLastChannel : RemoteAction
 }
 
 /**
@@ -102,6 +103,9 @@ object RemoteKeyInterceptor {
 
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
             KeyEvent.KEYCODE_SPACE -> RemoteAction.TogglePlayPause
+
+            KeyEvent.KEYCODE_PROG_YELLOW,
+            KeyEvent.KEYCODE_LAST_CHANNEL -> RemoteAction.RecallLastChannel
 
             else -> RemoteAction.None
         }

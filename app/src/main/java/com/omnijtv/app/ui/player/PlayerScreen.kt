@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
@@ -57,6 +58,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +93,8 @@ import com.omnijtv.app.ui.components.CrossLanguageBadge
 import com.omnijtv.app.ui.components.EpgProgramSummary
 import com.omnijtv.app.ui.components.FocusableCard
 import com.omnijtv.app.ui.components.QualityBadgePill
+import com.omnijtv.app.ui.theme.DarkOmniPalette
+import com.omnijtv.app.ui.theme.LocalOmniPalette
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
 
@@ -127,8 +131,14 @@ fun PlayerScreen(
     onSelectSubtitleTrack: (SubtitleTrackOption?) -> Unit,
     onSelectQualityOverride: (VideoQuality?) -> Unit,
     onSelectAspectRatio: (AspectRatioMode) -> Unit,
-    onBackToHome: () -> Unit
+    onBackToHome: () -> Unit,
+    previousChannel: Channel? = null,
+    onRecallLastChannel: () -> Unit = {},
+    onToggleVoiceEnhancement: (Boolean) -> Unit = {},
+    onToggleVolumeLevelling: (Boolean) -> Unit = {}
 ) {
+    // Always keep player overlays cinema-dark high-contrast over live video, even in Light theme
+    CompositionLocalProvider(LocalOmniPalette provides DarkOmniPalette) {
     var activeDrawer by remember { mutableStateOf(PlayerDrawerPanel.NONE) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -324,9 +334,29 @@ fun PlayerScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (previousChannel != null) {
+                                Button(
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onRecallLastChannel()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = OmniColors.PrimaryGold,
+                                        contentColor = OmniColors.OnPrimaryGold
+                                    ),
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.History, contentDescription = "Last Channel", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Last", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(13f), maxLines = 1, softWrap = false)
+                                }
+                            }
                             Surface(
                                 shape = CircleShape,
-                                color = OmniColors.PrimaryGold
+                                color = OmniColors.Surface.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                             ) {
                                 IconButton(
                                     onClick = {
@@ -335,7 +365,7 @@ fun PlayerScreen(
                                     },
                                     modifier = Modifier.size(40.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Dialpad, contentDescription = "Dial #", tint = OmniColors.OnPrimaryGold, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Dialpad, contentDescription = "Dial #", tint = OmniColors.TextPrimary, modifier = Modifier.size(20.dp))
                                 }
                             }
                             Surface(
@@ -457,32 +487,54 @@ fun PlayerScreen(
                             )
                         }
 
-                        Button(
-                            onClick = {
-                                onKeepHudAlive()
-                                onOpenDialpad()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OmniColors.PrimaryGold,
-                                contentColor = OmniColors.OnPrimaryGold
-                            ),
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                            modifier = Modifier.height(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Dialpad,
-                                contentDescription = "Dial Channel Number",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Dial #",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = scaledSp(14f),
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (previousChannel != null) {
+                                Button(
+                                    onClick = {
+                                        onKeepHudAlive()
+                                        onRecallLastChannel()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = OmniColors.PrimaryGold,
+                                        contentColor = OmniColors.OnPrimaryGold
+                                    ),
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Icon(Icons.Rounded.History, contentDescription = "Last Channel", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Last", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(14f), maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    onKeepHudAlive()
+                                    onOpenDialpad()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = OmniColors.SurfaceElevated.copy(alpha = 0.92f),
+                                    contentColor = OmniColors.TextPrimary
+                                ),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Dialpad,
+                                    contentDescription = "Dial Channel Number",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Dial #",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = scaledSp(14f),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
 
@@ -851,6 +903,24 @@ fun PlayerScreen(
                         onClick = { onSelectSubtitleTrack(sub) }
                     )
                 }
+
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Sound Enhancement",
+                    color = OmniColors.PrimaryGold,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = scaledSp(16f)
+                )
+                DrawerOptionRow(
+                    label = if (preferences.voiceEnhancementEnabled) "Voice Enhancement: ON (Dialogue Boost)" else "Voice Enhancement: OFF",
+                    selected = preferences.voiceEnhancementEnabled,
+                    onClick = { onToggleVoiceEnhancement(!preferences.voiceEnhancementEnabled) }
+                )
+                DrawerOptionRow(
+                    label = if (preferences.volumeLevellingEnabled) "Volume Levelling: ON (Smooth Loudness)" else "Volume Levelling: OFF",
+                    selected = preferences.volumeLevellingEnabled,
+                    onClick = { onToggleVolumeLevelling(!preferences.volumeLevellingEnabled) }
+                )
             }
         }
 
@@ -891,6 +961,7 @@ fun PlayerScreen(
                 }
             }
         }
+    }
     }
 }
 

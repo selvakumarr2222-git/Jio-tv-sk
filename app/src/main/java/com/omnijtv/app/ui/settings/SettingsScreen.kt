@@ -47,13 +47,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.AppThemeMode
 import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.BufferProfile
+import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.ChannelSourceType
 import com.omnijtv.app.core.model.RemoteDpadMode
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
+import com.omnijtv.app.player.AudioFxStatus
 import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.server.EmbeddedServerState
 import com.omnijtv.app.ui.components.FocusableCard
@@ -91,6 +94,14 @@ fun SettingsScreen(
     onSetIncludeMultiAudioInFilter: (Boolean) -> Unit,
     onSetAutoPlayLastChannel: (Boolean) -> Unit,
     onSetLaunchOnBoot: (Boolean) -> Unit,
+    onSetThemeMode: (AppThemeMode) -> Unit,
+    onSetVoiceEnhancementEnabled: (Boolean) -> Unit,
+    onSetVolumeLevellingEnabled: (Boolean) -> Unit,
+    audioFxStatus: AudioFxStatus,
+    allChannels: List<Channel>,
+    onRestoreChannel: (String) -> Unit,
+    onRestoreAllHiddenChannels: () -> Unit,
+    onResetCustomOrder: () -> Unit,
     onSetBufferProfile: (BufferProfile) -> Unit,
     onSetMaxRetryCount: (Int) -> Unit,
     onSetAudioPriority: (List<String>) -> Unit,
@@ -436,7 +447,33 @@ fun SettingsScreen(
 
             // 1. UI Mode & Elderly Accessibility
             item {
-                SettingsSectionCard(title = "Interface & Elderly Accessibility") {
+                SettingsSectionCard(title = "Theme & Elderly Accessibility") {
+                    Text(
+                        text = "App Theme",
+                        color = OmniColors.TextSecondary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = scaledSp(14f)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppThemeMode.entries.forEach { mode ->
+                            ChoiceChipButton(
+                                label = mode.label,
+                                selected = preferences.themeMode == mode,
+                                onClick = { onSetThemeMode(mode) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Note: Most Android TV boxes report Dark permanently and lack a system theme switch, so choose Light or Dark manually on TV.",
+                        color = OmniColors.TextMuted,
+                        fontSize = scaledSp(12f)
+                    )
+
+                    Spacer(Modifier.height(10.dp))
                     Text(
                         text = "Interface Mode",
                         color = OmniColors.TextSecondary,
@@ -597,6 +634,112 @@ fun SettingsScreen(
                         checked = preferences.launchOnBoot,
                         onCheckedChange = onSetLaunchOnBoot
                     )
+                }
+            }
+
+            // 3c. Audio Enhancement (Voice Boost & Volume Levelling)
+            item {
+                SettingsSectionCard(title = "Audio Enhancement") {
+                    ToggleSettingRow(
+                        title = "Voice Enhancement (Clear Dialogue)",
+                        subtitle = "Reduces deep background bass/music and boosts human speech frequencies (1–3.5 kHz)",
+                        checked = preferences.voiceEnhancementEnabled,
+                        onCheckedChange = onSetVoiceEnhancementEnabled
+                    )
+                    ToggleSettingRow(
+                        title = "Volume Levelling",
+                        subtitle = "Tames sudden loud movie music and evens out loudness differences between channels",
+                        checked = preferences.volumeLevellingEnabled,
+                        onCheckedChange = onSetVolumeLevellingEnabled
+                    )
+                    val note = audioFxStatus.hardwareNote
+                        ?: "Works best on PCM / Stereo output (phones, tablets, Bluetooth, TV PCM mode). HDMI Dolby passthrough may bypass Android AudioFX."
+                    Text(
+                        text = note,
+                        color = OmniColors.TextMuted,
+                        fontSize = scaledSp(12f)
+                    )
+                }
+            }
+
+            // 3d. Manage Channels (Removed & Custom Reordering)
+            item {
+                val removedChannels = allChannels.filter { it.id in preferences.hiddenChannelIds }
+                SettingsSectionCard(title = "Manage Channels (Reorder & Restore)") {
+                    Text(
+                        text = "Tap the ⋮ button on any channel on the Home screen to move it up/down, jump to an exact position #, or remove it. Your order and removed channels are saved across restarts, updates, and playlist refreshes.",
+                        color = OmniColors.TextSecondary,
+                        fontSize = scaledSp(13.5f)
+                    )
+
+                    if (preferences.customChannelOrder.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onResetCustomOrder,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.SecondaryCyan)
+                        ) {
+                            Text("Reset Custom Channel Order", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Removed Channels (${removedChannels.size})",
+                            color = OmniColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = scaledSp(15f)
+                        )
+                        if (removedChannels.isNotEmpty()) {
+                            Button(
+                                onClick = onRestoreAllHiddenChannels,
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = OmniColors.AccentGreen,
+                                    contentColor = Color.Black
+                                )
+                            ) {
+                                Text("Restore All", fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+
+                    if (removedChannels.isEmpty()) {
+                        Text(
+                            text = "No channels removed.",
+                            color = OmniColors.TextMuted,
+                            fontSize = scaledSp(13f)
+                        )
+                    } else {
+                        removedChannels.forEach { ch ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "#${ch.channelNumber} • ${ch.name}",
+                                    color = OmniColors.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = scaledSp(14.5f),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = { onRestoreChannel(ch.id) },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, OmniColors.AccentGreen)
+                                ) {
+                                    Text("Restore", color = OmniColors.AccentGreen, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

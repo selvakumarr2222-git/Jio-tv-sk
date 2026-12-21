@@ -62,6 +62,7 @@ import com.omnijtv.app.core.model.ChannelSourceType
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.server.EmbeddedServerState
+import com.omnijtv.app.ui.components.ChannelManageDialog
 import com.omnijtv.app.ui.theme.LocalIsTablet
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -84,6 +85,9 @@ fun HomeScreen(
     onOpenDialpad: () -> Unit,
     onResumePlayer: () -> Unit,
     onOpenSettings: () -> Unit,
+    onMoveChannelDelta: (Channel, Int) -> Unit = { _, _ -> },
+    onMoveChannelToPosition: (Channel, Int) -> Unit = { _, _ -> },
+    onHideChannel: (Channel) -> Unit = {},
     classicListState: LazyListState = rememberLazyListState(),
     omniGridState: LazyGridState = rememberLazyGridState()
 ) {
@@ -91,6 +95,7 @@ fun HomeScreen(
     val isTablet = LocalIsTablet.current
     val isCompactPhone = !isTv && !isTablet
     var languageMenuExpanded by remember { mutableStateOf(false) }
+    var managingChannel by remember { mutableStateOf<Channel?>(null) }
 
     Box(
         modifier = Modifier
@@ -383,50 +388,8 @@ fun HomeScreen(
                         }
                     }
 
-                    // Active channel resume banner if user returned from player
-                    if (activeChannel != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onResumePlayer),
-                            shape = RoundedCornerShape(12.dp),
-                            color = OmniColors.SurfaceElevated,
-                            border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.LiveTv,
-                                        contentDescription = null,
-                                        tint = OmniColors.AccentGreen
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "Return to #${activeChannel.channelNumber} ${activeChannel.name}",
-                                        color = OmniColors.TextPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = scaledSp(15f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = "WATCH",
-                                    color = OmniColors.PrimaryGold,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = scaledSp(14f)
-                                )
-                            }
-                        }
-                    }
+                    // Active channel "Return to..." banner removed per user request.
+                    // The Yellow button (TV remote & Player HUD) switches between current and last viewed channels.
 
                     Spacer(Modifier.height(10.dp))
 
@@ -537,6 +500,7 @@ fun HomeScreen(
                         showEpg = preferences.showEpg,
                         onChannelClick = onSelectChannel,
                         onToggleFavorite = onToggleFavorite,
+                        onManageChannel = { managingChannel = it },
                         gridState = omniGridState
                     )
                     UiMode.CLASSIC -> ClassicListUi(
@@ -545,10 +509,25 @@ fun HomeScreen(
                         showEpg = preferences.showEpg,
                         onChannelClick = onSelectChannel,
                         onToggleFavorite = onToggleFavorite,
+                        onManageChannel = { managingChannel = it },
                         listState = classicListState
                     )
                 }
             }
+        }
+
+        val target = managingChannel
+        if (target != null) {
+            val posIdx = homeState.displayedChannels.indexOfFirst { it.channel.id == target.id }
+            ChannelManageDialog(
+                channel = target,
+                currentPosition = (posIdx + 1).coerceAtLeast(1),
+                totalCount = homeState.displayedChannels.size.coerceAtLeast(1),
+                onMoveDelta = { delta -> onMoveChannelDelta(target, delta) },
+                onMoveToPosition = { pos -> onMoveChannelToPosition(target, pos) },
+                onHideChannel = { onHideChannel(target) },
+                onDismiss = { managingChannel = null }
+            )
         }
     }
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import com.omnijtv.app.ui.player.PlayerScreen
 import com.omnijtv.app.ui.settings.SettingsScreen
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.OmniJtvTheme
+import com.omnijtv.app.ui.theme.resolveUseDarkTheme
 import com.omnijtv.app.ui.viewmodel.AppScreen
 import com.omnijtv.app.ui.viewmodel.MainViewModel
 
@@ -76,6 +78,8 @@ class MainActivity : ComponentActivity() {
             val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
             val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
             val activeChannel by viewModel.activeChannel.collectAsStateWithLifecycle()
+            val previousChannel by viewModel.previousChannel.collectAsStateWithLifecycle()
+            val audioFxStatus by viewModel.playerManager.audioEnhancer.status.collectAsStateWithLifecycle()
             val activeChannelWithEpg by viewModel.activeChannelWithEpg.collectAsStateWithLifecycle()
             val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
             val crossLanguageBadge by viewModel.crossLanguageBadge.collectAsStateWithLifecycle()
@@ -105,10 +109,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val useDarkChrome = currentScreen == AppScreen.PLAYER || resolveUseDarkTheme(preferences.themeMode)
+            LaunchedEffect(useDarkChrome) {
+                val style = if (useDarkChrome) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+
             OmniJtvTheme(
                 isTv = isTvDevice,
                 isTablet = isTablet,
-                accessibilityScale = preferences.accessibilityScale
+                accessibilityScale = preferences.accessibilityScale,
+                themeMode = preferences.themeMode
             ) {
                 Box(
                     modifier = Modifier
@@ -155,6 +170,9 @@ class MainActivity : ComponentActivity() {
                                     onOpenDialpad = viewModel::openTouchDialpad,
                                     onResumePlayer = { viewModel.navigateTo(AppScreen.PLAYER) },
                                     onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
+                                    onMoveChannelDelta = viewModel::moveChannelByDelta,
+                                    onMoveChannelToPosition = viewModel::moveChannelToPosition,
+                                    onHideChannel = viewModel::hideChannel,
                                     classicListState = classicListState,
                                     omniGridState = omniGridState
                                 )
@@ -190,7 +208,11 @@ class MainActivity : ComponentActivity() {
                                 onSelectSubtitleTrack = viewModel::selectSubtitleTrack,
                                 onSelectQualityOverride = viewModel::setSessionQualityOverride,
                                 onSelectAspectRatio = viewModel::setAspectRatioMode,
-                                onBackToHome = viewModel::exitPlayerToHome
+                                onBackToHome = viewModel::exitPlayerToHome,
+                                previousChannel = previousChannel,
+                                onRecallLastChannel = { viewModel.recallLastChannel() },
+                                onToggleVoiceEnhancement = viewModel::setVoiceEnhancementEnabled,
+                                onToggleVolumeLevelling = viewModel::setVolumeLevellingEnabled
                             )
                         }
 
@@ -224,6 +246,14 @@ class MainActivity : ComponentActivity() {
                                     onSetIncludeMultiAudioInFilter = viewModel::setIncludeMultiAudioInFilter,
                                     onSetAutoPlayLastChannel = viewModel::setAutoPlayLastChannel,
                                     onSetLaunchOnBoot = viewModel::setLaunchOnBoot,
+                                    onSetThemeMode = viewModel::setThemeMode,
+                                    onSetVoiceEnhancementEnabled = viewModel::setVoiceEnhancementEnabled,
+                                    onSetVolumeLevellingEnabled = viewModel::setVolumeLevellingEnabled,
+                                    audioFxStatus = audioFxStatus,
+                                    allChannels = homeState.allChannels,
+                                    onRestoreChannel = viewModel::restoreChannel,
+                                    onRestoreAllHiddenChannels = viewModel::restoreAllHiddenChannels,
+                                    onResetCustomOrder = viewModel::resetCustomChannelOrder,
                                     onSetBufferProfile = viewModel::setBufferProfile,
                                     onSetMaxRetryCount = viewModel::setMaxRetryCount,
                                     onSetAudioPriority = viewModel::setAudioPriority,

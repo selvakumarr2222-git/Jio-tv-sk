@@ -63,6 +63,7 @@ class OmniPlayerManager(private val context: Context) {
     private var currentPreferences: UserPreferences = UserPreferences()
     private var currentChannel: Channel? = null
     private var retryJob: Job? = null
+    val audioEnhancer = AudioEnhancerManager()
 
     private val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
@@ -156,6 +157,10 @@ class OmniPlayerManager(private val context: Context) {
             base = player.trackSelectionParameters,
             quality = effectiveQuality,
             audioPriorityOrder = preferences.audioPriorityOrder
+        )
+        audioEnhancer.updateSettings(
+            voiceBoost = preferences.voiceEnhancementEnabled,
+            volumeLevelling = preferences.volumeLevellingEnabled
         )
     }
 
@@ -295,6 +300,7 @@ class OmniPlayerManager(private val context: Context) {
     }
 
     private fun releasePlayerOnly() {
+        audioEnhancer.release()
         exoPlayer?.removeListener(playerListener)
         exoPlayer?.release()
         exoPlayer = null
@@ -302,6 +308,14 @@ class OmniPlayerManager(private val context: Context) {
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            audioEnhancer.attachAudioSession(
+                sessionId = audioSessionId,
+                voiceBoost = currentPreferences.voiceEnhancementEnabled,
+                volumeLevelling = currentPreferences.volumeLevellingEnabled
+            )
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _playbackState.update { it.copy(isPlaying = isPlaying) }
         }

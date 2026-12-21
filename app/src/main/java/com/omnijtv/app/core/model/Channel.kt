@@ -76,5 +76,11 @@ data class UserPreferences(
     val jioPhoneLast4: String = "",
     val groupLanguagesTogether: Boolean = true,
     val includeMultiAudioInFilter: Boolean = false,
-    val launchOnBoot: Boolean = false
+    val launchOnBoot: Boolean = false,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val voiceEnhancementEnabled: Boolean = false,
+    val volumeLevellingEnabled: Boolean = false,
+    val hiddenChannelIds: Set<String> = emptySet(),
+    val customChannelOrder: List<String> = emptyList(),
+    val previousWatchedChannelNumber: Int? = null
 )

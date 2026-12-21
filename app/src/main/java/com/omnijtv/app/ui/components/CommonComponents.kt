@@ -258,7 +258,7 @@ fun EpgProgramSummary(
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp)),
                     color = OmniColors.PrimaryGold,
-                    trackColor = Color.White.copy(alpha = 0.14f)
+                    trackColor = OmniColors.BorderSubtle
                 )
                 Text(
                     text = "${timeFormatter.format(Date(current.startTimeMs))}–${timeFormatter.format(Date(current.endTimeMs))}",

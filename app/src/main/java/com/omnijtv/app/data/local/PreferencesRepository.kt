@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
+import com.omnijtv.app.core.model.AppThemeMode
 import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.BufferProfile
 import com.omnijtv.app.core.model.ChannelSourceType
@@ -49,6 +50,12 @@ class PreferencesRepository(private val context: Context) {
         val GROUP_LANGUAGES_TOGETHER = booleanPreferencesKey("group_languages_together")
         val INCLUDE_MULTI_AUDIO_IN_FILTER = booleanPreferencesKey("include_multi_audio_in_filter")
         val LAUNCH_ON_BOOT = booleanPreferencesKey("launch_on_boot")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val VOICE_ENHANCEMENT = booleanPreferencesKey("voice_enhancement")
+        val VOLUME_LEVELLING = booleanPreferencesKey("volume_levelling")
+        val HIDDEN_CHANNEL_IDS = stringPreferencesKey("hidden_channel_ids")
+        val CUSTOM_CHANNEL_ORDER = stringPreferencesKey("custom_channel_order")
+        val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -81,7 +88,22 @@ class PreferencesRepository(private val context: Context) {
             jioPhoneLast4 = prefs[Keys.JIO_PHONE_LAST4].orEmpty(),
             groupLanguagesTogether = prefs[Keys.GROUP_LANGUAGES_TOGETHER] ?: true,
             includeMultiAudioInFilter = prefs[Keys.INCLUDE_MULTI_AUDIO_IN_FILTER] ?: false,
-            launchOnBoot = prefs[Keys.LAUNCH_ON_BOOT] ?: false
+            launchOnBoot = prefs[Keys.LAUNCH_ON_BOOT] ?: false,
+            themeMode = enumOrDefault(prefs[Keys.THEME_MODE], AppThemeMode.DARK),
+            voiceEnhancementEnabled = prefs[Keys.VOICE_ENHANCEMENT] ?: false,
+            volumeLevellingEnabled = prefs[Keys.VOLUME_LEVELLING] ?: false,
+            hiddenChannelIds = prefs[Keys.HIDDEN_CHANNEL_IDS]
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet(),
+            customChannelOrder = prefs[Keys.CUSTOM_CHANNEL_ORDER]
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList(),
+            previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER]
         )
     }
 
@@ -144,6 +166,18 @@ class PreferencesRepository(private val context: Context) {
             .edit()
             .putBoolean(BOOT_PREFS_KEY_LAUNCH, enabled)
             .apply()
+    }
+    suspend fun setThemeMode(mode: AppThemeMode) = update { it[Keys.THEME_MODE] = mode.name }
+    suspend fun setVoiceEnhancementEnabled(enabled: Boolean) = update { it[Keys.VOICE_ENHANCEMENT] = enabled }
+    suspend fun setVolumeLevellingEnabled(enabled: Boolean) = update { it[Keys.VOLUME_LEVELLING] = enabled }
+    suspend fun setHiddenChannelIds(ids: Set<String>) = update {
+        it[Keys.HIDDEN_CHANNEL_IDS] = ids.joinToString("\n")
+    }
+    suspend fun setCustomChannelOrder(order: List<String>) = update {
+        it[Keys.CUSTOM_CHANNEL_ORDER] = order.joinToString("\n")
+    }
+    suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
+        it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
 
     companion object {

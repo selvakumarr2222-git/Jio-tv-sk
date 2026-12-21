@@ -106,6 +106,18 @@ object ChannelIndexEngine {
         return !matchesLanguage(channel, activeBrowsingFilter, includeMultiAudio)
     }
 
+    fun applyCustomOrder(
+        channels: List<Channel>,
+        customOrder: List<String>
+    ): List<Channel> {
+        if (customOrder.isEmpty()) return channels
+        val rank = customOrder.withIndex().associate { (index, id) -> id to index }
+        return channels.sortedWith(
+            compareBy<Channel> { rank[it.id] ?: Int.MAX_VALUE }
+                .thenBy { it.channelNumber }
+        )
+    }
+
     fun filterChannels(
         allChannels: List<Channel>,
         epgByChannel: Map<String, List<EpgProgram>>,
@@ -115,6 +127,8 @@ object ChannelIndexEngine {
         searchQuery: String = "",
         groupLanguagesTogether: Boolean = true,
         includeMultiAudio: Boolean = false,
+        hiddenChannelIds: Set<String> = emptySet(),
+        customChannelOrder: List<String> = emptyList(),
         nowMs: Long = System.currentTimeMillis()
     ): List<ChannelWithEpg> {
         val normalizedQuery = searchQuery.trim().lowercase()
@@ -128,6 +142,7 @@ object ChannelIndexEngine {
                 if (numericQuery != null) {
                     channel.channelNumber.toString().contains(normalizedQuery)
                 } else {
+                    val notHidden = channel.id !in hiddenChannelIds
                     val langMatches = matchesLanguage(channel, languageFilter, includeMultiAudio)
                     val ftaMatches = !freeToAirOnly || channel.isFreeToAir
                     val categoryMatches = when (categoryFilter) {
@@ -139,15 +154,21 @@ object ChannelIndexEngine {
                         channel.name.lowercase().contains(normalizedQuery) ||
                         channel.channelNumber.toString().contains(normalizedQuery)
 
-                    langMatches && ftaMatches && categoryMatches && textMatches
+                    notHidden && langMatches && ftaMatches && categoryMatches && textMatches
                 }
             }
             .toList()
 
-        val finalPool = if (groupLanguagesTogether && numericQuery == null) {
+        val grouped = if (groupLanguagesTogether && numericQuery == null) {
             groupDuplicateChannels(filtered, languageFilter)
         } else {
             filtered
+        }
+
+        val finalPool = if (customChannelOrder.isNotEmpty() && numericQuery == null) {
+            applyCustomOrder(grouped, customChannelOrder)
+        } else {
+            grouped
         }
 
         return finalPool.map { channel ->
@@ -167,10 +188,12 @@ object ChannelIndexEngine {
         languageFilter: AppLanguage,
         freeToAirOnly: Boolean,
         groupLanguagesTogether: Boolean = true,
-        includeMultiAudio: Boolean = false
+        includeMultiAudio: Boolean = false,
+        hiddenChannelIds: Set<String> = emptySet()
     ): Map<ChannelCategory, Int> {
         val rawScoped = allChannels.filter { channel ->
-            matchesLanguage(channel, languageFilter, includeMultiAudio) &&
+            channel.id !in hiddenChannelIds &&
+                matchesLanguage(channel, languageFilter, includeMultiAudio) &&
                 (!freeToAirOnly || channel.isFreeToAir)
         }
         val scoped = if (groupLanguagesTogether) {

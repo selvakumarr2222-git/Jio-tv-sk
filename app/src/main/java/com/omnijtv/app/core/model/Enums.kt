@@ -16,6 +16,13 @@ enum class ChannelSourceType(val label: String) {
 }
 
 @Serializable
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System Default"),
+    DARK("Dark"),
+    LIGHT("Light")
+}
+
+@Serializable
 enum class VideoQuality(
     val label: String,
     val shortBadge: String,

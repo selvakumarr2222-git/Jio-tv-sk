@@ -111,4 +111,23 @@ class ChannelIndexEngineTest {
         assertEquals("dk_ta", grouped.first().id)
         assertTrue(grouped.first().availableAudioLanguages.containsAll(listOf("hi", "ta", "en")))
     }
+
+    @Test
+    fun `hidden channels are excluded and custom channel order is applied consistently`() {
+        val result = ChannelIndexEngine.filterChannels(
+            allChannels = channels,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.ALL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            groupLanguagesTogether = false,
+            hiddenChannelIds = setOf("jtv_aaj_tak_hd"),
+            customChannelOrder = listOf("jtv_times_now", "jtv_sun_tv_hd")
+        )
+        assertEquals(3, result.size)
+        assertEquals("jtv_times_now", result[0].channel.id)
+        assertEquals("jtv_sun_tv_hd", result[1].channel.id)
+        assertEquals("jtv_sun_news", result[2].channel.id)
+        assertFalse(result.any { it.channel.id == "jtv_aaj_tak_hd" })
+    }
 }

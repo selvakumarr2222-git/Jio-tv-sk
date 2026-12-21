@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Icon
@@ -55,6 +56,7 @@ fun ClassicListUi(
     showEpg: Boolean,
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    onManageChannel: (Channel) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -159,7 +161,18 @@ fun ClassicListUi(
                                     imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                     contentDescription = if (channel.isFavorite) "Remove favorite" else "Add favorite",
                                     tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onManageChannel(channel) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Reorder or remove channel",
+                                    tint = OmniColors.TextMuted,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }

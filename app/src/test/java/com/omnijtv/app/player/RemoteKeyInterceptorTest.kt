@@ -82,4 +82,17 @@ class RemoteKeyInterceptorTest {
         )
         assertEquals(RemoteAction.None, digit)
     }
+
+    @Test
+    fun `yellow remote button triggers last channel recall in fullscreen player`() {
+        val yellow = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_PROG_YELLOW,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false
+        )
+        assertEquals(RemoteAction.RecallLastChannel, yellow)
+    }
 }
