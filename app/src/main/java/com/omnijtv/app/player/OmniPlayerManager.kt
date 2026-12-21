@@ -18,6 +18,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -97,7 +99,24 @@ class OmniPlayerManager(private val context: Context) {
         }
         trackSelector = selector
 
-        val renderersFactory = DefaultRenderersFactory(context).apply {
+        audioEnhancer.updateSettings(
+            voiceBoost = preferences.voiceEnhancementEnabled,
+            volumeLevelling = preferences.volumeLevellingEnabled
+        )
+
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf(audioEnhancer.audioProcessor))
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }.apply {
             setEnableDecoderFallback(true)
             setExtensionRendererMode(
                 if (preferences.preferHardwareDecoding) {
@@ -203,6 +222,10 @@ class OmniPlayerManager(private val context: Context) {
         retryJob?.cancel()
 
         val player = getOrCreatePlayer(preferences)
+        audioEnhancer.updateSettings(
+            voiceBoost = preferences.voiceEnhancementEnabled,
+            volumeLevelling = preferences.volumeLevellingEnabled
+        )
         _playbackState.update {
             it.copy(
                 isBuffering = true,
