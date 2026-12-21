@@ -231,8 +231,9 @@ fun PlayerScreen(
                     Text(
                         text = playbackState.errorMessage,
                         color = OmniColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(17f)
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = scaledSp(15f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(

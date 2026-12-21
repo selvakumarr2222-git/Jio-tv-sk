@@ -484,6 +484,7 @@ fun OnboardingWizardScreen(
                 }
             }
 
+            val canContinue = step != 1 || (isJioLoggedIn && jioChannelsLoaded && !isSourceBusy)
             Button(
                 onClick = {
                     if (step < totalSteps) {
@@ -492,12 +493,15 @@ fun OnboardingWizardScreen(
                         onComplete(selectedLanguage, selectedQuality, audioPriority)
                     }
                 },
-                enabled = !(step == 1 && isSourceBusy),
+                enabled = canContinue,
                 modifier = Modifier.height(52.dp),
                 shape = RoundedCornerShape(50),
+                border = if (!canContinue) BorderStroke(1.dp, OmniColors.BorderSubtle) else null,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = OmniColors.PrimaryGold,
-                    contentColor = OmniColors.OnPrimaryGold
+                    contentColor = OmniColors.OnPrimaryGold,
+                    disabledContainerColor = OmniColors.SurfaceElevated,
+                    disabledContentColor = OmniColors.TextMuted
                 )
             ) {
                 Text(

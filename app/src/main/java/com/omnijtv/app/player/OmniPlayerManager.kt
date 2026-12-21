@@ -30,6 +30,7 @@ import com.omnijtv.app.core.model.BufferProfile
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
+import com.omnijtv.app.server.EmbeddedJioTvGoService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -487,19 +488,23 @@ class OmniPlayerManager(private val context: Context) {
             val errorDetail = buildErrorDetail(error)
             val channel = currentChannel
             val isDrmError = error.errorCodeName.contains("DRM", ignoreCase = true)
+            val httpStatus = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            val isHttpServerFailure = httpStatus != null && (httpStatus >= 500 || httpStatus == 404)
             val isMpdChannel = channel != null &&
                 (channel.mimeType == MimeTypes.APPLICATION_MPD ||
                     channel.streamUrl.contains("/live/mpd/", ignoreCase = true))
 
             // Smart recovery for Widevine DRM channels (e.g., Sun TV / Star / Sony):
-            // 1. First DRM failure -> retry with Widevine L3 security level
-            // 2. Next failure on /live/mpd/<id> -> fallback to HLS /live/<id>.m3u8
+            // - On actual DRM error -> try Widevine L3 security level first, then HLS fallback
+            // - On HTTP 500 / 404 on /live/mpd/<id> -> skip L3 (won't fix server error) and try HLS fallback immediately
             val recoveryNote = when {
-                channel != null && isMpdChannel && !useWidevineL3Fallback && (isDrmError || attempt == 1) -> {
+                channel != null && isMpdChannel && isDrmError && !useWidevineL3Fallback -> {
                     useWidevineL3Fallback = true
                     "Trying Widevine L3 mode..."
                 }
-                channel != null && isMpdChannel && !useHlsFallback && buildHlsFallbackUrl(channel.streamUrl) != null -> {
+                channel != null && isMpdChannel && !useHlsFallback &&
+                    (isHttpServerFailure || isDrmError || attempt >= 1) &&
+                    buildHlsFallbackUrl(channel.streamUrl) != null -> {
                     useHlsFallback = true
                     "Trying HLS fallback..."
                 }
@@ -537,13 +542,44 @@ class OmniPlayerManager(private val context: Context) {
 
     private fun buildErrorDetail(error: PlaybackException): String {
         val cause = error.cause
-        val httpHint = if (cause is HttpDataSource.InvalidResponseCodeException) {
-            val suffix = if (cause.responseCode == 403) " (try turning off VPN if geo-blocked)" else ""
-            "HTTP ${cause.responseCode}$suffix"
+        return if (cause is HttpDataSource.InvalidResponseCodeException) {
+            val code = cause.responseCode
+            val rawBody = runCatching {
+                String(cause.responseBody, Charsets.UTF_8)
+                    .replace(Regex("<[^>]*>"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }.getOrDefault("")
+            val serverTail = if (rawBody.isBlank() && code >= 500) {
+                EmbeddedJioTvGoService.logTail.value
+                    .lines()
+                    .lastOrNull {
+                        it.contains("err", ignoreCase = true) ||
+                            it.contains("500", ignoreCase = true) ||
+                            it.contains("fail", ignoreCase = true) ||
+                            it.contains("no mpd", ignoreCase = true)
+                    }
+                    ?.trim()
+                    .orEmpty()
+            } else {
+                ""
+            }
+            val snippet = (rawBody.ifBlank { serverTail }).take(140)
+            val hint = when (code) {
+                403 -> " (try turning off VPN if geo-blocked)"
+                500 -> " (server error — if using a VPN, try turning it off)"
+                else -> ""
+            }
+            if (snippet.isNotBlank()) {
+                "HTTP $code$hint\n$snippet"
+            } else {
+                "HTTP $code$hint"
+            }
         } else {
-            cause?.message?.take(120).orEmpty()
+            val msg = cause?.message?.take(120).orEmpty()
+            val friendlyCode = error.errorCodeName.replace("ERROR_CODE_", "").replace('_', ' ')
+            if (msg.isNotBlank()) "$friendlyCode\n$msg" else friendlyCode
         }
-        return if (httpHint.isNotBlank()) "${error.errorCodeName}: $httpHint" else error.errorCodeName
     }
 
     private fun formatAudioLabel(format: Format, lang: String, index: Int): String {
