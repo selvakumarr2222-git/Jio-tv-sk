@@ -18,6 +18,7 @@ import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
 import com.omnijtv.app.data.local.PreferencesRepository
+import com.omnijtv.app.data.local.SettingsBackupManager
 import com.omnijtv.app.data.remote.ApiResult
 import com.omnijtv.app.data.remote.EpgSyncManager
 import com.omnijtv.app.data.remote.JioTvGoClient
@@ -1098,6 +1099,25 @@ class MainViewModel(
 
     fun clearStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun exportSettingsJson(): String = SettingsBackupManager.exportToJson(preferences.value)
+
+    fun importSettingsJson(rawJson: String) {
+        viewModelScope.launch {
+            SettingsBackupManager.parseBackupJson(rawJson)
+                .onSuccess { payload ->
+                    preferencesRepository.applyBackup(payload)
+                    _statusMessage.value = "Settings imported successfully!"
+                }
+                .onFailure { err ->
+                    _statusMessage.value = "Could not import settings: ${err.message ?: "invalid file"}"
+                }
+        }
+    }
+
+    fun notifyStatus(message: String) {
+        _statusMessage.value = message
     }
 
     // endregion

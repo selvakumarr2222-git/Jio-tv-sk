@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -120,6 +121,78 @@ fun AppNavigationDock(
                 verticalLayout = isBottomDock,
                 onClick = onOpenSettings,
                 modifier = if (isBottomDock) Modifier.weight(1f) else Modifier
+            )
+        }
+    }
+}
+
+/**
+ * Sleek left-side vertical navigation rail for Android TV & Tablets.
+ * Keeps widescreen vertical space free for channels while giving effortless D-pad & thumb reach.
+ */
+@Composable
+fun AppNavigationRail(
+    activeTab: DockTab,
+    onSelectLiveTv: () -> Unit,
+    onSelectGuide: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(96.dp),
+        color = OmniColors.Surface,
+        border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 10.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Omni\nJTV",
+                color = OmniColors.PrimaryGold,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = scaledSp(16f),
+                lineHeight = scaledSp(18f)
+            )
+            Spacer(Modifier.height(10.dp))
+            DockItem(
+                label = "Live TV",
+                icon = Icons.Rounded.LiveTv,
+                selected = activeTab == DockTab.LIVE_TV,
+                verticalLayout = true,
+                onClick = onSelectLiveTv,
+                modifier = Modifier.fillMaxWidth()
+            )
+            DockItem(
+                label = "Guide",
+                icon = Icons.Rounded.CalendarViewDay,
+                selected = activeTab == DockTab.GUIDE,
+                verticalLayout = true,
+                onClick = onSelectGuide,
+                modifier = Modifier.fillMaxWidth()
+            )
+            DockItem(
+                label = "Search",
+                icon = Icons.Rounded.Search,
+                selected = activeTab == DockTab.SEARCH,
+                verticalLayout = true,
+                onClick = onOpenSearch,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.weight(1f))
+            DockItem(
+                label = "Settings",
+                icon = Icons.Rounded.Settings,
+                selected = activeTab == DockTab.SETTINGS,
+                verticalLayout = true,
+                onClick = onOpenSettings,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

@@ -199,6 +199,40 @@ class PreferencesRepository(private val context: Context) {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
 
+    suspend fun applyBackup(payload: SettingsBackupPayload) {
+        update { prefs ->
+            prefs[Keys.APP_LANGUAGE] = payload.appLanguage.name
+            prefs[Keys.UI_MODE] = payload.uiMode.name
+            prefs[Keys.THEME_MODE] = payload.themeMode.name
+            prefs[Keys.ACCESSIBILITY_SCALE] = payload.accessibilityScale.name
+            prefs[Keys.DEFAULT_QUALITY] = payload.defaultQuality.name
+            prefs[Keys.AUDIO_PRIORITY] = payload.audioPriorityOrder.joinToString(",")
+            prefs[Keys.ASPECT_RATIO] = payload.aspectRatioMode.name
+            prefs[Keys.PREFER_HW_DECODE] = payload.preferHardwareDecoding
+            prefs[Keys.BUFFER_PROFILE] = payload.bufferProfile.name
+            prefs[Keys.MAX_RETRY_COUNT] = payload.maxRetryCount.coerceIn(0, 15)
+            prefs[Keys.REMOTE_DPAD_MODE] = payload.remoteDpadMode.name
+            prefs[Keys.INVERT_DIRECTION] = payload.invertChannelDirection
+            prefs[Keys.SHOW_EPG] = payload.showEpg
+            prefs[Keys.FTA_ONLY] = payload.freeToAirOnly
+            prefs[Keys.GROUP_LANGUAGES_TOGETHER] = payload.groupLanguagesTogether
+            prefs[Keys.INCLUDE_MULTI_AUDIO_IN_FILTER] = payload.includeMultiAudioInFilter
+            prefs[Keys.AUTO_PLAY_LAST] = payload.autoPlayLastChannel
+            prefs[Keys.LAUNCH_ON_BOOT] = payload.launchOnBoot
+            prefs[Keys.VOICE_ENHANCEMENT] = payload.voiceEnhancementEnabled
+            prefs[Keys.VOLUME_LEVELLING] = payload.volumeLevellingEnabled
+            prefs[Keys.HIDDEN_CHANNEL_IDS] = payload.hiddenChannelIds.joinToString("\n")
+            prefs[Keys.CUSTOM_CHANNEL_ORDER] = payload.customChannelOrder.joinToString("\n")
+            prefs[Keys.CUSTOM_CHANNEL_NUMBERS] = payload.customChannelNumbers.entries
+                .filter { (_, num) -> num > 0 }
+                .joinToString("\n") { (id, num) -> "$id=$num" }
+        }
+        context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(BOOT_PREFS_KEY_LAUNCH, payload.launchOnBoot)
+            .apply()
+    }
+
     companion object {
         const val BOOT_PREFS_NAME = "omni_jtv_boot"
         const val BOOT_PREFS_KEY_LAUNCH = "launch_on_boot"

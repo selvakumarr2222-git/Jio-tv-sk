@@ -108,13 +108,21 @@ fun OmniGridUi(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
-                        ChannelNumberPill(
-                            number = channel.channelNumber,
-                            highlighted = channel.id == activeChannelId,
-                            compact = isCompactPhone
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.Start,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            ChannelNumberPill(
+                                number = channel.channelNumber,
+                                highlighted = channel.id == activeChannelId,
+                                compact = isCompactPhone
+                            )
+                            channel.qualityBadge?.let {
+                                QualityBadgePill(it)
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { onToggleFavorite(channel) },
@@ -164,11 +172,7 @@ fun OmniGridUi(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(2.dp))
-                    channel.qualityBadge?.let {
-                        QualityBadgePill(it)
-                        Spacer(Modifier.height(if (isCompactPhone) 2.dp else 4.dp))
-                    }
+                    Spacer(Modifier.height(if (isCompactPhone) 3.dp else 4.dp))
 
                     if (showEpg && item.currentProgram != null) {
                         Text(

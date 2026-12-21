@@ -110,6 +110,10 @@ fun SettingsScreen(
     onRestoreAllHiddenChannels: () -> Unit,
     onResetCustomOrder: () -> Unit,
     onResetAllCustomNumbers: () -> Unit = {},
+    onSaveSettingsBackup: () -> Unit = {},
+    onShareSettingsBackup: () -> Unit = {},
+    onImportSettingsBackupFile: () -> Unit = {},
+    onImportSettingsBackupJson: (String) -> Unit = {},
     onSetBufferProfile: (BufferProfile) -> Unit,
     onSetMaxRetryCount: (Int) -> Unit,
     onSetAudioPriority: (List<String>) -> Unit,
@@ -120,6 +124,8 @@ fun SettingsScreen(
     val isTv = LocalIsTv.current
     var showM3uDialog by remember { mutableStateOf(false) }
     var m3uDraft by remember { mutableStateOf("") }
+    var showImportJsonDialog by remember { mutableStateOf(false) }
+    var importJsonDraft by remember { mutableStateOf("") }
     var serverUrlInput by remember(preferences.jiotvGoServerUrl) {
         mutableStateOf(preferences.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL })
     }
@@ -770,7 +776,105 @@ fun SettingsScreen(
                     }
                 }
             }
+            // 8. Backup & Share Settings (excludes Jio login/phone number)
+            item {
+                SettingsSectionCard(title = "Backup & Share") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = onSaveSettingsBackup,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("Save File", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = onShareSettingsBackup,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.PrimaryGold),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("Share", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = onImportSettingsBackupFile,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("Import File", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = { showImportJsonDialog = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("Paste JSON", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                    }
+                    Text(
+                        text = "Excludes Jio login & phone number for safe sharing.",
+                        color = OmniColors.TextMuted,
+                        fontSize = scaledSp(11.5f)
+                    )
+                }
+            }
         }
+    }
+
+    if (showImportJsonDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportJsonDialog = false },
+            containerColor = OmniColors.Surface,
+            title = {
+                Text("Import Settings JSON", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                OutlinedTextField(
+                    value = importJsonDraft,
+                    onValueChange = { importJsonDraft = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                    placeholder = { Text("Paste shared Omni JTV settings JSON...") }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportSettingsBackupJson(importJsonDraft)
+                        importJsonDraft = ""
+                        showImportJsonDialog = false
+                    },
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OmniColors.PrimaryGold,
+                        contentColor = OmniColors.OnPrimaryGold
+                    )
+                ) {
+                    Text("Import", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showImportJsonDialog = false },
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text("Cancel", color = OmniColors.TextPrimary)
+                }
+            }
+        )
     }
 
     if (showM3uDialog) {

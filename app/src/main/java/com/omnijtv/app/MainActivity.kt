@@ -2,6 +2,7 @@ package com.omnijtv.app
 
 import android.app.PictureInPictureParams
 import android.app.UiModeManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
@@ -12,8 +13,10 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -103,6 +106,38 @@ class MainActivity : ComponentActivity() {
             val classicListState = rememberLazyListState()
             val omniGridState = rememberLazyGridState()
             val guideListState = rememberLazyListState()
+
+            val saveBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                if (uri != null) {
+                    runCatching {
+                        val jsonText = viewModel.exportSettingsJson()
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(jsonText.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
+                    }.onSuccess {
+                        viewModel.notifyStatus("Settings backup saved!")
+                    }.onFailure { err ->
+                        viewModel.notifyStatus("Could not save settings: ${err.message ?: "storage error"}")
+                    }
+                }
+            }
+
+            val importBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    runCatching {
+                        contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    }.onSuccess { raw ->
+                        viewModel.importSettingsJson(raw)
+                    }.onFailure { err ->
+                        viewModel.notifyStatus("Could not read file: ${err.message ?: "storage error"}")
+                    }
+                }
+            }
 
             BackHandler(
                 enabled = isSearchDialogOpen ||
@@ -297,6 +332,28 @@ class MainActivity : ComponentActivity() {
                                     onRestoreAllHiddenChannels = viewModel::restoreAllHiddenChannels,
                                     onResetCustomOrder = viewModel::resetCustomChannelOrder,
                                     onResetAllCustomNumbers = viewModel::resetAllCustomChannelNumbers,
+                                    onSaveSettingsBackup = {
+                                        runCatching { saveBackupLauncher.launch("omni_jtv_settings.json") }
+                                            .onFailure { viewModel.notifyStatus("No file picker available on this device. Use Share or Paste JSON instead.") }
+                                    },
+                                    onShareSettingsBackup = {
+                                        val jsonText = viewModel.exportSettingsJson()
+                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, "Omni JTV Settings Backup")
+                                            putExtra(Intent.EXTRA_TEXT, jsonText)
+                                        }
+                                        runCatching {
+                                            startActivity(Intent.createChooser(sendIntent, "Share Omni JTV Settings"))
+                                        }.onFailure {
+                                            viewModel.notifyStatus("No share app available on this device.")
+                                        }
+                                    },
+                                    onImportSettingsBackupFile = {
+                                        runCatching { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                                            .onFailure { viewModel.notifyStatus("No file picker available on this device. Use Paste JSON instead.") }
+                                    },
+                                    onImportSettingsBackupJson = viewModel::importSettingsJson,
                                     onSetBufferProfile = viewModel::setBufferProfile,
                                     onSetMaxRetryCount = viewModel::setMaxRetryCount,
                                     onSetAudioPriority = viewModel::setAudioPriority,

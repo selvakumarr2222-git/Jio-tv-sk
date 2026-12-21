@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.ViewList
@@ -60,6 +59,7 @@ import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.server.EmbeddedServerState
 import com.omnijtv.app.ui.components.AppNavigationDock
+import com.omnijtv.app.ui.components.AppNavigationRail
 import com.omnijtv.app.ui.components.ChannelManageDialog
 import com.omnijtv.app.ui.components.DockTab
 import com.omnijtv.app.ui.theme.LocalIsTablet
@@ -87,7 +87,7 @@ fun HomeScreen(
     onSelectCategory: (ChannelCategory) -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit,
     onToggleUiMode: () -> Unit,
-    onOpenDialpad: () -> Unit,
+    onOpenDialpad: () -> Unit = {},
     onRefreshEpg: () -> Unit = {},
     onRequestChannelEpg: (Channel, Int) -> Unit = { _, _ -> },
     onMoveChannelDelta: (Channel, Int) -> Unit = { _, _ -> },
@@ -112,60 +112,44 @@ fun HomeScreen(
             .fillMaxSize()
             .background(OmniColors.Background)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Adaptive Top Header Bar (with TOP dock on Tablets & Android TV)
-            Surface(
-                color = OmniColors.Surface,
-                tonalElevation = 2.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = if (isTv) 28.dp else 14.dp,
-                            vertical = 10.dp
-                        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Left vertical navigation rail on Tablets & Android TV
+            if (!isCompactPhone) {
+                AppNavigationRail(
+                    activeTab = activeTab,
+                    onSelectLiveTv = onSelectLiveTv,
+                    onSelectGuide = onSelectGuide,
+                    onOpenSearch = onOpenSearch,
+                    onOpenSettings = onOpenSettings
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                // Slim Header Bar (NO Dial # button on any device — Search handles both name & #!)
+                Surface(
+                    color = OmniColors.Surface,
+                    tonalElevation = 2.dp
                 ) {
-                    if (isCompactPhone) {
-                        // Phone: Brand + Language + Dial # + View Mode (dock lives cleanly at bottom)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Omni JTV",
-                                color = OmniColors.PrimaryGold,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = scaledSp(21f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (isTv) 22.dp else 14.dp,
+                                vertical = 10.dp
                             )
+                    ) {
+                        if (isCompactPhone) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Button(
-                                    onClick = onOpenDialpad,
-                                    shape = RoundedCornerShape(50),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = OmniColors.PrimaryGold,
-                                        contentColor = OmniColors.OnPrimaryGold
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Dialpad,
-                                        contentDescription = "Dial channel number"
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = "Dial #",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = scaledSp(13f),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
+                                Text(
+                                    text = "Omni JTV",
+                                    color = OmniColors.PrimaryGold,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = scaledSp(21f)
+                                )
                                 if (activeTab == DockTab.LIVE_TV) {
                                     IconButton(onClick = onToggleUiMode) {
                                         Icon(
@@ -180,8 +164,10 @@ fun HomeScreen(
                                     }
                                 }
                             }
+                            Spacer(Modifier.height(6.dp))
                         }
-                        Spacer(Modifier.height(6.dp))
+
+                        // Unified Language + Category Chips (+ View Mode toggle on Tablet/TV)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -194,7 +180,6 @@ fun HomeScreen(
                                 onSelectLanguage = onChangeLanguage
                             )
                             if (activeTab == DockTab.LIVE_TV) {
-                                // Category pills live inline right next to the language chip on phones
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.weight(1f)
@@ -226,274 +211,181 @@ fun HomeScreen(
                                         }
                                     }
                                 }
+                            } else {
+                                Spacer(Modifier.weight(1f))
                             }
-                        }
-                    } else {
-                        // Tablet & Android TV: Brand + Centered 4-item TOP Dock + Language + Dial # + View Mode
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(
-                                    text = "Omni JTV",
-                                    color = OmniColors.PrimaryGold,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = scaledSp(22f)
-                                )
-                                LanguageDropdownPill(
-                                    selectedLanguage = preferences.appLanguage,
-                                    expanded = languageMenuExpanded,
-                                    onExpandChange = { languageMenuExpanded = it },
-                                    onSelectLanguage = onChangeLanguage
-                                )
-                            }
-
-                            AppNavigationDock(
-                                activeTab = activeTab,
-                                isBottomDock = false,
-                                onSelectLiveTv = onSelectLiveTv,
-                                onSelectGuide = onSelectGuide,
-                                onOpenSearch = onOpenSearch,
-                                onOpenSettings = onOpenSettings
-                            )
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Button(
-                                    onClick = onOpenDialpad,
-                                    shape = RoundedCornerShape(50),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = OmniColors.PrimaryGold,
-                                        contentColor = OmniColors.OnPrimaryGold
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Dialpad, contentDescription = "Dial channel number")
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Dial #",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = scaledSp(13.5f),
-                                        maxLines = 1,
-                                        softWrap = false
+                            if (!isCompactPhone && activeTab == DockTab.LIVE_TV) {
+                                IconButton(onClick = onToggleUiMode) {
+                                    Icon(
+                                        imageVector = if (preferences.uiMode == UiMode.OMNI) {
+                                            Icons.Rounded.ViewList
+                                        } else {
+                                            Icons.Rounded.GridView
+                                        },
+                                        contentDescription = "Switch Omni or Classic UI",
+                                        tint = OmniColors.TextPrimary
                                     )
                                 }
-                                if (activeTab == DockTab.LIVE_TV) {
-                                    IconButton(onClick = onToggleUiMode) {
-                                        Icon(
-                                            imageVector = if (preferences.uiMode == UiMode.OMNI) {
-                                                Icons.Rounded.ViewList
-                                            } else {
-                                                Icons.Rounded.GridView
-                                            },
-                                            contentDescription = "Switch Omni or Classic UI",
-                                            tint = OmniColors.TextPrimary
-                                        )
-                                    }
-                                }
                             }
                         }
 
-                        if (activeTab == DockTab.LIVE_TV) {
-                            Spacer(Modifier.height(8.dp))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(ChannelCategory.entries, key = { it.name }) { category ->
-                                    val count = homeState.categoryCounts[category] ?: 0
-                                    if (count > 0 || category == ChannelCategory.ALL || category == ChannelCategory.FAVORITES) {
-                                        val selected = homeState.selectedCategory == category
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = { onSelectCategory(category) },
-                                            shape = RoundedCornerShape(50),
-                                            label = {
-                                                Text(
-                                                    text = "${category.label} ($count)",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = scaledSp(13f),
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = OmniColors.PrimaryGold,
-                                                selectedLabelColor = OmniColors.OnPrimaryGold,
-                                                containerColor = OmniColors.SurfaceElevated,
-                                                labelColor = OmniColors.TextPrimary
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Subtle banner only when running demo streams
-                    if (preferences.channelSourceType == ChannelSourceType.DEMO) {
-                        val (bannerText, actionLabel, accentColor) = when (embeddedServerState) {
-                            is EmbeddedServerState.Running -> Triple(
-                                "Built-in JioTV Go ready • Tap to sign in with your Jio number",
-                                "SIGN IN",
-                                OmniColors.PrimaryGold
-                            )
-                            is EmbeddedServerState.Starting -> Triple(
-                                "Starting built-in JioTV Go server...",
-                                "STATUS",
-                                OmniColors.PrimaryGold
-                            )
-                            is EmbeddedServerState.Error -> Triple(
-                                "Built-in server needs attention • Tap to check",
-                                "CHECK",
-                                OmniColors.DangerRed
-                            )
-                            EmbeddedServerState.Stopped -> Triple(
-                                "Demo streams active • Tap to sign in with Jio",
-                                "LOGIN",
-                                OmniColors.PrimaryGold
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(
-                                    onClick = if (embeddedServerState is EmbeddedServerState.Error) {
-                                        onOpenSettings
-                                    } else {
-                                        onOpenJioLogin
-                                    }
-                                ),
-                            shape = RoundedCornerShape(12.dp),
-                            color = accentColor.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, accentColor)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = bannerText,
-                                    color = OmniColors.TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = scaledSp(12f),
-                                    modifier = Modifier.weight(1f)
+                        // Subtle banner only when running demo streams
+                        if (preferences.channelSourceType == ChannelSourceType.DEMO) {
+                            val (bannerText, actionLabel, accentColor) = when (embeddedServerState) {
+                                is EmbeddedServerState.Running -> Triple(
+                                    "Built-in JioTV Go ready • Tap to sign in with your Jio number",
+                                    "SIGN IN",
+                                    OmniColors.PrimaryGold
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = actionLabel,
-                                    color = accentColor,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = scaledSp(12f)
+                                is EmbeddedServerState.Starting -> Triple(
+                                    "Starting built-in JioTV Go server...",
+                                    "STATUS",
+                                    OmniColors.PrimaryGold
+                                )
+                                is EmbeddedServerState.Error -> Triple(
+                                    "Built-in server needs attention • Tap to check",
+                                    "CHECK",
+                                    OmniColors.DangerRed
+                                )
+                                EmbeddedServerState.Stopped -> Triple(
+                                    "Demo streams active • Tap to sign in with Jio",
+                                    "LOGIN",
+                                    OmniColors.PrimaryGold
                                 )
                             }
-                        }
-                    }
-                }
-            }
-
-            // Main Content Area (Live TV <-> Guide smooth cross-fade)
-            AnimatedContent(
-                targetState = activeTab,
-                transitionSpec = {
-                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
-                },
-                modifier = Modifier.weight(1f),
-                label = "homeTabTransition"
-            ) { tab ->
-                when (tab) {
-                    DockTab.GUIDE -> {
-                        GuideScreen(
-                            channels = homeState.displayedChannels,
-                            activeChannelId = activeChannel?.id,
-                            preferences = preferences,
-                            isEpgSyncing = isEpgSyncing,
-                            epgStatusMessage = epgStatusMessage,
-                            onSelectChannel = onSelectChannel,
-                            onRefreshEpg = onRefreshEpg,
-                            onRequestChannelEpg = onRequestChannelEpg,
-                            listState = guideListState
-                        )
-                    }
-                    else -> {
-                        if (homeState.displayedChannels.isEmpty()) {
-                            Box(
+                            Spacer(Modifier.height(6.dp))
+                            Surface(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(32.dp),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .clickable(
+                                        onClick = if (embeddedServerState is EmbeddedServerState.Error) {
+                                            onOpenSettings
+                                        } else {
+                                            onOpenJioLogin
+                                        }
+                                    ),
+                                shape = RoundedCornerShape(12.dp),
+                                color = accentColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accentColor)
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = "No channels match the current filter.",
+                                        text = bannerText,
                                         color = OmniColors.TextPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = scaledSp(19f)
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = scaledSp(12f),
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    Spacer(Modifier.height(10.dp))
+                                    Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "Tap Search to find any channel across all languages, or switch to All Languages.",
-                                        color = OmniColors.TextSecondary,
-                                        fontSize = scaledSp(14.5f)
+                                        text = actionLabel,
+                                        color = accentColor,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = scaledSp(12f)
                                     )
-                                    Spacer(Modifier.height(16.dp))
-                                    Button(
-                                        onClick = { onChangeLanguage(AppLanguage.ALL) },
-                                        shape = RoundedCornerShape(50),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = OmniColors.PrimaryGold,
-                                            contentColor = OmniColors.OnPrimaryGold
-                                        )
-                                    ) {
-                                        Text("Show All Languages", fontWeight = FontWeight.Bold)
-                                    }
                                 }
-                            }
-                        } else {
-                            when (preferences.uiMode) {
-                                UiMode.OMNI -> OmniGridUi(
-                                    channels = homeState.displayedChannels,
-                                    activeChannelId = activeChannel?.id,
-                                    showEpg = preferences.showEpg,
-                                    onChannelClick = onSelectChannel,
-                                    onToggleFavorite = onToggleFavorite,
-                                    onManageChannel = { managingChannel = it },
-                                    gridState = omniGridState
-                                )
-                                UiMode.CLASSIC -> ClassicListUi(
-                                    channels = homeState.displayedChannels,
-                                    activeChannelId = activeChannel?.id,
-                                    showEpg = preferences.showEpg,
-                                    onChannelClick = onSelectChannel,
-                                    onToggleFavorite = onToggleFavorite,
-                                    onManageChannel = { managingChannel = it },
-                                    onRequestChannelEpg = { ch -> onRequestChannelEpg(ch, 0) },
-                                    listState = classicListState
-                                )
                             }
                         }
                     }
                 }
-            }
 
-            // Phone-only BOTTOM floating dock
-            if (isCompactPhone) {
-                AppNavigationDock(
-                    activeTab = activeTab,
-                    isBottomDock = true,
-                    onSelectLiveTv = onSelectLiveTv,
-                    onSelectGuide = onSelectGuide,
-                    onOpenSearch = onOpenSearch,
-                    onOpenSettings = onOpenSettings
-                )
+                // Main Content Area (Live TV <-> Guide smooth cross-fade)
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    modifier = Modifier.weight(1f),
+                    label = "homeTabTransition"
+                ) { tab ->
+                    when (tab) {
+                        DockTab.GUIDE -> {
+                            GuideScreen(
+                                channels = homeState.displayedChannels,
+                                activeChannelId = activeChannel?.id,
+                                preferences = preferences,
+                                isEpgSyncing = isEpgSyncing,
+                                epgStatusMessage = epgStatusMessage,
+                                onSelectChannel = onSelectChannel,
+                                onRefreshEpg = onRefreshEpg,
+                                onRequestChannelEpg = onRequestChannelEpg,
+                                listState = guideListState
+                            )
+                        }
+                        else -> {
+                            if (homeState.displayedChannels.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "No channels match the current filter.",
+                                            color = OmniColors.TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = scaledSp(19f)
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            text = "Tap Search to find any channel across all languages, or switch to All Languages.",
+                                            color = OmniColors.TextSecondary,
+                                            fontSize = scaledSp(14.5f)
+                                        )
+                                        Spacer(Modifier.height(16.dp))
+                                        Button(
+                                            onClick = { onChangeLanguage(AppLanguage.ALL) },
+                                            shape = RoundedCornerShape(50),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = OmniColors.PrimaryGold,
+                                                contentColor = OmniColors.OnPrimaryGold
+                                            )
+                                        ) {
+                                            Text("Show All Languages", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            } else {
+                                when (preferences.uiMode) {
+                                    UiMode.OMNI -> OmniGridUi(
+                                        channels = homeState.displayedChannels,
+                                        activeChannelId = activeChannel?.id,
+                                        showEpg = preferences.showEpg,
+                                        onChannelClick = onSelectChannel,
+                                        onToggleFavorite = onToggleFavorite,
+                                        onManageChannel = { managingChannel = it },
+                                        gridState = omniGridState
+                                    )
+                                    UiMode.CLASSIC -> ClassicListUi(
+                                        channels = homeState.displayedChannels,
+                                        activeChannelId = activeChannel?.id,
+                                        showEpg = preferences.showEpg,
+                                        onChannelClick = onSelectChannel,
+                                        onToggleFavorite = onToggleFavorite,
+                                        onManageChannel = { managingChannel = it },
+                                        onRequestChannelEpg = { ch -> onRequestChannelEpg(ch, 0) },
+                                        listState = classicListState
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Phone-only BOTTOM floating dock
+                if (isCompactPhone) {
+                    AppNavigationDock(
+                        activeTab = activeTab,
+                        isBottomDock = true,
+                        onSelectLiveTv = onSelectLiveTv,
+                        onSelectGuide = onSelectGuide,
+                        onOpenSearch = onOpenSearch,
+                        onOpenSettings = onOpenSettings
+                    )
+                }
             }
         }
 
