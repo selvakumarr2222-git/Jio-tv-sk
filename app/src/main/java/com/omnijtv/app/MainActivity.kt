@@ -91,6 +91,8 @@ class MainActivity : ComponentActivity() {
             val quickDrawerOpen by viewModel.quickChannelDrawerOpen.collectAsStateWithLifecycle()
             val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
             val isSourceBusy by viewModel.isSourceBusy.collectAsStateWithLifecycle()
+            val syncedChannelCount by viewModel.syncedChannelCount.collectAsStateWithLifecycle()
+            val jioChannelsLoaded by viewModel.jioChannelsLoaded.collectAsStateWithLifecycle()
             val isEpgSyncing by viewModel.isEpgSyncing.collectAsStateWithLifecycle()
             val epgStatusMessage by viewModel.epgStatusMessage.collectAsStateWithLifecycle()
             val isSearchDialogOpen by viewModel.isSearchDialogOpen.collectAsStateWithLifecycle()
@@ -158,6 +160,8 @@ class MainActivity : ComponentActivity() {
                                     serverUrl = preferences.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL },
                                     isJioLoggedIn = preferences.isJioLoggedIn,
                                     jioPhoneLast4 = preferences.jioPhoneLast4,
+                                    jioChannelsLoaded = jioChannelsLoaded,
+                                    syncedChannelCount = syncedChannelCount,
                                     embeddedServerState = embeddedServerState,
                                     isSourceBusy = isSourceBusy,
                                     otpSentForNumber = otpSentForNumber,

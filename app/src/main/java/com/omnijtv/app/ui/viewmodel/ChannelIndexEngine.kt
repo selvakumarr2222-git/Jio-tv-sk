@@ -172,13 +172,14 @@ object ChannelIndexEngine {
         }
 
         return finalPool.map { channel ->
-            val programs = epgByChannel[channel.id].orEmpty()
+            val programs = epgByChannel[channel.id].orEmpty().sortedBy { it.startTimeMs }
             val current = programs.firstOrNull { it.isAiringAt(nowMs) }
             val next = programs.firstOrNull { it.startTimeMs > nowMs }
             ChannelWithEpg(
                 channel = channel,
                 currentProgram = current,
-                nextProgram = next
+                nextProgram = next,
+                dayPrograms = programs
             )
         }
     }

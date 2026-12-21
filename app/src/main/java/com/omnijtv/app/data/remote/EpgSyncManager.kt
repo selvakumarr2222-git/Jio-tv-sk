@@ -68,14 +68,16 @@ object EpgSyncManager {
     suspend fun fetchChannelJsonEpg(
         serverUrl: String,
         channelId: String,
-        streamUrl: String = ""
+        streamUrl: String = "",
+        dayOffset: Int = 0
     ): ApiResult<List<EpgProgram>> = withContext(Dispatchers.IO) {
         val base = JioTvGoClient.normalizeServerUrl(serverUrl)
         val numericId = extractJioChannelId(channelId, streamUrl)
         if (base.isEmpty() || numericId.isEmpty()) {
             return@withContext ApiResult.Error("Invalid channel ID for live EPG.")
         }
-        when (val resp = JioTvGoClient.fetchUrlText("$base/epg/$numericId/0")) {
+        val safeOffset = dayOffset.coerceIn(0, 7)
+        when (val resp = JioTvGoClient.fetchUrlText("$base/epg/$numericId/$safeOffset")) {
             is ApiResult.Success -> {
                 val parsed = parseChannelEpgJson(resp.data, channelId)
                 ApiResult.Success(parsed)
@@ -124,8 +126,8 @@ object EpgSyncManager {
 
         val dateFormat = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US)
         val dateFormatNoTz = SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
-        val minKeepMs = nowMs - 2 * 60 * 60 * 1000L   // 2 hours ago
-        val maxKeepMs = nowMs + 24 * 60 * 60 * 1000L  // next 24 hours
+        val minKeepMs = nowMs - 6 * 60 * 60 * 1000L   // 6 hours ago (full current day)
+        val maxKeepMs = nowMs + 36 * 60 * 60 * 1000L  // next 36 hours (Today + Tomorrow)
 
         val programs = mutableListOf<EpgProgram>()
         var inProgramme = false

@@ -49,7 +49,8 @@ data class EpgProgram(
 data class ChannelWithEpg(
     val channel: Channel,
     val currentProgram: EpgProgram? = null,
-    val nextProgram: EpgProgram? = null
+    val nextProgram: EpgProgram? = null,
+    val dayPrograms: List<EpgProgram> = emptyList()
 )
 
 data class UserPreferences(

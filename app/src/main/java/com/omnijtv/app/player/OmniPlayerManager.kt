@@ -18,6 +18,10 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -63,6 +67,8 @@ class OmniPlayerManager(private val context: Context) {
     private var currentPreferences: UserPreferences = UserPreferences()
     private var currentChannel: Channel? = null
     private var retryJob: Job? = null
+    private var useWidevineL3Fallback = false
+    private var useHlsFallback = false
     val audioEnhancer = AudioEnhancerManager()
 
     private val _playbackState = MutableStateFlow(PlaybackUiState())
@@ -107,9 +113,33 @@ class OmniPlayerManager(private val context: Context) {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(httpDataSourceFactory)
+            .setDrmSessionManagerProvider { mediaItem ->
+                val drmConfig = mediaItem.localConfiguration?.drmConfiguration
+                if (drmConfig == null) {
+                    DefaultDrmSessionManagerProvider().get(mediaItem)
+                } else {
+                    val licenseUrl = drmConfig.licenseUri?.toString().orEmpty()
+                    val drmCallback = HttpMediaDrmCallback(licenseUrl, httpDataSourceFactory).apply {
+                        drmConfig.licenseRequestHeaders.forEach { (k, v) ->
+                            setKeyRequestProperty(k, v)
+                        }
+                    }
+                    val forceL3 = useWidevineL3Fallback && drmConfig.scheme == C.WIDEVINE_UUID
+                    DefaultDrmSessionManager.Builder()
+                        .setUuidAndExoMediaDrmProvider(drmConfig.scheme) { uuid ->
+                            val drm = FrameworkMediaDrm.newInstance(uuid)
+                            if (forceL3) {
+                                runCatching { drm.setPropertyString("securityLevel", "L3") }
+                            }
+                            drm
+                        }
+                        .setMultiSession(drmConfig.multiSession)
+                        .build(drmCallback)
+                }
+            }
 
         return ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -167,6 +197,8 @@ class OmniPlayerManager(private val context: Context) {
     fun playChannel(channel: Channel, preferences: UserPreferences) {
         currentPreferences = preferences
         currentChannel = channel
+        useWidevineL3Fallback = false
+        useHlsFallback = false
         retryJob?.cancel()
 
         val player = getOrCreatePlayer(preferences)
@@ -200,13 +232,21 @@ class OmniPlayerManager(private val context: Context) {
     }
 
     private fun buildMediaItem(channel: Channel): MediaItem {
+        val rawUrl = if (useHlsFallback) {
+            buildHlsFallbackUrl(channel.streamUrl) ?: channel.streamUrl
+        } else {
+            channel.streamUrl
+        }
+        val (cleanStreamUrl, _) = splitUrlAndPipeHeaders(rawUrl)
+
         val builder = MediaItem.Builder()
-            .setUri(Uri.parse(channel.streamUrl))
+            .setUri(Uri.parse(cleanStreamUrl))
             .setMediaId(channel.id)
 
-        val urlLower = channel.streamUrl.lowercase()
+        val urlLower = cleanStreamUrl.lowercase()
         val resolvedMime = when {
-            channel.mimeType.isNotBlank() -> channel.mimeType
+            useHlsFallback && urlLower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
+            channel.mimeType.isNotBlank() && !useHlsFallback -> channel.mimeType
             urlLower.contains("/live/mpd/") || urlLower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
             urlLower.contains(".m3u8") || urlLower.contains("/live/") || urlLower.contains("/render.m3u8") ->
                 MimeTypes.APPLICATION_M3U8
@@ -216,16 +256,52 @@ class OmniPlayerManager(private val context: Context) {
             builder.setMimeType(resolvedMime)
         }
 
-        if (channel.drmLicenseUrl.isNotBlank() &&
-            (channel.drmLicenseType.contains("widevine", ignoreCase = true) || resolvedMime == MimeTypes.APPLICATION_MPD)
-        ) {
-            val drmConfig = MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
-                .setLicenseUri(channel.drmLicenseUrl)
-                .build()
-            builder.setDrmConfiguration(drmConfig)
+        if (!useHlsFallback && channel.drmLicenseUrl.isNotBlank()) {
+            val (cleanLicenseUrl, licenseHeaders) = splitUrlAndPipeHeaders(channel.drmLicenseUrl)
+            val drmUuid = when {
+                channel.drmLicenseType.contains("clearkey", ignoreCase = true) -> C.CLEARKEY_UUID
+                channel.drmLicenseType.contains("widevine", ignoreCase = true) ||
+                    resolvedMime == MimeTypes.APPLICATION_MPD -> C.WIDEVINE_UUID
+                else -> null
+            }
+            if (drmUuid != null && cleanLicenseUrl.isNotBlank()) {
+                val drmBuilder = MediaItem.DrmConfiguration.Builder(drmUuid)
+                    .setLicenseUri(cleanLicenseUrl)
+                    .setForceDefaultLicenseUri(true)
+                    .setMultiSession(true)
+                if (licenseHeaders.isNotEmpty()) {
+                    drmBuilder.setLicenseRequestHeaders(licenseHeaders)
+                }
+                builder.setDrmConfiguration(drmBuilder.build())
+            }
         }
 
         return builder.build()
+    }
+
+    private fun buildHlsFallbackUrl(streamUrl: String): String? {
+        val mpdRegex = Regex("""^(https?://[^/]+)/live/mpd/([0-9]+)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
+        val match = mpdRegex.find(streamUrl.substringBefore('|')) ?: return null
+        return "${match.groupValues[1]}/live/${match.groupValues[2]}.m3u8"
+    }
+
+    private fun splitUrlAndPipeHeaders(raw: String): Pair<String, Map<String, String>> {
+        val idx = raw.indexOf('|')
+        if (idx < 0) return raw.trim() to emptyMap()
+        val url = raw.substring(0, idx).trim()
+        val headerPart = raw.substring(idx + 1).trim()
+        val headers = mutableMapOf<String, String>()
+        headerPart.split('&').forEach { pair ->
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val k = pair.substring(0, eq).trim()
+                val v = runCatching {
+                    java.net.URLDecoder.decode(pair.substring(eq + 1).trim(), "UTF-8")
+                }.getOrDefault(pair.substring(eq + 1).trim())
+                if (k.isNotEmpty() && v.isNotEmpty()) headers[k] = v
+            }
+        }
+        return url to headers
     }
 
     fun setSessionQualityOverride(quality: VideoQuality?) {
@@ -409,21 +485,42 @@ class OmniPlayerManager(private val context: Context) {
             val attempt = _playbackState.value.retryAttempt + 1
             val maxRetries = currentPreferences.maxRetryCount
             val errorDetail = buildErrorDetail(error)
-            if (attempt <= maxRetries && currentChannel != null) {
+            val channel = currentChannel
+            val isDrmError = error.errorCodeName.contains("DRM", ignoreCase = true)
+            val isMpdChannel = channel != null &&
+                (channel.mimeType == MimeTypes.APPLICATION_MPD ||
+                    channel.streamUrl.contains("/live/mpd/", ignoreCase = true))
+
+            // Smart recovery for Widevine DRM channels (e.g., Sun TV / Star / Sony):
+            // 1. First DRM failure -> retry with Widevine L3 security level
+            // 2. Next failure on /live/mpd/<id> -> fallback to HLS /live/<id>.m3u8
+            val recoveryNote = when {
+                channel != null && isMpdChannel && !useWidevineL3Fallback && (isDrmError || attempt == 1) -> {
+                    useWidevineL3Fallback = true
+                    "Trying Widevine L3 mode..."
+                }
+                channel != null && isMpdChannel && !useHlsFallback && buildHlsFallbackUrl(channel.streamUrl) != null -> {
+                    useHlsFallback = true
+                    "Trying HLS fallback..."
+                }
+                else -> "Reconnecting ($attempt/$maxRetries)..."
+            }
+
+            if (attempt <= maxRetries && channel != null) {
                 _playbackState.update {
                     it.copy(
                         isBuffering = true,
                         retryAttempt = attempt,
-                        errorMessage = "Reconnecting ($attempt/$maxRetries)...\n$errorDetail"
+                        errorMessage = "$recoveryNote\n$errorDetail"
                     )
                 }
                 retryJob?.cancel()
                 retryJob = scope.launch {
-                    val backoffMs = (attempt * 1_500L).coerceAtMost(6_000L)
+                    val backoffMs = (attempt * 1_200L).coerceAtMost(5_000L)
                     delay(backoffMs)
                     val player = exoPlayer ?: return@launch
-                    val channel = currentChannel ?: return@launch
-                    player.setMediaItem(buildMediaItem(channel))
+                    val ch = currentChannel ?: return@launch
+                    player.setMediaItem(buildMediaItem(ch))
                     player.prepare()
                     player.playWhenReady = true
                 }

@@ -65,7 +65,8 @@ object M3uParser {
                     val isHd = is4k || meta.name.contains("HD", ignoreCase = true)
 
                     val resolvedMime = when {
-                        pendingManifestType == "mpd" || line.contains("/live/mpd/", true) || line.contains(".mpd", true) ->
+                        pendingManifestType == "mpd" || pendingManifestType == "dash" ||
+                            line.contains("/live/mpd/", true) || line.contains(".mpd", true) ->
                             "application/dash+xml"
                         pendingManifestType == "hls" || line.contains(".m3u8", true) || line.contains("/live/", true) ->
                             "application/x-mpegURL"

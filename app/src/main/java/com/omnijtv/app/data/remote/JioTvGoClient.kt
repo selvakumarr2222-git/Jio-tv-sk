@@ -74,9 +74,18 @@ object JioTvGoClient {
         }
 
     suspend fun fetchJioTvGoPlaylist(serverUrl: String): ApiResult<String> {
-        val base = normalizeServerUrl(serverUrl)
+        val base = JioTvGoClient.normalizeServerUrl(serverUrl)
         if (base.isEmpty()) return ApiResult.Error("Enter your JioTV Go server URL first.")
-        return fetchUrlText("$base/channels?type=m3u&c=split")
+        val primary = fetchUrlText("$base/channels?type=m3u&c=split")
+        if (primary is ApiResult.Success && primary.data.contains("#EXTINF", ignoreCase = true)) {
+            return primary
+        }
+        val fallback = fetchUrlText("$base/playlist.m3u")
+        return if (fallback is ApiResult.Success && fallback.data.contains("#EXTINF", ignoreCase = true)) {
+            fallback
+        } else {
+            primary
+        }
     }
 
     suspend fun fetchUrlText(rawUrl: String): ApiResult<String> = withContext(Dispatchers.IO) {

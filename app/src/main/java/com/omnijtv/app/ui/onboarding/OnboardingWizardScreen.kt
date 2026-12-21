@@ -61,6 +61,8 @@ fun OnboardingWizardScreen(
     serverUrl: String,
     isJioLoggedIn: Boolean,
     jioPhoneLast4: String,
+    jioChannelsLoaded: Boolean = false,
+    syncedChannelCount: Int = 0,
     embeddedServerState: EmbeddedServerState,
     isSourceBusy: Boolean,
     otpSentForNumber: String?,
@@ -185,14 +187,18 @@ fun OnboardingWizardScreen(
                                         tint = OmniColors.PrimaryGold
                                     )
                                     Text(
-                                        text = if (jioPhoneLast4.isNotEmpty()) {
-                                            "Signed in with Jio number ending in ••••$jioPhoneLast4"
-                                        } else {
-                                            "Jio account connected!"
+                                        text = when {
+                                            jioChannelsLoaded && syncedChannelCount > 0 ->
+                                                "Ready! Signed in (••••$jioPhoneLast4) • Loaded $syncedChannelCount live channels"
+                                            isSourceBusy ->
+                                                "Signed in! Loading your live channels..."
+                                            jioPhoneLast4.isNotEmpty() ->
+                                                "Signed in (••••$jioPhoneLast4) — tap Sync Existing Login if channels aren't loaded yet"
+                                            else -> "Jio account connected!"
                                         },
                                         color = OmniColors.TextPrimary,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = scaledSp(15f)
+                                        fontSize = scaledSp(14.5f)
                                     )
                                 }
                             }
@@ -486,6 +492,7 @@ fun OnboardingWizardScreen(
                         onComplete(selectedLanguage, selectedQuality, audioPriority)
                     }
                 },
+                enabled = !(step == 1 && isSourceBusy),
                 modifier = Modifier.height(52.dp),
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(

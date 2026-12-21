@@ -89,7 +89,7 @@ fun HomeScreen(
     onToggleUiMode: () -> Unit,
     onOpenDialpad: () -> Unit,
     onRefreshEpg: () -> Unit = {},
-    onRequestChannelEpg: (Channel) -> Unit = {},
+    onRequestChannelEpg: (Channel, Int) -> Unit = { _, _ -> },
     onMoveChannelDelta: (Channel, Int) -> Unit = { _, _ -> },
     onMoveChannelToPosition: (Channel, Int) -> Unit = { _, _ -> },
     onHideChannel: (Channel) -> Unit = {},
@@ -471,7 +471,7 @@ fun HomeScreen(
                                     onChannelClick = onSelectChannel,
                                     onToggleFavorite = onToggleFavorite,
                                     onManageChannel = { managingChannel = it },
-                                    onRequestChannelEpg = onRequestChannelEpg,
+                                    onRequestChannelEpg = { ch -> onRequestChannelEpg(ch, 0) },
                                     listState = classicListState
                                 )
                             }

@@ -131,6 +131,7 @@ class EmbeddedJioTvGoService : Service() {
                     environment()["HOME"] = filesDir.absolutePath
                     environment()["JIOTV_PATH_PREFIX"] = filesDir.absolutePath
                     environment()["JIOTV_EPG"] = "true"
+                    environment()["JIOTV_DRM"] = "true"
                     environment()["JIOTV_LOG_TO_STDOUT"] = "true"
                 }
 
