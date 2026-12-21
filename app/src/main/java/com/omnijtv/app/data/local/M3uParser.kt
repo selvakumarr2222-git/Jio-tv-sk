@@ -150,8 +150,11 @@ object M3uParser {
         }
         val panIndiaKidsMultiAudio = listOf(
             "hungama", "super hungama", "disney channel", "disney junior", "marvel hq",
-            "cartoon network", "pogo", "nickelodeon", "nick jr", "nick hd", "sonic", "sony yay",
-            "discovery kids"
+            "cartoon network", "pogo", "nickelodeon", "nick jr", "nick junior", "nick hd",
+            "nick", "sonic", "sony yay", "discovery kids"
+        )
+        val multiAudioSportsAndInfo = listOf(
+            "sony sports ten 4", "ten 4", "discovery channel", "animal planet", "history tv18"
         )
         val southMultiAudio = listOf(
             "etv bal bharat", "gubbare", "chutti"
@@ -163,6 +166,11 @@ object M3uParser {
         when {
             !hasExplicitRegionalName && panIndiaKidsMultiAudio.any { n.contains(it) } -> {
                 listOf("en", "hi", "ta", "te", "ml", "kn", "bn", "mr").forEach {
+                    if (it !in base) base.add(it)
+                }
+            }
+            !hasExplicitRegionalName && multiAudioSportsAndInfo.any { n.contains(it) } -> {
+                listOf("en", "hi", "ta", "te", "ml", "kn").forEach {
                     if (it !in base) base.add(it)
                 }
             }

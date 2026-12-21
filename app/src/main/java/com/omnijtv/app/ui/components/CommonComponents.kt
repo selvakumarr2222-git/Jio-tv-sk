@@ -81,7 +81,7 @@ fun FocusableCard(
     val bgColor by animateColorAsState(
         targetValue = when {
             isFocused -> focusedColor
-            isSelected -> focusedColor.copy(alpha = 0.85f)
+            isSelected -> focusedColor
             else -> containerColor
         },
         animationSpec = tween(durationMillis = 160),
@@ -187,6 +187,7 @@ fun ChannelLogoBox(
 fun ChannelNumberPill(
     number: Int,
     highlighted: Boolean = false,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -200,10 +201,13 @@ fun ChannelNumberPill(
     ) {
         Text(
             text = number.toString(),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 7.dp else 10.dp,
+                vertical = if (compact) 1.5.dp else 3.dp
+            ),
             color = if (highlighted) OmniColors.OnPrimaryGold else OmniColors.PrimaryGold,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = scaledSp(14f),
+            fontSize = scaledSp(if (compact) 11f else 14f),
             maxLines = 1,
             softWrap = false
         )

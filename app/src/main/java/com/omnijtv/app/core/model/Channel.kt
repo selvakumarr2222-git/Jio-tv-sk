@@ -76,7 +76,7 @@ data class UserPreferences(
     val isJioLoggedIn: Boolean = false,
     val jioPhoneLast4: String = "",
     val groupLanguagesTogether: Boolean = true,
-    val includeMultiAudioInFilter: Boolean = false,
+    val includeMultiAudioInFilter: Boolean = true,
     val launchOnBoot: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val voiceEnhancementEnabled: Boolean = false,

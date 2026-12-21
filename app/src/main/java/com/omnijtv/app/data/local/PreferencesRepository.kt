@@ -87,7 +87,7 @@ class PreferencesRepository(private val context: Context) {
             isJioLoggedIn = prefs[Keys.IS_JIO_LOGGED_IN] ?: false,
             jioPhoneLast4 = prefs[Keys.JIO_PHONE_LAST4].orEmpty(),
             groupLanguagesTogether = prefs[Keys.GROUP_LANGUAGES_TOGETHER] ?: true,
-            includeMultiAudioInFilter = prefs[Keys.INCLUDE_MULTI_AUDIO_IN_FILTER] ?: false,
+            includeMultiAudioInFilter = prefs[Keys.INCLUDE_MULTI_AUDIO_IN_FILTER] ?: true,
             launchOnBoot = prefs[Keys.LAUNCH_ON_BOOT] ?: false,
             themeMode = enumOrDefault(prefs[Keys.THEME_MODE], AppThemeMode.DARK),
             voiceEnhancementEnabled = prefs[Keys.VOICE_ENHANCEMENT] ?: false,

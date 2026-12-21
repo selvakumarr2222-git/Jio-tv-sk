@@ -59,10 +59,11 @@ fun OmniGridUi(
 ) {
     val isTv = LocalIsTv.current
     val isTablet = LocalIsTablet.current
+    val isCompactPhone = !isTv && !isTablet
     val columns = when {
         isTv -> 4
         isTablet -> 4
-        else -> 2
+        else -> 3
     }
 
     // Keep the last played channel scrolled into view when returning from the player
@@ -83,25 +84,25 @@ fun OmniGridUi(
         columns = GridCells.Fixed(columns),
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = if (isTv) 28.dp else 12.dp,
-            end = if (isTv) 28.dp else 12.dp,
+            start = if (isTv) 28.dp else 10.dp,
+            end = if (isTv) 28.dp else 10.dp,
             top = 8.dp,
             bottom = 24.dp
         ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 8.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactPhone) 8.dp else 12.dp)
     ) {
         items(channels, key = { it.channel.id }) { item ->
             val channel = item.channel
             FocusableCard(
                 onClick = { onChannelClick(channel) },
                 isSelected = channel.id == activeChannelId,
-                cornerRadius = 20.dp
+                cornerRadius = if (isCompactPhone) 16.dp else 20.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
+                        .padding(if (isCompactPhone) 8.dp else 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
@@ -111,76 +112,83 @@ fun OmniGridUi(
                     ) {
                         ChannelNumberPill(
                             number = channel.channelNumber,
-                            highlighted = channel.id == activeChannelId
+                            highlighted = channel.id == activeChannelId,
+                            compact = isCompactPhone
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { onToggleFavorite(channel) },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(if (isCompactPhone) 24.dp else 30.dp)
                             ) {
                                 Icon(
                                     imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                     contentDescription = "Favorite",
                                     tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(if (isCompactPhone) 15.dp else 19.dp)
                                 )
                             }
                             IconButton(
                                 onClick = { onManageChannel(channel) },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(if (isCompactPhone) 22.dp else 28.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.MoreVert,
                                     contentDescription = "Reorder or remove channel",
                                     tint = OmniColors.TextMuted,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(if (isCompactPhone) 15.dp else 18.dp)
                                 )
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(if (isCompactPhone) 4.dp else 6.dp))
                     ChannelLogoBox(
                         channel = channel,
-                        size = scaledDp(if (isTv) 80f else 68f)
+                        size = scaledDp(
+                            when {
+                                isTv -> 78f
+                                isTablet -> 68f
+                                else -> 48f
+                            }
+                        )
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(if (isCompactPhone) 6.dp else 10.dp))
 
                     Text(
                         text = channel.name,
                         color = OmniColors.TextPrimary,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(15.5f),
+                        fontSize = scaledSp(if (isCompactPhone) 12f else 15.5f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     channel.qualityBadge?.let {
                         QualityBadgePill(it)
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(if (isCompactPhone) 2.dp else 4.dp))
                     }
 
                     if (showEpg && item.currentProgram != null) {
                         Text(
                             text = item.currentProgram.title,
                             color = OmniColors.SecondaryCyan,
-                            fontSize = scaledSp(12f),
-                            maxLines = 2,
+                            fontSize = scaledSp(if (isCompactPhone) 10f else 12f),
+                            maxLines = if (isCompactPhone) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
                     } else {
                         val meta = if (channel.availableAudioLanguages.size > 1) {
-                            "${channel.category.label} • Multi-Audio"
+                            if (isCompactPhone) "Multi-Audio" else "${channel.category.label} • Multi-Audio"
                         } else {
-                            "${channel.language.displayName} • ${channel.category.label}"
+                            if (isCompactPhone) channel.category.label else "${channel.language.displayName} • ${channel.category.label}"
                         }
                         Text(
                             text = meta,
                             color = OmniColors.TextMuted,
-                            fontSize = scaledSp(11.5f),
+                            fontSize = scaledSp(if (isCompactPhone) 9.5f else 11.5f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

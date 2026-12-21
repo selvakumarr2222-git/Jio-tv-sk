@@ -591,8 +591,8 @@ fun SettingsScreen(
                         onCheckedChange = onSetGroupLanguagesTogether
                     )
                     ToggleSettingRow(
-                        title = "Include Multi-Audio Kids Feeds in Language Filter",
-                        subtitle = "Off keeps Tamil/Hindi/English strictly single-language; On also shows multi-audio kids networks",
+                        title = "Include Multi-Audio Channels (Kids, Sports, Info)",
+                        subtitle = "Shows multi-audio channels with your language audio (Cartoon Network, Nick, Disney, Hungama, Sony Sports Ten 4). English-only channels stay hidden.",
                         checked = preferences.includeMultiAudioInFilter,
                         onCheckedChange = onSetIncludeMultiAudioInFilter
                     )
