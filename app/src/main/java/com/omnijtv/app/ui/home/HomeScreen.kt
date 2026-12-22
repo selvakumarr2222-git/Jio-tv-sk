@@ -332,7 +332,16 @@ fun HomeScreen(
                             )
                         }
                         else -> {
-                            if (homeState.displayedChannels.isEmpty()) {
+                            if (!homeState.isInitialized) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        color = OmniColors.PrimaryGold
+                                    )
+                                }
+                            } else if (homeState.displayedChannels.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()

@@ -29,6 +29,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,7 +83,7 @@ fun OmniGridUi(
     val targetFocusRequester = remember { FocusRequester() }
 
     // Scroll to active/last-played channel and hand TV D-pad focus straight to it on open & Back
-    LaunchedEffect(focusRestoreTrigger, focusTargetId, channels.size) {
+    LaunchedEffect(focusRestoreTrigger, isTv, channels.isNotEmpty()) {
         if (focusTargetId == null) return@LaunchedEffect
         val targetIdx = channels.indexOfFirst { it.channel.id == focusTargetId }
         if (targetIdx >= 0) {
@@ -210,9 +211,12 @@ fun OmniGridUi(
                                 channel.qualityBadge?.let { QualityBadgePill(it) }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                // On TV, Green button toggles Favorite & Long-press OK opens options, so skip extra D-pad stops inside each tile!
                                 IconButton(
                                     onClick = { onToggleFavorite(channel) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .focusProperties { canFocus = !isTv }
                                 ) {
                                     Icon(
                                         imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -221,16 +225,18 @@ fun OmniGridUi(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onManageChannel(channel) },
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Channel options",
-                                        tint = OmniColors.TextMuted,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                if (!isTv) {
+                                    IconButton(
+                                        onClick = { onManageChannel(channel) },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Channel options",
+                                            tint = OmniColors.TextMuted,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

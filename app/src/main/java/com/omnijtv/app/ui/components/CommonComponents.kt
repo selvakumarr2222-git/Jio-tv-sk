@@ -1,17 +1,14 @@
 package com.omnijtv.app.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -52,7 +49,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.Channel
@@ -80,29 +78,20 @@ fun FocusableCard(
     var longPressConsumed by remember { mutableStateOf(false) }
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
-    // Apple tvOS-style GPU-only focus animation: silky 60fps on TV with zero layout/shadow churn
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.045f else 1.0f,
+    // Single lightweight GPU focus progress (1 animation instead of 3; zero duplicate focus node!)
+    val focusProgress by animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0f,
         animationSpec = spring(
-            dampingRatio = 0.86f,
+            dampingRatio = 0.9f,
             stiffness = Spring.StiffnessMediumLow
         ),
-        label = "tvScale"
+        label = "cardFocus"
     )
-    val bgColor by animateColorAsState(
-        targetValue = if (isFocused || isSelected) focusedColor else containerColor,
-        animationSpec = tween(durationMillis = 85),
-        label = "tvBg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> OmniColors.PrimaryGold
-            isSelected -> OmniColors.PrimaryGold.copy(alpha = 0.65f)
-            else -> OmniColors.BorderSubtle
-        },
-        animationSpec = tween(durationMillis = 85),
-        label = "tvBorder"
-    )
+    val scale = 1f + (0.045f * focusProgress)
+    val baseBg = if (isSelected) focusedColor else containerColor
+    val bgColor = lerp(baseBg, focusedColor, focusProgress)
+    val baseBorder = if (isSelected) OmniColors.PrimaryGold.copy(alpha = 0.65f) else OmniColors.BorderSubtle
+    val borderColor = lerp(baseBorder, OmniColors.PrimaryGold, focusProgress)
     val borderWidth = when {
         isFocused -> 3.dp
         isSelected -> 2.dp
@@ -120,7 +109,6 @@ fun FocusableCard(
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused?.invoke()
             }
-            .focusable()
             .onPreviewKeyEvent { ev ->
                 val isCenter = ev.key == Key.DirectionCenter ||
                     ev.key == Key.Enter ||
@@ -187,8 +175,32 @@ fun ChannelLogoBox(
             .padding(6.dp),
         contentAlignment = Alignment.Center
     ) {
-        var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
-        if (!logoLoaded) {
+        if (channel.logoUrl.isNotBlank()) {
+            val request = remember(channel.logoUrl) {
+                ImageRequest.Builder(context)
+                    .data(channel.logoUrl)
+                    .size(144)
+                    .crossfade(false)
+                    .build()
+            }
+            val painter = rememberAsyncImagePainter(model = request)
+            if (painter.state !is AsyncImagePainter.State.Success) {
+                Text(
+                    text = initials,
+                    color = OmniColors.Background.copy(alpha = 0.85f),
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = scaledSp(15.5f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            }
+            Image(
+                painter = painter,
+                contentDescription = channel.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
             Text(
                 text = initials,
                 color = OmniColors.Background.copy(alpha = 0.85f),
@@ -196,23 +208,6 @@ fun ChannelLogoBox(
                 fontSize = scaledSp(15.5f),
                 textAlign = TextAlign.Center,
                 maxLines = 1
-            )
-        }
-        if (channel.logoUrl.isNotBlank()) {
-            val request = remember(channel.logoUrl) {
-                ImageRequest.Builder(context)
-                    .data(channel.logoUrl)
-                    .size(160)
-                    .crossfade(false)
-                    .build()
-            }
-            AsyncImage(
-                model = request,
-                contentDescription = channel.name,
-                contentScale = ContentScale.Fit,
-                onSuccess = { logoLoaded = true },
-                onError = { logoLoaded = false },
-                modifier = Modifier.fillMaxSize()
             )
         }
     }

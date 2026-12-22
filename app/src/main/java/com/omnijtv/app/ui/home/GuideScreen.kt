@@ -64,6 +64,7 @@ import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledDp
 import com.omnijtv.app.ui.theme.scaledSp
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -202,11 +203,12 @@ fun GuideScreen(
                             .take(6)
                     }
 
-                    // Automatically fetch full-day live EPG for visible channels missing schedule
+                    // Automatically fetch full-day live EPG for visible channels after scroll settles
                     LaunchedEffect(channel.id, item.dayPrograms.size) {
                         if (item.dayPrograms.size <= 1 &&
                             preferences.channelSourceType == ChannelSourceType.JIOTV_GO
                         ) {
+                            delay(180)
                             onRequestChannelEpg(channel, 0)
                         }
                     }

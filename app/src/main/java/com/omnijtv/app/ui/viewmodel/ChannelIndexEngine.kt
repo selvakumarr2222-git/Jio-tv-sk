@@ -87,7 +87,7 @@ object ChannelIndexEngine {
             .sortedBy { it.channelNumber }
     }
 
-    private val explicitLanguageKeywords: List<Pair<String, AppLanguage?>> = listOf(
+    private val explicitLanguageMap: Map<String, AppLanguage?> = mapOf(
         "tamil" to AppLanguage.TAMIL,
         "telugu" to AppLanguage.TELUGU,
         "hindi" to AppLanguage.HINDI,
@@ -115,13 +115,18 @@ object ChannelIndexEngine {
         "sanskrit" to null
     )
 
+    // Pre-compiled ONCE at startup (zero per-channel Regex allocation!)
+    private val explicitLanguageRegex = Regex(
+        """\b(${explicitLanguageMap.keys.joinToString("|") { Regex.escape(it) }})\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun hasConflictingExplicitLanguage(channelName: String, target: AppLanguage): Boolean {
-        val lower = channelName.lowercase()
-        val matched = explicitLanguageKeywords.filter { (keyword, _) ->
-            Regex("""\b${Regex.escape(keyword)}\b""").containsMatchIn(lower)
+        val matches = explicitLanguageRegex.findAll(channelName).toList()
+        if (matches.isEmpty()) return false
+        return matches.none { match ->
+            explicitLanguageMap[match.value.lowercase()] == target
         }
-        if (matched.isEmpty()) return false
-        return matched.none { (_, lang) -> lang == target }
     }
 
     fun matchesLanguage(

@@ -32,7 +32,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,7 +80,7 @@ fun ClassicListUi(
     val targetFocusRequester = remember { FocusRequester() }
 
     // Scroll to active/last-played channel and hand TV D-pad focus straight to it on open & Back
-    LaunchedEffect(focusRestoreTrigger, focusTargetId, channels.size) {
+    LaunchedEffect(focusRestoreTrigger, isTv, channels.isNotEmpty()) {
         if (focusTargetId == null) return@LaunchedEffect
         val targetIdx = channels.indexOfFirst { it.channel.id == focusTargetId }
         if (targetIdx >= 0) {
@@ -115,6 +117,7 @@ fun ClassicListUi(
             val isTarget = channel.id == focusTargetId
             LaunchedEffect(channel.id, showEpg, item.currentProgram == null) {
                 if (showEpg && item.currentProgram == null) {
+                    delay(180)
                     onRequestChannelEpg(channel)
                 }
             }
@@ -187,7 +190,9 @@ fun ClassicListUi(
                             }
                             IconButton(
                                 onClick = { onToggleFavorite(channel) },
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .focusProperties { canFocus = !isTv }
                             ) {
                                 Icon(
                                     imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -196,16 +201,18 @@ fun ClassicListUi(
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
-                            IconButton(
-                                onClick = { onManageChannel(channel) },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Reorder or remove channel",
-                                    tint = OmniColors.TextMuted,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            if (!isTv) {
+                                IconButton(
+                                    onClick = { onManageChannel(channel) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Reorder or remove channel",
+                                        tint = OmniColors.TextMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
 

@@ -31,6 +31,7 @@ import com.omnijtv.app.player.PlaybackUiState
 import com.omnijtv.app.player.RemoteAction
 import com.omnijtv.app.player.RemoteKeyInterceptor
 import com.omnijtv.app.player.SubtitleTrackOption
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -88,15 +92,24 @@ class MainViewModel(
             initialValue = emptyList()
         )
 
+    private data class HomeFilterConfig(
+        val appLanguage: AppLanguage,
+        val freeToAirOnly: Boolean,
+        val groupLanguagesTogether: Boolean,
+        val includeMultiAudioInFilter: Boolean,
+        val hiddenChannelIds: Set<String>,
+        val customChannelOrder: List<String>,
+        val customCategoryChannelIds: Set<String>
+    )
+
     /**
      * Master channel pool with persistent user custom channel number overrides applied.
-     * Feeds the O(1) dialer, Home, Guide, Search, and Player uniformly.
+     * Only recalculates when raw channels or custom number overrides change (never on zap!).
      */
     private val allChannelsFlow: StateFlow<List<Channel>> = combine(
         rawChannelsFlow,
-        preferences
-    ) { channels, prefs ->
-        val overrides = prefs.customChannelNumbers
+        preferences.map { it.customChannelNumbers }.distinctUntilChanged()
+    ) { channels, overrides ->
         if (overrides.isEmpty()) {
             channels
         } else {
@@ -104,19 +117,20 @@ class MainViewModel(
                 .map { ch -> overrides[ch.id]?.let { ch.copy(channelNumber = it) } ?: ch }
                 .sortedBy { it.channelNumber }
         }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = emptyList()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
 
     /**
      * O(1) master lookup across ALL languages so channel dialing works regardless of UI filter.
      */
     val channelByNumber: StateFlow<Map<Int, Channel>> = allChannelsFlow
-        .combine(MutableStateFlow(Unit)) { channels, _ ->
-            ChannelIndexEngine.buildNumberLookupMap(channels)
-        }
+        .map { channels -> ChannelIndexEngine.buildNumberLookupMap(channels) }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -127,34 +141,46 @@ class MainViewModel(
     private val searchQuery = MutableStateFlow("")
     private val isInitialized = MutableStateFlow(false)
 
-    val homeUiState: StateFlow<HomeUiState> = combine(
-        allChannelsFlow,
-        channelRepository.observeAllEpg(),
-        preferences,
-        selectedCategory,
-        searchQuery
-    ) { allChannels, epgMap, prefs, category, query ->
-        val displayed = ChannelIndexEngine.filterChannels(
-            allChannels = allChannels,
-            epgByChannel = epgMap,
-            languageFilter = prefs.appLanguage,
-            categoryFilter = category,
+    private val filterConfigFlow = preferences.map { prefs ->
+        HomeFilterConfig(
+            appLanguage = prefs.appLanguage,
             freeToAirOnly = prefs.freeToAirOnly,
-            searchQuery = query,
             groupLanguagesTogether = prefs.groupLanguagesTogether,
-            includeMultiAudio = prefs.includeMultiAudioInFilter,
+            includeMultiAudioInFilter = prefs.includeMultiAudioInFilter,
             hiddenChannelIds = prefs.hiddenChannelIds,
             customChannelOrder = prefs.customChannelOrder,
             customCategoryChannelIds = prefs.customCategoryChannelIds
         )
+    }.distinctUntilChanged()
+
+    val homeUiState: StateFlow<HomeUiState> = combine(
+        allChannelsFlow,
+        channelRepository.observeAllEpg(),
+        filterConfigFlow,
+        selectedCategory,
+        searchQuery
+    ) { allChannels, epgMap, filterCfg, category, query ->
+        val displayed = ChannelIndexEngine.filterChannels(
+            allChannels = allChannels,
+            epgByChannel = epgMap,
+            languageFilter = filterCfg.appLanguage,
+            categoryFilter = category,
+            freeToAirOnly = filterCfg.freeToAirOnly,
+            searchQuery = query,
+            groupLanguagesTogether = filterCfg.groupLanguagesTogether,
+            includeMultiAudio = filterCfg.includeMultiAudioInFilter,
+            hiddenChannelIds = filterCfg.hiddenChannelIds,
+            customChannelOrder = filterCfg.customChannelOrder,
+            customCategoryChannelIds = filterCfg.customCategoryChannelIds
+        )
         val counts = ChannelIndexEngine.computeCategoryCounts(
             allChannels = allChannels,
-            languageFilter = prefs.appLanguage,
-            freeToAirOnly = prefs.freeToAirOnly,
-            groupLanguagesTogether = prefs.groupLanguagesTogether,
-            includeMultiAudio = prefs.includeMultiAudioInFilter,
-            hiddenChannelIds = prefs.hiddenChannelIds,
-            customCategoryChannelIds = prefs.customCategoryChannelIds
+            languageFilter = filterCfg.appLanguage,
+            freeToAirOnly = filterCfg.freeToAirOnly,
+            groupLanguagesTogether = filterCfg.groupLanguagesTogether,
+            includeMultiAudio = filterCfg.includeMultiAudioInFilter,
+            hiddenChannelIds = filterCfg.hiddenChannelIds,
+            customCategoryChannelIds = filterCfg.customCategoryChannelIds
         )
         HomeUiState(
             allChannels = allChannels,
@@ -164,11 +190,13 @@ class MainViewModel(
             searchQuery = query,
             isInitialized = isInitialized.value
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = HomeUiState()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = HomeUiState()
+        )
 
     val playbackState: StateFlow<PlaybackUiState> = playerManager.playbackState
 
