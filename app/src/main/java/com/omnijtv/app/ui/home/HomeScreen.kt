@@ -78,6 +78,7 @@ fun HomeScreen(
     embeddedServerState: EmbeddedServerState = EmbeddedServerState.Stopped,
     isEpgSyncing: Boolean = false,
     epgStatusMessage: String? = null,
+    focusRestoreTrigger: Int = 0,
     onSelectLiveTv: () -> Unit,
     onSelectGuide: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -85,6 +86,8 @@ fun HomeScreen(
     onOpenJioLogin: () -> Unit,
     onSelectChannel: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    onToggleMyList: (Channel) -> Unit = {},
+    onFocusedChannel: (Channel) -> Unit = {},
     onSelectCategory: (ChannelCategory) -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit,
     onToggleUiMode: () -> Unit,
@@ -196,7 +199,11 @@ fun HomeScreen(
                                 ) {
                                     items(ChannelCategory.entries, key = { it.name }) { category ->
                                         val count = homeState.categoryCounts[category] ?: 0
-                                        if (count > 0 || category == ChannelCategory.ALL || category == ChannelCategory.FAVORITES) {
+                                        if (count > 0 ||
+                                            category == ChannelCategory.ALL ||
+                                            category == ChannelCategory.FAVORITES ||
+                                            category == ChannelCategory.MY_LIST
+                                        ) {
                                             val selected = homeState.selectedCategory == category
                                             FilterChip(
                                                 selected = selected,
@@ -364,18 +371,22 @@ fun HomeScreen(
                                         channels = homeState.displayedChannels,
                                         activeChannelId = activeChannel?.id,
                                         showEpg = preferences.showEpg,
+                                        focusRestoreTrigger = focusRestoreTrigger,
                                         onChannelClick = onSelectChannel,
                                         onToggleFavorite = onToggleFavorite,
                                         onManageChannel = { managingChannel = it },
+                                        onFocusedChannel = onFocusedChannel,
                                         gridState = omniGridState
                                     )
                                     UiMode.CLASSIC -> ClassicListUi(
                                         channels = homeState.displayedChannels,
                                         activeChannelId = activeChannel?.id,
                                         showEpg = preferences.showEpg,
+                                        focusRestoreTrigger = focusRestoreTrigger,
                                         onChannelClick = onSelectChannel,
                                         onToggleFavorite = onToggleFavorite,
                                         onManageChannel = { managingChannel = it },
+                                        onFocusedChannel = onFocusedChannel,
                                         onRequestChannelEpg = { ch -> onRequestChannelEpg(ch, 0) },
                                         listState = classicListState
                                     )
@@ -406,11 +417,13 @@ fun HomeScreen(
                 channel = target,
                 allChannels = homeState.allChannels,
                 isCustomNumber = preferences.customChannelNumbers.containsKey(target.id),
+                isInMyList = target.id in preferences.customCategoryChannelIds,
                 currentPosition = (posIdx + 1).coerceAtLeast(1),
                 totalCount = homeState.displayedChannels.size.coerceAtLeast(1),
                 onSetChannelNumber = { newNum -> onSetChannelNumber(target, newNum) },
                 onSwapChannelNumbers = { other -> onSwapChannelNumbers(target, other) },
                 onResetChannelNumber = { onResetChannelNumber(target.id) },
+                onToggleMyList = { onToggleMyList(target) },
                 onMoveDelta = { delta -> onMoveChannelDelta(target, delta) },
                 onMoveToPosition = { pos -> onMoveChannelToPosition(target, pos) },
                 onHideChannel = { onHideChannel(target) },

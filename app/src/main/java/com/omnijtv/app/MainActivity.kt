@@ -30,7 +30,16 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -108,8 +117,12 @@ class MainActivity : ComponentActivity() {
             val isEpgSyncing by viewModel.isEpgSyncing.collectAsStateWithLifecycle()
             val epgStatusMessage by viewModel.epgStatusMessage.collectAsStateWithLifecycle()
             val isSearchDialogOpen by viewModel.isSearchDialogOpen.collectAsStateWithLifecycle()
+            val autoStartVoiceSearch by viewModel.autoStartVoiceSearch.collectAsStateWithLifecycle()
             val isJioLoginDialogOpen by viewModel.isJioLoginDialogOpen.collectAsStateWithLifecycle()
             val otpSentForNumber by viewModel.otpSentForNumber.collectAsStateWithLifecycle()
+            val homeFocusRestoreTrigger by viewModel.homeFocusRestoreTrigger.collectAsStateWithLifecycle()
+            val quickToastMessage by viewModel.quickToastMessage.collectAsStateWithLifecycle()
+            val isPlayerModalOpen by viewModel.isPlayerModalOpen.collectAsStateWithLifecycle()
             val embeddedServerState by EmbeddedJioTvGoService.state.collectAsStateWithLifecycle()
             val embeddedServerLog by EmbeddedJioTvGoService.logTail.collectAsStateWithLifecycle()
             val classicListState = rememberLazyListState()
@@ -154,6 +167,7 @@ class MainActivity : ComponentActivity() {
                     dialerState.isTvOsdVisible ||
                     dialerState.isTouchDialpadOpen ||
                     quickDrawerOpen ||
+                    isPlayerModalOpen ||
                     currentScreen == AppScreen.PLAYER ||
                     currentScreen == AppScreen.GUIDE ||
                     currentScreen == AppScreen.SETTINGS
@@ -163,6 +177,7 @@ class MainActivity : ComponentActivity() {
                     isJioLoginDialogOpen -> viewModel.dismissJioLoginDialog()
                     dialerState.isTvOsdVisible || dialerState.isTouchDialpadOpen -> viewModel.dismissDialer()
                     quickDrawerOpen -> viewModel.setQuickChannelDrawerOpen(false)
+                    isPlayerModalOpen -> Unit // Handled by PlayerScreen's own BackHandler
                     currentScreen == AppScreen.PLAYER && hudVisible && isTvDevice -> viewModel.hidePlayerHud()
                     currentScreen == AppScreen.PLAYER -> viewModel.exitPlayerToHome()
                     currentScreen == AppScreen.GUIDE -> viewModel.navigateTo(AppScreen.HOME)
@@ -258,13 +273,16 @@ class MainActivity : ComponentActivity() {
                                     embeddedServerState = embeddedServerState,
                                     isEpgSyncing = isEpgSyncing,
                                     epgStatusMessage = epgStatusMessage,
+                                    focusRestoreTrigger = homeFocusRestoreTrigger,
                                     onSelectLiveTv = { viewModel.navigateTo(AppScreen.HOME) },
                                     onSelectGuide = { viewModel.navigateTo(AppScreen.GUIDE) },
-                                    onOpenSearch = viewModel::openSearchDialog,
+                                    onOpenSearch = { viewModel.openSearchDialog(startVoice = false) },
                                     onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
                                     onOpenJioLogin = viewModel::openJioLoginDialog,
                                     onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
-                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onToggleFavorite = { viewModel.toggleFavorite(it, showToast = false) },
+                                    onToggleMyList = viewModel::toggleMyList,
+                                    onFocusedChannel = viewModel::setFocusedChannel,
                                     onSelectCategory = viewModel::selectCategory,
                                     onChangeLanguage = viewModel::setAppLanguage,
                                     onToggleUiMode = {
@@ -312,7 +330,7 @@ class MainActivity : ComponentActivity() {
                                 onKeepHudAlive = viewModel::showHudTemporarily,
                                 onStepChannel = viewModel::stepChannel,
                                 onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
-                                onToggleFavorite = viewModel::toggleFavorite,
+                                onToggleFavorite = { viewModel.toggleFavorite(it, showToast = true) },
                                 onTogglePlayPause = { viewModel.playerManager.togglePlayPause() },
                                 onRetry = { viewModel.playerManager.retryCurrentChannel() },
                                 onOpenDialpad = viewModel::openTouchDialpad,
@@ -328,7 +346,13 @@ class MainActivity : ComponentActivity() {
                                 previousChannel = previousChannel,
                                 onRecallLastChannel = { viewModel.recallLastChannel() },
                                 onToggleVoiceEnhancement = viewModel::setVoiceEnhancementEnabled,
-                                onToggleVolumeLevelling = viewModel::setVolumeLevellingEnabled
+                                onToggleVolumeLevelling = viewModel::setVolumeLevellingEnabled,
+                                onToggleMyList = viewModel::toggleMyList,
+                                onSetChannelNumber = viewModel::setCustomChannelNumber,
+                                onSwapChannelNumbers = viewModel::swapChannelNumbers,
+                                onResetChannelNumber = viewModel::resetChannelNumber,
+                                onModalOpenChange = viewModel::setPlayerModalOpen,
+                                onInputFocusChange = viewModel::setTextInputFocused
                             )
                         }
 
@@ -436,10 +460,39 @@ class MainActivity : ComponentActivity() {
                         ChannelSearchDialog(
                             allChannels = homeState.allChannels,
                             activeLanguageFilter = preferences.appLanguage,
+                            myListChannelIds = preferences.customCategoryChannelIds,
+                            autoStartVoice = autoStartVoiceSearch,
+                            onConsumeAutoStartVoice = viewModel::consumeAutoStartVoiceSearch,
+                            onToggleMyList = viewModel::toggleMyList,
                             onInputFocusChange = viewModel::setTextInputFocused,
                             onSelectChannel = { channel -> viewModel.tuneToChannel(channel, openPlayer = true) },
                             onDismiss = viewModel::dismissSearchDialog
                         )
+                    }
+
+                    // Transient quick-action pill (e.g., Green Favorite / My List confirmation)
+                    AnimatedVisibility(
+                        visible = quickToastMessage != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .safeDrawingPadding()
+                            .padding(top = 18.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.88f),
+                            border = BorderStroke(1.5.dp, OmniColors.PrimaryGold),
+                            shadowElevation = 10.dp
+                        ) {
+                            Text(
+                                text = quickToastMessage.orEmpty(),
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                            )
+                        }
                     }
 
                     if (isJioLoginDialogOpen) {

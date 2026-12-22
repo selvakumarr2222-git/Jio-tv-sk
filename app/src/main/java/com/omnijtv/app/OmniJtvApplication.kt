@@ -2,6 +2,10 @@ package com.omnijtv.app
 
 import android.app.Application
 import androidx.room.Room
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.omnijtv.app.data.local.PreferencesRepository
 import com.omnijtv.app.data.local.SeedDataLoader
 import com.omnijtv.app.data.local.db.OmniJtvDatabase
@@ -37,7 +41,7 @@ class AppContainer(application: Application) {
         OmniPlayerManager(application)
 }
 
-class OmniJtvApplication : Application() {
+class OmniJtvApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
@@ -45,4 +49,20 @@ class OmniJtvApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
     }
+
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .memoryCache {
+            MemoryCache.Builder(this)
+                .maxSizePercent(0.25)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("logo_cache"))
+                .maxSizeBytes(64L * 1024L * 1024L)
+                .build()
+        }
+        .respectCacheHeaders(false)
+        .crossfade(false)
+        .build()
 }

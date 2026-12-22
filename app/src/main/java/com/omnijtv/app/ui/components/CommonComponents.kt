@@ -7,9 +7,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +52,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.EpgProgram
@@ -55,10 +63,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FocusableCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onFocused: (() -> Unit)? = null,
     isSelected: Boolean = false,
     containerColor: Color = OmniColors.SurfaceElevated,
     focusedColor: Color = OmniColors.CardFocused,
@@ -66,22 +77,21 @@ fun FocusableCard(
     content: @Composable (isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    // Snappy GPU-only Apple tvOS focus animation (zero per-frame layout/shadow thrashing on TV!)
+    var longPressConsumed by remember { mutableStateOf(false) }
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+
+    // Apple tvOS-style GPU-only focus animation: silky 60fps on TV with zero layout/shadow churn
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.045f else 1.0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
+            dampingRatio = 0.86f,
+            stiffness = Spring.StiffnessMediumLow
         ),
         label = "tvScale"
     )
     val bgColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> focusedColor
-            isSelected -> focusedColor
-            else -> containerColor
-        },
-        animationSpec = tween(durationMillis = 100),
+        targetValue = if (isFocused || isSelected) focusedColor else containerColor,
+        animationSpec = tween(durationMillis = 85),
         label = "tvBg"
     )
     val borderColor by animateColorAsState(
@@ -90,7 +100,7 @@ fun FocusableCard(
             isSelected -> OmniColors.PrimaryGold.copy(alpha = 0.65f)
             else -> OmniColors.BorderSubtle
         },
-        animationSpec = tween(durationMillis = 100),
+        animationSpec = tween(durationMillis = 85),
         label = "tvBorder"
     )
     val borderWidth = when {
@@ -105,14 +115,45 @@ fun FocusableCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isFocused) 18f else 0f
-                shape = RoundedCornerShape(cornerRadius)
-                clip = false
             }
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) onFocused?.invoke()
+            }
             .focusable()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(cornerRadius),
+            .onPreviewKeyEvent { ev ->
+                val isCenter = ev.key == Key.DirectionCenter ||
+                    ev.key == Key.Enter ||
+                    ev.key == Key.NumPadEnter
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Menu && onLongClick != null) {
+                    onLongClick()
+                    true
+                } else if (isCenter && onLongClick != null) {
+                    val repeat = ev.nativeKeyEvent.repeatCount
+                    if (ev.type == KeyEventType.KeyDown && repeat >= 2 && !longPressConsumed) {
+                        longPressConsumed = true
+                        onLongClick()
+                        true
+                    } else if (ev.type == KeyEventType.KeyUp && longPressConsumed) {
+                        longPressConsumed = false
+                        true
+                    } else if (ev.type == KeyEventType.KeyDown && repeat > 0) {
+                        true
+                    } else {
+                        false
+                    }
+                } else if (ev.type == KeyEventType.KeyDown && isCenter && onLongClick == null) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        shape = shape,
         color = bgColor,
         border = BorderStroke(borderWidth, borderColor)
     ) {
@@ -126,6 +167,7 @@ fun ChannelLogoBox(
     size: Dp = 64.dp,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val initials = remember(channel.name) {
         channel.name
             .split(" ")
@@ -134,58 +176,44 @@ fun ChannelLogoBox(
             .joinToString("") { it.first().uppercaseChar().toString() }
             .ifEmpty { "TV" }
     }
+    val plateShape = remember { RoundedCornerShape(14.dp) }
 
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(plateShape)
             .background(OmniColors.LogoPlate)
-            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.22f), plateShape)
             .padding(6.dp),
         contentAlignment = Alignment.Center
     ) {
+        var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
+        if (!logoLoaded) {
+            Text(
+                text = initials,
+                color = OmniColors.Background.copy(alpha = 0.85f),
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = scaledSp(15.5f),
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+        }
         if (channel.logoUrl.isNotBlank()) {
-            SubcomposeAsyncImage(
-                model = channel.logoUrl,
+            val request = remember(channel.logoUrl) {
+                ImageRequest.Builder(context)
+                    .data(channel.logoUrl)
+                    .size(160)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = channel.name,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-                error = {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = initials,
-                            color = OmniColors.Background,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = scaledSp(16f),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
-                        )
-                    }
-                },
-                loading = {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = initials,
-                            color = OmniColors.Background.copy(alpha = 0.6f),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = scaledSp(15f),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
-                        )
-                    }
-                }
+                onSuccess = { logoLoaded = true },
+                onError = { logoLoaded = false },
+                modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = initials,
-                    color = OmniColors.Background,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(16f),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
-                )
-            }
         }
     }
 }

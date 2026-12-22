@@ -24,8 +24,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,16 +48,18 @@ import com.omnijtv.app.ui.theme.scaledSp
 
 /**
  * Simplified, large-tile grid layout inspired by JioTV Go's Omni UI.
- * Designed for effortless visual recognition by elderly viewers with bold focus borders.
+ * Tuned for fluent Apple TV-like scrolling, clear TV focus restoration, and full program titles.
  */
 @Composable
 fun OmniGridUi(
     channels: List<ChannelWithEpg>,
     activeChannelId: String?,
     showEpg: Boolean,
+    focusRestoreTrigger: Int = 0,
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onManageChannel: (Channel) -> Unit = {},
+    onFocusedChannel: (Channel) -> Unit = {},
     gridState: LazyGridState = rememberLazyGridState(),
     modifier: Modifier = Modifier
 ) {
@@ -66,15 +72,28 @@ fun OmniGridUi(
         else -> 3
     }
 
-    // Keep the last played channel scrolled into view when returning from the player
-    LaunchedEffect(activeChannelId, channels.size) {
-        if (activeChannelId != null) {
-            val targetIdx = channels.indexOfFirst { it.channel.id == activeChannelId }
-            if (targetIdx >= 0) {
-                val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                if (!visible) {
-                    gridState.scrollToItem(index = targetIdx, scrollOffset = -80)
-                }
+    val focusTargetId = remember(activeChannelId, channels) {
+        if (activeChannelId != null && channels.any { it.channel.id == activeChannelId }) {
+            activeChannelId
+        } else {
+            channels.firstOrNull()?.channel?.id
+        }
+    }
+    val targetFocusRequester = remember { FocusRequester() }
+
+    // Scroll to active/last-played channel and hand TV D-pad focus straight to it on open & Back
+    LaunchedEffect(focusRestoreTrigger, focusTargetId, channels.size) {
+        if (focusTargetId == null) return@LaunchedEffect
+        val targetIdx = channels.indexOfFirst { it.channel.id == focusTargetId }
+        if (targetIdx >= 0) {
+            val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+            if (!visible) {
+                gridState.scrollToItem(index = targetIdx, scrollOffset = -80)
+            }
+            if (isTv) {
+                withFrameNanos { }
+                withFrameNanos { }
+                runCatching { targetFocusRequester.requestFocus() }
             }
         }
     }
@@ -86,67 +105,133 @@ fun OmniGridUi(
         contentPadding = PaddingValues(
             start = if (isTv) 28.dp else 10.dp,
             end = if (isTv) 28.dp else 10.dp,
-            top = 8.dp,
-            bottom = 24.dp
+            top = 10.dp,
+            bottom = 28.dp
         ),
-        horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 8.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (isCompactPhone) 8.dp else 12.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 8.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactPhone) 8.dp else 14.dp)
     ) {
-        items(channels, key = { it.channel.id }) { item ->
+        items(
+            items = channels,
+            key = { it.channel.id },
+            contentType = { "omni_channel_tile" }
+        ) { item ->
             val channel = item.channel
+            val isTarget = channel.id == focusTargetId
+            val cardModifier = if (isTarget) {
+                Modifier.focusRequester(targetFocusRequester)
+            } else {
+                Modifier
+            }
             FocusableCard(
                 onClick = { onChannelClick(channel) },
+                onLongClick = { onManageChannel(channel) },
+                onFocused = { onFocusedChannel(channel) },
                 isSelected = channel.id == activeChannelId,
-                cornerRadius = if (isCompactPhone) 16.dp else 20.dp
+                cornerRadius = if (isCompactPhone) 16.dp else 20.dp,
+                modifier = cardModifier
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(scaledDp(if (isCompactPhone) 128f else 176f))
+                        .height(
+                            scaledDp(
+                                when {
+                                    isTv -> 198f
+                                    isTablet -> 188f
+                                    else -> 136f
+                                }
+                            )
+                        )
                         .padding(if (isCompactPhone) 8.dp else 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.Start,
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.height(if (isCompactPhone) 38.dp else 44.dp)
+                    if (isCompactPhone) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
                         ) {
-                            ChannelNumberPill(
-                                number = channel.channelNumber,
-                                highlighted = channel.id == activeChannelId,
-                                compact = isCompactPhone
-                            )
-                            channel.qualityBadge?.let {
-                                QualityBadgePill(it)
+                            Column(
+                                horizontalAlignment = Alignment.Start,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                ChannelNumberPill(
+                                    number = channel.channelNumber,
+                                    highlighted = channel.id == activeChannelId,
+                                    compact = true
+                                )
+                                channel.qualityBadge?.let { QualityBadgePill(it) }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onToggleFavorite(channel) },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                        contentDescription = "Favorite",
+                                        tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onManageChannel(channel) },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Channel options",
+                                        tint = OmniColors.TextMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = { onToggleFavorite(channel) },
-                                modifier = Modifier.size(if (isCompactPhone) 24.dp else 30.dp)
+                    } else {
+                        // On TV & Tablet put # and HD/4K inline horizontally to free generous vertical space for program name
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(30.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                    contentDescription = "Favorite",
-                                    tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
-                                    modifier = Modifier.size(if (isCompactPhone) 15.dp else 19.dp)
+                                ChannelNumberPill(
+                                    number = channel.channelNumber,
+                                    highlighted = channel.id == activeChannelId,
+                                    compact = true
                                 )
+                                channel.qualityBadge?.let { QualityBadgePill(it) }
                             }
-                            IconButton(
-                                onClick = { onManageChannel(channel) },
-                                modifier = Modifier.size(if (isCompactPhone) 22.dp else 28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Reorder or remove channel",
-                                    tint = OmniColors.TextMuted,
-                                    modifier = Modifier.size(if (isCompactPhone) 15.dp else 18.dp)
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onToggleFavorite(channel) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                        contentDescription = "Favorite",
+                                        tint = if (channel.isFavorite) OmniColors.PrimaryGold else OmniColors.TextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onManageChannel(channel) },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Channel options",
+                                        tint = OmniColors.TextMuted,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -156,19 +241,19 @@ fun OmniGridUi(
                         channel = channel,
                         size = scaledDp(
                             when {
-                                isTv -> 78f
-                                isTablet -> 68f
-                                else -> 48f
+                                isTv -> 62f
+                                isTablet -> 60f
+                                else -> 46f
                             }
                         )
                     )
-                    Spacer(Modifier.height(if (isCompactPhone) 6.dp else 10.dp))
+                    Spacer(Modifier.height(if (isCompactPhone) 6.dp else 8.dp))
 
                     Text(
                         text = channel.name,
                         color = OmniColors.TextPrimary,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(if (isCompactPhone) 12f else 15.5f),
+                        fontSize = scaledSp(if (isCompactPhone) 12f else 15f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
@@ -181,6 +266,7 @@ fun OmniGridUi(
                             text = item.currentProgram.title,
                             color = OmniColors.SecondaryCyan,
                             fontSize = scaledSp(if (isCompactPhone) 10f else 12f),
+                            lineHeight = scaledSp(if (isCompactPhone) 12f else 15f),
                             maxLines = if (isCompactPhone) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center

@@ -130,4 +130,59 @@ class ChannelIndexEngineTest {
         assertEquals("jtv_sun_news", result[2].channel.id)
         assertFalse(result.any { it.channel.id == "jtv_aaj_tak_hd" })
     }
+
+    @Test
+    fun `bangla regional channels are never included in Tamil multi-audio filter`() {
+        val withBangla = channels + listOf(
+            Channel(
+                id = "jtv_sonic_bangla",
+                channelNumber = 1510,
+                name = "Sonic Bangla",
+                logoUrl = "",
+                streamUrl = "https://f",
+                language = AppLanguage.BENGALI,
+                category = ChannelCategory.KIDS,
+                availableAudioLanguages = listOf("bn", "en", "hi", "ta")
+            ),
+            Channel(
+                id = "jtv_nick_bangla",
+                channelNumber = 1511,
+                name = "Nick Bangla",
+                logoUrl = "",
+                streamUrl = "https://g",
+                language = AppLanguage.ENGLISH,
+                category = ChannelCategory.KIDS,
+                availableAudioLanguages = listOf("en", "ta")
+            )
+        )
+        val tamil = ChannelIndexEngine.filterChannels(
+            allChannels = withBangla,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            includeMultiAudio = true
+        )
+        assertFalse(tamil.any { it.channel.name.contains("Bangla", ignoreCase = true) })
+    }
+
+    @Test
+    fun `MY_LIST user category spans all languages regardless of active language filter`() {
+        val myList = ChannelIndexEngine.filterChannels(
+            allChannels = channels,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.MY_LIST,
+            freeToAirOnly = false,
+            customCategoryChannelIds = setOf("jtv_sun_tv_hd", "jtv_times_now", "jtv_aaj_tak_hd")
+        )
+        assertEquals(3, myList.size)
+        val counts = ChannelIndexEngine.computeCategoryCounts(
+            allChannels = channels,
+            languageFilter = AppLanguage.TAMIL,
+            freeToAirOnly = false,
+            customCategoryChannelIds = setOf("jtv_sun_tv_hd", "jtv_times_now")
+        )
+        assertEquals(2, counts[ChannelCategory.MY_LIST])
+    }
 }

@@ -17,6 +17,16 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <!-- Required on Android 11+ to detect remote/device voice recognition -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <application
         android:name=".OmniJtvApplication"
         android:allowBackup="true"

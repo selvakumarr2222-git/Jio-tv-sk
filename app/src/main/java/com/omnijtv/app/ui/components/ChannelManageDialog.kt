@@ -1,5 +1,6 @@
 package com.omnijtv.app.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +28,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dialpad
@@ -62,7 +65,7 @@ import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
 
-private enum class ManageSheetMode {
+enum class ManageSheetMode {
     MAIN,
     EDIT_NUMBER,
     JUMP_POSITION
@@ -79,18 +82,22 @@ fun ChannelManageDialog(
     channel: Channel,
     allChannels: List<Channel> = emptyList(),
     isCustomNumber: Boolean = false,
+    isInMyList: Boolean = false,
     currentPosition: Int,
     totalCount: Int,
+    initialMode: ManageSheetMode = ManageSheetMode.MAIN,
+    showOrderControls: Boolean = true,
     onSetChannelNumber: (Int) -> Unit = {},
     onSwapChannelNumbers: (Channel) -> Unit = {},
     onResetChannelNumber: () -> Unit = {},
-    onMoveDelta: (Int) -> Unit,
-    onMoveToPosition: (Int) -> Unit,
-    onHideChannel: () -> Unit,
+    onToggleMyList: () -> Unit = {},
+    onMoveDelta: (Int) -> Unit = {},
+    onMoveToPosition: (Int) -> Unit = {},
+    onHideChannel: () -> Unit = {},
     onInputFocusChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var mode by remember(channel.id) { mutableStateOf(ManageSheetMode.MAIN) }
+    var mode by remember(channel.id, initialMode) { mutableStateOf(initialMode) }
     var digits by remember(channel.id) { mutableStateOf("") }
     var conflictChannel by remember(channel.id) { mutableStateOf<Channel?>(null) }
     var suggestedFreeNumber by remember(channel.id) { mutableStateOf<Int?>(null) }
@@ -117,9 +124,26 @@ fun ChannelManageDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = {
+            if (mode != ManageSheetMode.MAIN && initialMode == ManageSheetMode.MAIN) {
+                mode = ManageSheetMode.MAIN
+            } else {
+                onDismiss()
+            }
+        },
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false
+        )
     ) {
+        BackHandler {
+            if (mode != ManageSheetMode.MAIN && initialMode == ManageSheetMode.MAIN) {
+                mode = ManageSheetMode.MAIN
+            } else {
+                onDismiss()
+            }
+        }
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
@@ -139,6 +163,8 @@ fun ChannelManageDialog(
                     ManageSheetMode.MAIN -> MainManageView(
                         channel = channel,
                         isCustomNumber = isCustomNumber,
+                        isInMyList = isInMyList,
+                        showOrderControls = showOrderControls,
                         currentPosition = currentPosition,
                         totalCount = totalCount,
                         onOpenEditNumber = {
@@ -152,6 +178,7 @@ fun ChannelManageDialog(
                             onResetChannelNumber()
                             onDismiss()
                         },
+                        onToggleMyList = onToggleMyList,
                         onOpenJumpPosition = {
                             digits = ""
                             feedback = null
@@ -226,7 +253,10 @@ fun ChannelManageDialog(
                             onSetChannelNumber(freeNum)
                             onDismiss()
                         },
-                        onBack = { mode = ManageSheetMode.MAIN }
+                        onBack = {
+                            if (initialMode == ManageSheetMode.EDIT_NUMBER) onDismiss()
+                            else mode = ManageSheetMode.MAIN
+                        }
                     )
 
                     ManageSheetMode.JUMP_POSITION -> BuiltInKeypadView(
@@ -276,10 +306,13 @@ fun ChannelManageDialog(
 private fun MainManageView(
     channel: Channel,
     isCustomNumber: Boolean,
+    isInMyList: Boolean,
+    showOrderControls: Boolean,
     currentPosition: Int,
     totalCount: Int,
     onOpenEditNumber: () -> Unit,
     onResetChannelNumber: () -> Unit,
+    onToggleMyList: () -> Unit,
     onOpenJumpPosition: () -> Unit,
     onMoveDelta: (Int) -> Unit,
     onMoveToPosition: (Int) -> Unit,
@@ -434,7 +467,37 @@ private fun MainManageView(
             }
         }
 
+        // Section: My List custom cross-language category
+        OutlinedButton(
+            onClick = onToggleMyList,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(
+                1.5.dp,
+                if (isInMyList) OmniColors.PrimaryGold else OmniColors.BorderSubtle
+            )
+        ) {
+            Icon(
+                imageVector = if (isInMyList) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                contentDescription = null,
+                tint = if (isInMyList) OmniColors.PrimaryGold else OmniColors.TextPrimary,
+                modifier = Modifier.size(19.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (isInMyList) "Saved in My List (Tap to Remove)" else "Add to My List (Custom Category)",
+                color = if (isInMyList) OmniColors.PrimaryGold else OmniColors.TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = scaledSp(13.5f),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
         // Section 2: List Position (balanced symmetrical buttons + keypad jump)
+        if (showOrderControls) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "LIST ORDER",
@@ -519,8 +582,10 @@ private fun MainManageView(
                 }
             }
         }
+        }
 
         // Section 3: Refined Destructive Action (tinted, not harsh neon slab)
+        if (showOrderControls) {
         Surface(
             onClick = onHideChannel,
             shape = RoundedCornerShape(16.dp),
@@ -551,6 +616,7 @@ private fun MainManageView(
                     softWrap = false
                 )
             }
+        }
         }
 
         Text(

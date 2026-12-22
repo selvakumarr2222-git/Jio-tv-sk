@@ -57,6 +57,7 @@ class PreferencesRepository(private val context: Context) {
         val CUSTOM_CHANNEL_ORDER = stringPreferencesKey("custom_channel_order")
         val CUSTOM_CHANNEL_NUMBERS = stringPreferencesKey("custom_channel_numbers")
         val CUSTOM_ASPECT_RATIOS = stringPreferencesKey("custom_aspect_ratios")
+        val CUSTOM_CATEGORY_IDS = stringPreferencesKey("custom_category_ids")
         val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
     }
 
@@ -133,6 +134,12 @@ class PreferencesRepository(private val context: Context) {
                 }
                 ?.toMap()
                 ?: emptyMap(),
+            customCategoryChannelIds = prefs[Keys.CUSTOM_CATEGORY_IDS]
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet(),
             previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER]
         )
     }
@@ -215,6 +222,9 @@ class PreferencesRepository(private val context: Context) {
         it[Keys.CUSTOM_ASPECT_RATIOS] = ratios.entries
             .joinToString("\n") { (id, mode) -> "$id=${mode.name}" }
     }
+    suspend fun setCustomCategoryChannelIds(ids: Set<String>) = update {
+        it[Keys.CUSTOM_CATEGORY_IDS] = ids.joinToString("\n")
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
@@ -248,6 +258,7 @@ class PreferencesRepository(private val context: Context) {
                 .joinToString("\n") { (id, num) -> "$id=$num" }
             prefs[Keys.CUSTOM_ASPECT_RATIOS] = payload.customAspectRatios.entries
                 .joinToString("\n") { (id, mode) -> "$id=${mode.name}" }
+            prefs[Keys.CUSTOM_CATEGORY_IDS] = payload.customCategoryChannelIds.joinToString("\n")
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

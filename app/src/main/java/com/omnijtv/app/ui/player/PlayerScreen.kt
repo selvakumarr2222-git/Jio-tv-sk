@@ -1,6 +1,7 @@
 package com.omnijtv.app.ui.player
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -74,6 +75,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -109,11 +111,17 @@ import com.omnijtv.app.player.PlaybackUiState
 import com.omnijtv.app.player.PlayerTrackAndAspectHelper
 import com.omnijtv.app.player.SubtitleTrackOption
 import com.omnijtv.app.ui.components.ChannelLogoBox
+import com.omnijtv.app.ui.components.ChannelManageDialog
 import com.omnijtv.app.ui.components.ChannelNumberPill
 import com.omnijtv.app.ui.components.CrossLanguageBadge
 import com.omnijtv.app.ui.components.EpgProgramSummary
 import com.omnijtv.app.ui.components.FocusableCard
+import com.omnijtv.app.ui.components.ManageSheetMode
 import com.omnijtv.app.ui.components.QualityBadgePill
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.omnijtv.app.ui.theme.DarkOmniPalette
 import com.omnijtv.app.ui.theme.LocalOmniPalette
 import com.omnijtv.app.ui.theme.OmniColors
@@ -159,16 +167,39 @@ fun PlayerScreen(
     previousChannel: Channel? = null,
     onRecallLastChannel: () -> Unit = {},
     onToggleVoiceEnhancement: (Boolean) -> Unit = {},
-    onToggleVolumeLevelling: (Boolean) -> Unit = {}
+    onToggleVolumeLevelling: (Boolean) -> Unit = {},
+    onToggleMyList: (Channel) -> Unit = {},
+    onSetChannelNumber: (Channel, Int) -> Unit = { _, _ -> },
+    onSwapChannelNumbers: (Channel, Channel) -> Unit = { _, _ -> },
+    onResetChannelNumber: (String) -> Unit = {},
+    onModalOpenChange: (Boolean) -> Unit = {},
+    onInputFocusChange: (Boolean) -> Unit = {}
 ) {
     // Always keep player overlays cinema-dark high-contrast over live video, even in Light theme
     CompositionLocalProvider(LocalOmniPalette provides DarkOmniPalette) {
     var activeDrawer by remember { mutableStateOf(PlayerDrawerPanel.NONE) }
+    var editNumberDialogOpen by remember { mutableStateOf(false) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val channel = activeChannelWithEpg?.channel
     val channelAspectOverride = channel?.id?.let { preferences.customAspectRatios[it] }
     val effectiveAspectRatio = channelAspectOverride ?: preferences.aspectRatioMode
+    val currentClockText = rememberCurrentClockText()
+
+    // Pause HUD auto-hide & remote channel step while any drawer or number-editor modal is open
+    LaunchedEffect(activeDrawer, editNumberDialogOpen) {
+        onModalOpenChange(activeDrawer != PlayerDrawerPanel.NONE || editNumberDialogOpen)
+    }
+
+    // Strict back navigation inside Player: sub-drawer -> OPTIONS_MENU -> close drawer -> close Quick Channels
+    BackHandler(enabled = activeDrawer != PlayerDrawerPanel.NONE && !editNumberDialogOpen) {
+        activeDrawer = when (activeDrawer) {
+            PlayerDrawerPanel.AUDIO_SUBTITLES,
+            PlayerDrawerPanel.QUALITY_ASPECT -> PlayerDrawerPanel.OPTIONS_MENU
+            PlayerDrawerPanel.OPTIONS_MENU,
+            PlayerDrawerPanel.NONE -> PlayerDrawerPanel.NONE
+        }
+    }
 
     val computedResizeMode = PlayerTrackAndAspectHelper.resolveResizeMode(
         mode = effectiveAspectRatio,
@@ -308,7 +339,7 @@ fun PlayerScreen(
 
         // Lightweight Zapping Info Banner (shown automatically on channel change — NEVER blocks D-pad!)
         AnimatedVisibility(
-            visible = infoBannerVisible && !hudVisible && !quickChannelDrawerOpen && channel != null && isLandscape,
+            visible = infoBannerVisible && !hudVisible && !quickChannelDrawerOpen && activeDrawer == PlayerDrawerPanel.NONE && !editNumberDialogOpen && channel != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -321,10 +352,10 @@ fun PlayerScreen(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                        .padding(horizontal = if (isLandscape) 24.dp else 12.dp, vertical = 14.dp),
                     shape = RoundedCornerShape(18.dp),
-                    color = Color.Black.copy(alpha = 0.68f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    color = Color.Black.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -339,28 +370,49 @@ fun PlayerScreen(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                ChannelNumberPill(number = channel.channelNumber, highlighted = true, compact = true)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    ChannelNumberPill(number = channel.channelNumber, highlighted = true, compact = true)
+                                    Text(
+                                        text = channel.name,
+                                        color = OmniColors.TextPrimary,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = scaledSp(17f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
+                                }
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = channel.name,
-                                    color = OmniColors.TextPrimary,
+                                    text = currentClockText,
+                                    color = OmniColors.PrimaryGold,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = scaledSp(17f),
+                                    fontSize = scaledSp(14f),
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    softWrap = false
                                 )
-                                playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
                             }
                             if (currentProg != null) {
                                 EpgProgramSummary(current = currentProg, next = nextProg, compact = false)
                             } else {
                                 Text(
-                                    text = "${channel.language.displayName} • ${channel.category.label}",
+                                    text = "${channel.language.displayName} • ${channel.category.label}" +
+                                        if (preferences.channelSourceType == com.omnijtv.app.core.model.ChannelSourceType.JIOTV_GO) {
+                                            " • Fetching program info..."
+                                        } else "",
                                     color = OmniColors.TextSecondary,
-                                    fontSize = scaledSp(12.5f)
+                                    fontSize = scaledSp(13f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -603,20 +655,36 @@ fun PlayerScreen(
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        ChannelNumberPill(number = channel.channelNumber, highlighted = true, compact = true)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            ChannelNumberPill(number = channel.channelNumber, highlighted = true, compact = true)
+                                            Text(
+                                                text = channel.name,
+                                                color = OmniColors.TextPrimary,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = scaledSp(17f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = channel.name,
-                                            color = OmniColors.TextPrimary,
+                                            text = currentClockText,
+                                            color = OmniColors.PrimaryGold,
                                             fontWeight = FontWeight.ExtraBold,
-                                            fontSize = scaledSp(17f),
+                                            fontSize = scaledSp(14f),
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
+                                            softWrap = false
                                         )
-                                        playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
                                     }
                                     if (currentProg != null) {
                                         EpgProgramSummary(
@@ -926,13 +994,25 @@ fun PlayerScreen(
             }
         }
 
-        // Quick Channel Drawer (Side sheet — also triggered by D-Pad Up/Down in Mode B)
+        // Quick Channel Drawer (Side sheet — toggled by Red remote button or D-Pad Up/Down in Mode B)
+        if (quickChannelDrawerOpen) {
+            BackHandler(enabled = !editNumberDialogOpen && activeDrawer == PlayerDrawerPanel.NONE) {
+                onCloseQuickDrawer()
+            }
+        }
         AnimatedVisibility(
             visible = quickChannelDrawerOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.CenterStart)
         ) {
+            val drawerFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                withFrameNanos { }
+                runCatching { drawerFocus.requestFocus() }
+            }
+            val targetDrawerId = channel?.id ?: allChannels.firstOrNull()?.channel?.id
             Surface(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -965,12 +1045,13 @@ fun PlayerScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 24.dp)
                     ) {
-                        items(allChannels, key = { it.channel.id }) { item ->
+                        items(allChannels, key = { it.channel.id }, contentType = { "quick_drawer_ch" }) { item ->
                             val ch = item.channel
                             FocusableCard(
                                 onClick = { onSelectChannel(ch) },
                                 isSelected = ch.id == channel?.id,
-                                cornerRadius = 14.dp
+                                cornerRadius = 14.dp,
+                                modifier = if (ch.id == targetDrawerId) Modifier.focusRequester(drawerFocus) else Modifier
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1012,24 +1093,39 @@ fun PlayerScreen(
 
         // Compact Landscape Options / Settings Drawer
         if (activeDrawer == PlayerDrawerPanel.OPTIONS_MENU && channel != null) {
+            val inMyList = channel.id in preferences.customCategoryChannelIds
             PlayerOverlayDrawer(
                 title = "Player Settings",
                 onDismiss = { activeDrawer = PlayerDrawerPanel.NONE }
-            ) {
+            ) { firstFocus ->
                 DrawerOptionRow(
                     label = "Audio Language & Subtitles",
                     selected = false,
+                    modifier = Modifier.focusRequester(firstFocus),
                     onClick = { activeDrawer = PlayerDrawerPanel.AUDIO_SUBTITLES }
                 )
                 DrawerOptionRow(
-                    label = "Picture Quality & Aspect Ratio (${preferences.aspectRatioMode.label.substringBefore(" (")})",
+                    label = "Picture Quality & Aspect Ratio (${effectiveAspectRatio.label.substringBefore(" (")})",
                     selected = false,
                     onClick = { activeDrawer = PlayerDrawerPanel.QUALITY_ASPECT }
+                )
+                DrawerOptionRow(
+                    label = "Change Channel Number (#${channel.channelNumber})",
+                    selected = preferences.customChannelNumbers.containsKey(channel.id),
+                    onClick = {
+                        activeDrawer = PlayerDrawerPanel.NONE
+                        editNumberDialogOpen = true
+                    }
                 )
                 DrawerOptionRow(
                     label = if (channel.isFavorite) "Remove from Favorites" else "Add to Favorites",
                     selected = channel.isFavorite,
                     onClick = { onToggleFavorite(channel) }
+                )
+                DrawerOptionRow(
+                    label = if (inMyList) "Remove from My List" else "Add to My List (Custom Category)",
+                    selected = inMyList,
+                    onClick = { onToggleMyList(channel) }
                 )
                 DrawerOptionRow(
                     label = "Dial Channel Number",
@@ -1054,8 +1150,8 @@ fun PlayerScreen(
         if (activeDrawer == PlayerDrawerPanel.AUDIO_SUBTITLES) {
             PlayerOverlayDrawer(
                 title = "Audio Language & Subtitles",
-                onDismiss = { activeDrawer = PlayerDrawerPanel.NONE }
-            ) {
+                onDismiss = { activeDrawer = PlayerDrawerPanel.OPTIONS_MENU }
+            ) { firstFocus ->
                 Text(
                     text = "Audio Tracks",
                     color = OmniColors.PrimaryGold,
@@ -1069,10 +1165,11 @@ fun PlayerScreen(
                         fontSize = scaledSp(14f)
                     )
                 } else {
-                    playbackState.audioTracks.forEach { track ->
+                    playbackState.audioTracks.forEachIndexed { idx, track ->
                         DrawerOptionRow(
                             label = track.label,
                             selected = track.isSelected,
+                            modifier = if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier,
                             onClick = { onSelectAudioTrack(track) }
                         )
                     }
@@ -1088,6 +1185,7 @@ fun PlayerScreen(
                 DrawerOptionRow(
                     label = "Off (No Subtitles)",
                     selected = playbackState.subtitlesDisabled,
+                    modifier = if (playbackState.audioTracks.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
                     onClick = { onSelectSubtitleTrack(null) }
                 )
                 playbackState.subtitleTracks.forEach { sub ->
@@ -1123,18 +1221,19 @@ fun PlayerScreen(
             val activeQuality = playbackState.activeQualityOverride ?: preferences.defaultQuality
             PlayerOverlayDrawer(
                 title = "Picture Quality & Aspect Ratio",
-                onDismiss = { activeDrawer = PlayerDrawerPanel.NONE }
-            ) {
+                onDismiss = { activeDrawer = PlayerDrawerPanel.OPTIONS_MENU }
+            ) { firstFocus ->
                 Text(
                     text = "Session Picture Quality (Live: ${playbackState.videoInfo.resolutionBadge ?: "Detecting..."})",
                     color = OmniColors.PrimaryGold,
                     fontWeight = FontWeight.Bold,
                     fontSize = scaledSp(16f)
                 )
-                VideoQuality.entries.forEach { q ->
+                VideoQuality.entries.forEachIndexed { idx, q ->
                     DrawerOptionRow(
                         label = q.label,
                         selected = activeQuality == q,
+                        modifier = if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier,
                         onClick = { onSelectQualityOverride(q) }
                     )
                 }
@@ -1188,6 +1287,26 @@ fun PlayerScreen(
                     )
                 }
             }
+        }
+
+        // In-Player Channel Number Editor (reuses the TV-safe Swap / Free # dialog live over playback!)
+        if (editNumberDialogOpen && channel != null) {
+            ChannelManageDialog(
+                channel = channel,
+                allChannels = allChannels.map { it.channel },
+                isCustomNumber = preferences.customChannelNumbers.containsKey(channel.id),
+                isInMyList = channel.id in preferences.customCategoryChannelIds,
+                currentPosition = 1,
+                totalCount = allChannels.size.coerceAtLeast(1),
+                initialMode = ManageSheetMode.EDIT_NUMBER,
+                showOrderControls = false,
+                onSetChannelNumber = { newNum -> onSetChannelNumber(channel, newNum) },
+                onSwapChannelNumbers = { other -> onSwapChannelNumbers(channel, other) },
+                onResetChannelNumber = { onResetChannelNumber(channel.id) },
+                onToggleMyList = { onToggleMyList(channel) },
+                onInputFocusChange = onInputFocusChange,
+                onDismiss = { editNumberDialogOpen = false }
+            )
         }
     }
     }
@@ -1340,23 +1459,47 @@ private fun UtilityTileButton(
 }
 
 @Composable
+private fun rememberCurrentClockText(): String {
+    val formatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+    var text by remember { mutableStateOf(formatter.format(Date())) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            text = formatter.format(Date())
+            delay(15_000L)
+        }
+    }
+    return text
+}
+
+@Composable
 private fun PlayerOverlayDrawer(
     title: String,
     onDismiss: () -> Unit,
-    content: @Composable () -> Unit
+    content: @Composable (firstFocus: FocusRequester) -> Unit
 ) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(title) {
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { firstFocus.requestFocus() }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.65f))
-            .clickable(onClick = onDismiss),
+            .pointerInput(Unit) {
+                detectTapGestures { onDismiss() }
+            },
         contentAlignment = Alignment.CenterEnd
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
                 .widthIn(min = 320.dp, max = 440.dp)
-                .clickable(enabled = false, onClick = {}),
+                .pointerInput(Unit) {
+                    detectTapGestures { /* absorb taps inside panel */ }
+                },
             color = OmniColors.Surface,
             border = BorderStroke(2.dp, OmniColors.PrimaryGold)
         ) {
@@ -1388,7 +1531,7 @@ private fun PlayerOverlayDrawer(
                 ) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            content()
+                            content(firstFocus)
                         }
                     }
                 }
@@ -1401,12 +1544,14 @@ private fun PlayerOverlayDrawer(
 private fun DrawerOptionRow(
     label: String,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     FocusableCard(
         onClick = onClick,
         isSelected = selected,
-        cornerRadius = 12.dp
+        cornerRadius = 12.dp,
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier

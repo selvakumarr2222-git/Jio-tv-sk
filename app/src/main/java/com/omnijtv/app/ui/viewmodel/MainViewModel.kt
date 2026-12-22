@@ -144,7 +144,8 @@ class MainViewModel(
             groupLanguagesTogether = prefs.groupLanguagesTogether,
             includeMultiAudio = prefs.includeMultiAudioInFilter,
             hiddenChannelIds = prefs.hiddenChannelIds,
-            customChannelOrder = prefs.customChannelOrder
+            customChannelOrder = prefs.customChannelOrder,
+            customCategoryChannelIds = prefs.customCategoryChannelIds
         )
         val counts = ChannelIndexEngine.computeCategoryCounts(
             allChannels = allChannels,
@@ -152,7 +153,8 @@ class MainViewModel(
             freeToAirOnly = prefs.freeToAirOnly,
             groupLanguagesTogether = prefs.groupLanguagesTogether,
             includeMultiAudio = prefs.includeMultiAudioInFilter,
-            hiddenChannelIds = prefs.hiddenChannelIds
+            hiddenChannelIds = prefs.hiddenChannelIds,
+            customCategoryChannelIds = prefs.customCategoryChannelIds
         )
         HomeUiState(
             allChannels = allChannels,
@@ -200,6 +202,26 @@ class MainViewModel(
 
     private val _quickChannelDrawerOpen = MutableStateFlow(false)
     val quickChannelDrawerOpen: StateFlow<Boolean> = _quickChannelDrawerOpen.asStateFlow()
+
+    // Tracks whether a player settings drawer/modal is open so HUD auto-hide & D-pad stay paused
+    private val _isPlayerModalOpen = MutableStateFlow(false)
+    val isPlayerModalOpen: StateFlow<Boolean> = _isPlayerModalOpen.asStateFlow()
+
+    // Tracks whichever channel card currently has TV D-pad focus (for Green favorite hotkey)
+    private val _focusedChannel = MutableStateFlow<Channel?>(null)
+
+    // Incremented whenever Home should restore TV focus onto the active/last-played channel card
+    private val _homeFocusRestoreTrigger = MutableStateFlow(0)
+    val homeFocusRestoreTrigger: StateFlow<Int> = _homeFocusRestoreTrigger.asStateFlow()
+
+    // Triggered when the remote mic button opens Search and asks to immediately launch speech UI
+    private val _autoStartVoiceSearch = MutableStateFlow(false)
+    val autoStartVoiceSearch: StateFlow<Boolean> = _autoStartVoiceSearch.asStateFlow()
+
+    // Short feedback pill for quick actions (e.g. Green button Favorite toggle)
+    private val _quickToastMessage = MutableStateFlow<String?>(null)
+    val quickToastMessage: StateFlow<String?> = _quickToastMessage.asStateFlow()
+    private var quickToastJob: Job? = null
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -262,16 +284,19 @@ class MainViewModel(
                     if (_currentScreen.value == AppScreen.ONBOARDING) {
                         _currentScreen.value = AppScreen.HOME
                     }
-                    if (prefs.autoPlayLastChannel) {
-                        val lastNum = prefs.lastWatchedChannelNumber
-                        val prevNum = prefs.previousWatchedChannelNumber
-                        if (prevNum != null) {
-                            _previousChannel.value = map[prevNum]
-                        }
-                        val lastChannel = lastNum?.let { map[it] }
-                        if (lastChannel != null) {
-                            tuneToChannel(lastChannel, openPlayer = true)
-                        }
+                    val lastNum = prefs.lastWatchedChannelNumber
+                    val prevNum = prefs.previousWatchedChannelNumber
+                    if (prevNum != null) {
+                        _previousChannel.value = map[prevNum]
+                    }
+                    val lastChannel = lastNum?.let { map[it] }
+                    if (lastChannel != null && _activeChannel.value == null) {
+                        // Seed activeChannel so Home highlights the last watched channel immediately on launch
+                        _activeChannel.value = lastChannel
+                        _homeFocusRestoreTrigger.update { it + 1 }
+                    }
+                    if (prefs.autoPlayLastChannel && lastChannel != null) {
+                        tuneToChannel(lastChannel, openPlayer = true)
                     }
                     if (!didAttemptStartupEpgSync && prefs.channelSourceType == ChannelSourceType.JIOTV_GO) {
                         didAttemptStartupEpgSync = true
@@ -355,11 +380,17 @@ class MainViewModel(
         }
     }
 
-    fun openSearchDialog() {
+    fun openSearchDialog(startVoice: Boolean = false) {
+        _autoStartVoiceSearch.value = startVoice
         _isSearchDialogOpen.value = true
     }
 
+    fun consumeAutoStartVoiceSearch() {
+        _autoStartVoiceSearch.value = false
+    }
+
     fun dismissSearchDialog() {
+        _autoStartVoiceSearch.value = false
         _isSearchDialogOpen.value = false
         _isTextInputFocused.value = false
     }
@@ -469,12 +500,57 @@ class MainViewModel(
         searchQuery.value = query
     }
 
-    fun toggleFavorite(channel: Channel) {
+    fun showQuickToast(message: String) {
+        _quickToastMessage.value = message
+        quickToastJob?.cancel()
+        quickToastJob = viewModelScope.launch {
+            delay(2_400L)
+            _quickToastMessage.value = null
+        }
+    }
+
+    fun setFocusedChannel(channel: Channel?) {
+        _focusedChannel.value = channel
+    }
+
+    fun setPlayerModalOpen(open: Boolean) {
+        _isPlayerModalOpen.value = open
+        if (open) {
+            hudAutoHideJob?.cancel()
+        } else if (_playerHudVisible.value) {
+            showHudTemporarily()
+        }
+    }
+
+    fun toggleFavorite(channel: Channel, showToast: Boolean = false) {
         viewModelScope.launch {
+            val nowFav = !channel.isFavorite
             channelRepository.toggleFavorite(channel.id, channel.isFavorite)
             if (_activeChannel.value?.id == channel.id) {
-                _activeChannel.value = channel.copy(isFavorite = !channel.isFavorite)
+                _activeChannel.value = channel.copy(isFavorite = nowFav)
             }
+            if (_focusedChannel.value?.id == channel.id) {
+                _focusedChannel.value = channel.copy(isFavorite = nowFav)
+            }
+            if (showToast) {
+                showQuickToast(
+                    if (nowFav) "★ Added ${channel.name} to Favorites"
+                    else "Removed ${channel.name} from Favorites"
+                )
+            }
+        }
+    }
+
+    fun toggleMyList(channel: Channel) {
+        viewModelScope.launch {
+            val current = preferences.value.customCategoryChannelIds
+            val adding = channel.id !in current
+            val updated = if (adding) current + channel.id else current - channel.id
+            preferencesRepository.setCustomCategoryChannelIds(updated)
+            showQuickToast(
+                if (adding) "Added ${channel.name} to My List"
+                else "Removed ${channel.name} from My List"
+            )
         }
     }
 
@@ -503,12 +579,17 @@ class MainViewModel(
             _currentScreen.value = AppScreen.PLAYER
         }
         _quickChannelDrawerOpen.value = false
+        _isPlayerModalOpen.value = false
         // Close interactive OK menu if open and show only the lightweight zapping banner so
         // rapid D-pad Up/Down channel surfing is never blocked!
         _playerHudVisible.value = false
         hudAutoHideJob?.cancel()
         showInfoBannerTemporarily()
         playerManager.playChannel(channel, prefs)
+        // Ensure current program name is loaded right away for the bottom zapping banner
+        if (prefs.channelSourceType == ChannelSourceType.JIOTV_GO) {
+            requestChannelEpg(channel, dayOffset = 0)
+        }
 
         viewModelScope.launch {
             preferencesRepository.setLastWatchedChannelNumber(channel.channelNumber)
@@ -686,10 +767,10 @@ class MainViewModel(
             action = action,
             dpadMode = prefs.remoteDpadMode,
             invertChannelDirection = prefs.invertChannelDirection,
-            isPlayerFullscreen = screen == AppScreen.PLAYER && !_quickChannelDrawerOpen.value,
+            isPlayerFullscreen = screen == AppScreen.PLAYER && !_quickChannelDrawerOpen.value && !_isPlayerModalOpen.value,
             hasActiveDialerDigits = _dialerState.value.digits.isNotEmpty(),
             isTextInputFocused = _isTextInputFocused.value,
-            isPlayerHudVisible = screen == AppScreen.PLAYER && _playerHudVisible.value
+            isPlayerHudVisible = screen == AppScreen.PLAYER && (_playerHudVisible.value || _isPlayerModalOpen.value)
         )
 
         return when (mapped) {
@@ -736,14 +817,39 @@ class MainViewModel(
             RemoteAction.RecallLastChannel -> {
                 recallLastChannel()
             }
-            RemoteAction.OpenGuide -> {
+            RemoteAction.OpenQuickChannelList -> {
                 if (_currentScreen.value == AppScreen.PLAYER) {
-                    playerManager.stopPlayback()
-                    _quickChannelDrawerOpen.value = false
+                    val next = !_quickChannelDrawerOpen.value
+                    _quickChannelDrawerOpen.value = next
+                    if (next) {
+                        hudAutoHideJob?.cancel()
+                        _playerHudVisible.value = false
+                    }
+                } else {
+                    _playerHudVisible.value = false
+                    hudAutoHideJob?.cancel()
+                    navigateTo(AppScreen.HOME)
+                    _homeFocusRestoreTrigger.update { it + 1 }
                 }
-                _playerHudVisible.value = false
-                hudAutoHideJob?.cancel()
-                navigateTo(AppScreen.GUIDE)
+                true
+            }
+            RemoteAction.ToggleFavorite -> {
+                val target = if (_currentScreen.value == AppScreen.PLAYER) {
+                    _activeChannel.value
+                } else {
+                    _focusedChannel.value ?: _activeChannel.value
+                }
+                if (target != null) {
+                    // Fetch freshest favorite flag from allChannelsFlow so repeated presses stay accurate
+                    val latest = allChannelsFlow.value.firstOrNull { it.id == target.id } ?: target
+                    toggleFavorite(latest, showToast = true)
+                    true
+                } else {
+                    false
+                }
+            }
+            RemoteAction.OpenVoiceSearch -> {
+                openSearchDialog(startVoice = true)
                 true
             }
             is RemoteAction.SeekBy -> {
@@ -812,7 +918,9 @@ class MainViewModel(
     fun exitPlayerToHome() {
         playerManager.stopPlayback()
         _quickChannelDrawerOpen.value = false
+        _isPlayerModalOpen.value = false
         _currentScreen.value = AppScreen.HOME
+        _homeFocusRestoreTrigger.update { it + 1 }
     }
 
     // endregion

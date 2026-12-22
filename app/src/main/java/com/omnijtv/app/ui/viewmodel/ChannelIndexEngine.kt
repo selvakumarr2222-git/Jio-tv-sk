@@ -87,12 +87,50 @@ object ChannelIndexEngine {
             .sortedBy { it.channelNumber }
     }
 
+    private val explicitLanguageKeywords: List<Pair<String, AppLanguage?>> = listOf(
+        "tamil" to AppLanguage.TAMIL,
+        "telugu" to AppLanguage.TELUGU,
+        "hindi" to AppLanguage.HINDI,
+        "english" to AppLanguage.ENGLISH,
+        "malayalam" to AppLanguage.MALAYALAM,
+        "kannada" to AppLanguage.KANNADA,
+        "bengali" to AppLanguage.BENGALI,
+        "bangla" to AppLanguage.BENGALI,
+        "marathi" to AppLanguage.MARATHI,
+        // Languages not in AppLanguage enum: never treat as multi-audio for Tamil/etc.
+        "odia" to null,
+        "oriya" to null,
+        "gujarati" to null,
+        "punjabi" to null,
+        "assamese" to null,
+        "bhojpuri" to null,
+        "urdu" to null,
+        "nepali" to null,
+        "kashmiri" to null,
+        "rajasthani" to null,
+        "haryanvi" to null,
+        "konkani" to null,
+        "maithili" to null,
+        "marwari" to null,
+        "sanskrit" to null
+    )
+
+    private fun hasConflictingExplicitLanguage(channelName: String, target: AppLanguage): Boolean {
+        val lower = channelName.lowercase()
+        val matched = explicitLanguageKeywords.filter { (keyword, _) ->
+            Regex("""\b${Regex.escape(keyword)}\b""").containsMatchIn(lower)
+        }
+        if (matched.isEmpty()) return false
+        return matched.none { (_, lang) -> lang == target }
+    }
+
     fun matchesLanguage(
         channel: Channel,
         languageFilter: AppLanguage,
         includeMultiAudio: Boolean = false
     ): Boolean {
         if (languageFilter == AppLanguage.ALL) return true
+        if (hasConflictingExplicitLanguage(channel.name, languageFilter)) return false
         if (channel.language == languageFilter) return true
         return includeMultiAudio &&
             channel.availableAudioLanguages.any { it.equals(languageFilter.isoCode, ignoreCase = true) }
@@ -129,6 +167,7 @@ object ChannelIndexEngine {
         includeMultiAudio: Boolean = false,
         hiddenChannelIds: Set<String> = emptySet(),
         customChannelOrder: List<String> = emptyList(),
+        customCategoryChannelIds: Set<String> = emptySet(),
         nowMs: Long = System.currentTimeMillis()
     ): List<ChannelWithEpg> {
         val normalizedQuery = searchQuery.trim().lowercase()
@@ -141,6 +180,14 @@ object ChannelIndexEngine {
             .filter { channel ->
                 if (numericQuery != null) {
                     channel.channelNumber.toString().contains(normalizedQuery)
+                } else if (categoryFilter == ChannelCategory.MY_LIST) {
+                    // User's custom category ALWAYS spans ALL languages!
+                    val notHidden = channel.id !in hiddenChannelIds
+                    val inMyList = channel.id in customCategoryChannelIds
+                    val textMatches = normalizedQuery.isEmpty() ||
+                        channel.name.lowercase().contains(normalizedQuery) ||
+                        channel.channelNumber.toString().contains(normalizedQuery)
+                    notHidden && inMyList && textMatches
                 } else {
                     val notHidden = channel.id !in hiddenChannelIds
                     val langMatches = matchesLanguage(channel, languageFilter, includeMultiAudio)
@@ -148,6 +195,7 @@ object ChannelIndexEngine {
                     val categoryMatches = when (categoryFilter) {
                         ChannelCategory.ALL -> true
                         ChannelCategory.FAVORITES -> channel.isFavorite
+                        ChannelCategory.MY_LIST -> channel.id in customCategoryChannelIds
                         else -> channel.category == categoryFilter
                     }
                     val textMatches = normalizedQuery.isEmpty() ||
@@ -190,7 +238,8 @@ object ChannelIndexEngine {
         freeToAirOnly: Boolean,
         groupLanguagesTogether: Boolean = true,
         includeMultiAudio: Boolean = false,
-        hiddenChannelIds: Set<String> = emptySet()
+        hiddenChannelIds: Set<String> = emptySet(),
+        customCategoryChannelIds: Set<String> = emptySet()
     ): Map<ChannelCategory, Int> {
         val rawScoped = allChannels.filter { channel ->
             channel.id !in hiddenChannelIds &&
@@ -205,8 +254,15 @@ object ChannelIndexEngine {
         val counts = mutableMapOf<ChannelCategory, Int>()
         counts[ChannelCategory.ALL] = scoped.size
         counts[ChannelCategory.FAVORITES] = scoped.count { it.isFavorite }
+        counts[ChannelCategory.MY_LIST] = allChannels.count {
+            it.id !in hiddenChannelIds && it.id in customCategoryChannelIds
+        }
         ChannelCategory.entries
-            .filter { it != ChannelCategory.ALL && it != ChannelCategory.FAVORITES }
+            .filter {
+                it != ChannelCategory.ALL &&
+                    it != ChannelCategory.FAVORITES &&
+                    it != ChannelCategory.MY_LIST
+            }
             .forEach { cat ->
                 counts[cat] = scoped.count { it.category == cat }
             }

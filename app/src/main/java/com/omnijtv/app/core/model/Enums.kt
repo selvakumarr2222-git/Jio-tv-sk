@@ -119,6 +119,7 @@ enum class AppLanguage(
 enum class ChannelCategory(val label: String) {
     ALL("All"),
     FAVORITES("Favorites"),
+    MY_LIST("My List"),
     ENTERTAINMENT("Entertainment"),
     MOVIES("Movies"),
     NEWS("News"),

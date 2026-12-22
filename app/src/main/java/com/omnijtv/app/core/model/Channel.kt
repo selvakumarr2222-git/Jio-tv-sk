@@ -85,5 +85,6 @@ data class UserPreferences(
     val customChannelOrder: List<String> = emptyList(),
     val customChannelNumbers: Map<String, Int> = emptyMap(),
     val customAspectRatios: Map<String, AspectRatioMode> = emptyMap(),
+    val customCategoryChannelIds: Set<String> = emptySet(),
     val previousWatchedChannelNumber: Int? = null
 )

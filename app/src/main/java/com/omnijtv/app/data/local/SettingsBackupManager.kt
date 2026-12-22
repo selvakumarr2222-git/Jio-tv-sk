@@ -44,7 +44,8 @@ data class SettingsBackupPayload(
     val hiddenChannelIds: List<String> = emptyList(),
     val customChannelOrder: List<String> = emptyList(),
     val customChannelNumbers: Map<String, Int> = emptyMap(),
-    val customAspectRatios: Map<String, AspectRatioMode> = emptyMap()
+    val customAspectRatios: Map<String, AspectRatioMode> = emptyMap(),
+    val customCategoryChannelIds: List<String> = emptyList()
 )
 
 object SettingsBackupManager {
@@ -80,7 +81,8 @@ object SettingsBackupManager {
             hiddenChannelIds = prefs.hiddenChannelIds.toList(),
             customChannelOrder = prefs.customChannelOrder,
             customChannelNumbers = prefs.customChannelNumbers,
-            customAspectRatios = prefs.customAspectRatios
+            customAspectRatios = prefs.customAspectRatios,
+            customCategoryChannelIds = prefs.customCategoryChannelIds.toList()
         )
         return json.encodeToString(SettingsBackupPayload.serializer(), payload)
     }

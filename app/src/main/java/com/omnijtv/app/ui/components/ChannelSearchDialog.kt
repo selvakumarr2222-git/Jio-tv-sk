@@ -1,14 +1,21 @@
 package com.omnijtv.app.ui.components
 
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,7 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,27 +61,88 @@ import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
 
 /**
- * Clean modal search dialog opened from the `Search` dock item.
- * Searches channel names OR exact JioTV+ channel numbers across ALL languages instantly.
+ * Clean modal search dialog opened from the `Search` dock item or TV remote mic.
+ * - Does NOT auto-open the keyboard on TV; click/select the search bar to type.
+ * - Voice search supports speaking a channel name ("Sun TV") or number ("channel 102").
+ * - Back button closes this dialog cleanly without affecting the screen behind it.
  */
 @Composable
 fun ChannelSearchDialog(
     allChannels: List<Channel>,
     activeLanguageFilter: AppLanguage,
+    myListChannelIds: Set<String> = emptySet(),
+    autoStartVoice: Boolean = false,
+    onConsumeAutoStartVoice: () -> Unit = {},
+    onToggleMyList: (Channel) -> Unit = {},
     onInputFocusChange: (Boolean) -> Unit,
     onSelectChannel: (Channel) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
-    val inputFocus = remember { FocusRequester() }
+    var voiceStatus by remember { mutableStateOf<String?>(null) }
+    var textEditingActive by remember { mutableStateOf(false) }
+    val searchFieldFocus = remember { FocusRequester() }
+    val micButtonFocus = remember { FocusRequester() }
 
-    DisposableEffect(Unit) {
-        onInputFocusChange(true)
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                val parsedNumber = extractSpokenChannelNumber(spoken)
+                val exactByNum = parsedNumber?.let { num ->
+                    allChannels.firstOrNull { it.channelNumber == num }
+                }
+                if (exactByNum != null) {
+                    voiceStatus = null
+                    onDismiss()
+                    onSelectChannel(exactByNum)
+                } else {
+                    val cleanedName = spoken
+                        .replace(Regex("""\b(channel|open|play|tune to|watch|number)\b""", RegexOption.IGNORE_CASE), "")
+                        .trim()
+                        .ifEmpty { spoken }
+                    query = parsedNumber?.toString() ?: cleanedName
+                    voiceStatus = "Heard: \"$spoken\""
+                }
+            } else {
+                voiceStatus = "Didn't catch that. Try again."
+            }
+        }
+    }
+
+    fun launchVoiceSearch() {
+        keyboardController?.hide()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a channel name or number")
+        }
+        runCatching {
+            speechLauncher.launch(intent)
+        }.onFailure {
+            voiceStatus = "Voice search isn't available on this device."
+        }
+    }
+
+    // Keep global dialer paused only when user explicitly clicks into the text box
+    DisposableEffect(textEditingActive) {
+        onInputFocusChange(textEditingActive)
         onDispose { onInputFocusChange(false) }
     }
 
+    // Focus Mic button on open (never auto-pops keyboard!)
     LaunchedEffect(Unit) {
-        runCatching { inputFocus.requestFocus() }
+        keyboardController?.hide()
+        if (autoStartVoice) {
+            onConsumeAutoStartVoice()
+            launchVoiceSearch()
+        } else {
+            runCatching { micButtonFocus.requestFocus() }
+        }
     }
 
     val results = remember(allChannels, query) {
@@ -95,9 +168,21 @@ fun ChannelSearchDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = {
+            keyboardController?.hide()
+            onDismiss()
+        },
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false
+        )
     ) {
+        BackHandler {
+            keyboardController?.hide()
+            onDismiss()
+        }
+
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
@@ -122,7 +207,10 @@ fun ChannelSearchDialog(
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = scaledSp(20f)
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = {
+                        keyboardController?.hide()
+                        onDismiss()
+                    }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close search",
@@ -131,56 +219,153 @@ fun ChannelSearchDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(inputFocus)
-                        .onFocusChanged { onInputFocusChange(it.isFocused) },
-                    shape = RoundedCornerShape(16.dp),
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = OmniColors.PrimaryGold)
-                    },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = OmniColors.TextMuted)
-                            }
-                        }
-                    },
-                    placeholder = {
-                        Text(
-                            text = "Channel name or number...",
-                            color = OmniColors.TextMuted,
-                            fontSize = scaledSp(14f),
-                            maxLines = 1
+                // Search bar + Voice Mic button (keyboard stays closed until user clicks the search field)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (textEditingActive) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFieldFocus)
+                                .onFocusChanged {
+                                    if (!it.isFocused) {
+                                        onInputFocusChange(false)
+                                    } else {
+                                        onInputFocusChange(true)
+                                    }
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Search, contentDescription = null, tint = OmniColors.PrimaryGold)
+                            },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = OmniColors.TextMuted)
+                                    }
+                                }
+                            },
+                            placeholder = {
+                                Text(
+                                    text = "Channel name or number...",
+                                    color = OmniColors.TextMuted,
+                                    fontSize = scaledSp(14f),
+                                    maxLines = 1
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    keyboardController?.hide()
+                                    results.firstOrNull()?.let { ch ->
+                                        onDismiss()
+                                        onSelectChannel(ch)
+                                    }
+                                }
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = OmniColors.PrimaryGold,
+                                unfocusedBorderColor = OmniColors.BorderSubtle,
+                                focusedTextColor = OmniColors.TextPrimary,
+                                unfocusedTextColor = OmniColors.TextPrimary,
+                                cursorColor = OmniColors.PrimaryGold,
+                                focusedContainerColor = OmniColors.Background,
+                                unfocusedContainerColor = OmniColors.Background
+                            )
                         )
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            results.firstOrNull()?.let { ch ->
-                                onDismiss()
-                                onSelectChannel(ch)
+                        LaunchedEffect(Unit) {
+                            runCatching { searchFieldFocus.requestFocus() }
+                            keyboardController?.show()
+                        }
+                    } else {
+                        FocusableCard(
+                            onClick = { textEditingActive = true },
+                            cornerRadius = 16.dp,
+                            containerColor = OmniColors.Background,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Tap to type",
+                                    tint = OmniColors.PrimaryGold,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                Text(
+                                    text = query.ifEmpty { "Tap here to type name or #..." },
+                                    color = if (query.isEmpty()) OmniColors.TextMuted else OmniColors.TextPrimary,
+                                    fontSize = scaledSp(14.5f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (query.isNotEmpty()) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear",
+                                        tint = OmniColors.TextMuted,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clickable { query = "" }
+                                    )
+                                }
                             }
                         }
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = OmniColors.PrimaryGold,
-                        unfocusedBorderColor = OmniColors.BorderSubtle,
-                        focusedTextColor = OmniColors.TextPrimary,
-                        unfocusedTextColor = OmniColors.TextPrimary,
-                        cursorColor = OmniColors.PrimaryGold,
-                        focusedContainerColor = OmniColors.Background,
-                        unfocusedContainerColor = OmniColors.Background
+                    }
+
+                    FocusableCard(
+                        onClick = { launchVoiceSearch() },
+                        cornerRadius = 16.dp,
+                        containerColor = OmniColors.PrimaryGold.copy(alpha = 0.16f),
+                        modifier = Modifier.focusRequester(micButtonFocus)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Voice search",
+                                tint = OmniColors.PrimaryGold,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Mic",
+                                color = OmniColors.PrimaryGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(13.5f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                if (voiceStatus != null) {
+                    Text(
+                        text = voiceStatus.orEmpty(),
+                        color = OmniColors.PrimaryGold,
+                        fontSize = scaledSp(12.5f),
+                        fontWeight = FontWeight.SemiBold
                     )
-                )
+                }
 
                 Text(
                     text = if (query.isBlank()) {
-                        "Quick Jump • All Languages"
+                        "Quick Jump • All Languages (or tap Mic to speak)"
                     } else {
                         "${results.size} match${if (results.size == 1) "" else "es"} across all languages"
                     },
@@ -200,14 +385,16 @@ fun ChannelSearchDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 380.dp),
+                            .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(results, key = { it.id }) { channel ->
+                        items(results, key = { it.id }, contentType = { "search_item" }) { channel ->
                             val isOtherLang = activeLanguageFilter != AppLanguage.ALL &&
                                 channel.language != activeLanguageFilter
+                            val inMyList = channel.id in myListChannelIds
                             FocusableCard(
                                 onClick = {
+                                    keyboardController?.hide()
                                     onDismiss()
                                     onSelectChannel(channel)
                                 },
@@ -243,7 +430,18 @@ fun ChannelSearchDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
+                                    IconButton(
+                                        onClick = { onToggleMyList(channel) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (inMyList) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                                            contentDescription = if (inMyList) "Remove from My List" else "Add to My List",
+                                            tint = if (inMyList) OmniColors.PrimaryGold else OmniColors.TextMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
                                     ChannelNumberPill(number = channel.channelNumber)
                                 }
                             }
@@ -256,7 +454,10 @@ fun ChannelSearchDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     OutlinedButton(
-                        onClick = onDismiss,
+                        onClick = {
+                            keyboardController?.hide()
+                            onDismiss()
+                        },
                         shape = RoundedCornerShape(50),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
@@ -266,4 +467,16 @@ fun ChannelSearchDialog(
             }
         }
     }
+}
+
+private val spokenDigitWords = mapOf(
+    "zero" to "0", "oh" to "0", "one" to "1", "two" to "2", "three" to "3",
+    "four" to "4", "five" to "5", "six" to "6", "seven" to "7", "eight" to "8", "nine" to "9"
+)
+
+private fun extractSpokenChannelNumber(raw: String): Int? {
+    val digitsOnly = Regex("""\b(\d{1,4})\b""").find(raw)?.groupValues?.get(1)?.toIntOrNull()
+    if (digitsOnly != null) return digitsOnly
+    val tokens = raw.lowercase().split(Regex("""\s+""")).mapNotNull { spokenDigitWords[it] }
+    return if (tokens.isNotEmpty()) tokens.joinToString("").toIntOrNull() else null
 }

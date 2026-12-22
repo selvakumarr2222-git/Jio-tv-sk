@@ -128,7 +128,7 @@ object M3uParser {
             combined.contains("malayalam") || tvgLang.equals("ml", true) -> AppLanguage.MALAYALAM
             combined.contains("telugu") || tvgLang.equals("te", true) -> AppLanguage.TELUGU
             combined.contains("kannada") || tvgLang.equals("kn", true) -> AppLanguage.KANNADA
-            combined.contains("bengali") || tvgLang.equals("bn", true) -> AppLanguage.BENGALI
+            combined.contains("bengali") || combined.contains("bangla") || tvgLang.equals("bn", true) -> AppLanguage.BENGALI
             combined.contains("marathi") || tvgLang.equals("mr", true) -> AppLanguage.MARATHI
             else -> AppLanguage.ENGLISH
         }
@@ -161,7 +161,10 @@ object M3uParser {
         )
         val base = mutableListOf(primary.isoCode)
         val hasExplicitRegionalName = listOf(
-            "tamil", "telugu", "kannada", "malayalam", "bengali", "marathi", "hindi", "english"
+            "tamil", "telugu", "kannada", "malayalam", "bengali", "bangla",
+            "marathi", "hindi", "english", "odia", "oriya", "gujarati",
+            "punjabi", "assamese", "bhojpuri", "urdu", "nepali", "kashmiri",
+            "rajasthani", "haryanvi", "konkani", "maithili", "marwari", "sanskrit"
         ).any { n.contains(it) }
         when {
             !hasExplicitRegionalName && panIndiaKidsMultiAudio.any { n.contains(it) } -> {

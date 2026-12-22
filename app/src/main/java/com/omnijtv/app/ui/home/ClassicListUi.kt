@@ -27,8 +27,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,24 +58,38 @@ fun ClassicListUi(
     channels: List<ChannelWithEpg>,
     activeChannelId: String?,
     showEpg: Boolean,
+    focusRestoreTrigger: Int = 0,
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onManageChannel: (Channel) -> Unit = {},
+    onFocusedChannel: (Channel) -> Unit = {},
     onRequestChannelEpg: (Channel) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTv.current
+    val focusTargetId = remember(activeChannelId, channels) {
+        if (activeChannelId != null && channels.any { it.channel.id == activeChannelId }) {
+            activeChannelId
+        } else {
+            channels.firstOrNull()?.channel?.id
+        }
+    }
+    val targetFocusRequester = remember { FocusRequester() }
 
-    // Keep the last played channel scrolled into view when returning from the player
-    LaunchedEffect(activeChannelId, channels.size) {
-        if (activeChannelId != null) {
-            val targetIdx = channels.indexOfFirst { it.channel.id == activeChannelId }
-            if (targetIdx >= 0) {
-                val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                if (!visible) {
-                    listState.scrollToItem(index = targetIdx, scrollOffset = -80)
-                }
+    // Scroll to active/last-played channel and hand TV D-pad focus straight to it on open & Back
+    LaunchedEffect(focusRestoreTrigger, focusTargetId, channels.size) {
+        if (focusTargetId == null) return@LaunchedEffect
+        val targetIdx = channels.indexOfFirst { it.channel.id == focusTargetId }
+        if (targetIdx >= 0) {
+            val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+            if (!visible) {
+                listState.scrollToItem(index = targetIdx, scrollOffset = -80)
+            }
+            if (isTv) {
+                withFrameNanos { }
+                withFrameNanos { }
+                runCatching { targetFocusRequester.requestFocus() }
             }
         }
     }
@@ -87,9 +105,14 @@ fun ClassicListUi(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(channels, key = { it.channel.id }) { item ->
+        items(
+            items = channels,
+            key = { it.channel.id },
+            contentType = { "classic_channel_row" }
+        ) { item ->
             val channel = item.channel
             val isActive = channel.id == activeChannelId
+            val isTarget = channel.id == focusTargetId
             LaunchedEffect(channel.id, showEpg, item.currentProgram == null) {
                 if (showEpg && item.currentProgram == null) {
                     onRequestChannelEpg(channel)
@@ -97,8 +120,11 @@ fun ClassicListUi(
             }
             FocusableCard(
                 onClick = { onChannelClick(channel) },
+                onLongClick = { onManageChannel(channel) },
+                onFocused = { onFocusedChannel(channel) },
                 isSelected = isActive,
-                cornerRadius = 18.dp
+                cornerRadius = 18.dp,
+                modifier = if (isTarget) Modifier.focusRequester(targetFocusRequester) else Modifier
             ) {
                 Row(
                     modifier = Modifier

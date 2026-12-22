@@ -95,4 +95,27 @@ class RemoteKeyInterceptorTest {
         )
         assertEquals(RemoteAction.RecallLastChannel, yellow)
     }
+
+    @Test
+    fun `red opens quick channel list and green toggles favorite`() {
+        val red = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_PROG_RED,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false
+        )
+        assertEquals(RemoteAction.OpenQuickChannelList, red)
+
+        val green = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_PROG_GREEN,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = false,
+            hasActiveDialerDigits = false
+        )
+        assertEquals(RemoteAction.ToggleFavorite, green)
+    }
 }
