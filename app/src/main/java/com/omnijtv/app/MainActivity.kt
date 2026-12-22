@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
             val crossLanguageBadge by viewModel.crossLanguageBadge.collectAsStateWithLifecycle()
             val dialerState by viewModel.dialerState.collectAsStateWithLifecycle()
             val hudVisible by viewModel.playerHudVisible.collectAsStateWithLifecycle()
+            val infoBannerVisible by viewModel.playerInfoBannerVisible.collectAsStateWithLifecycle()
             val quickDrawerOpen by viewModel.quickChannelDrawerOpen.collectAsStateWithLifecycle()
             val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
             val isSourceBusy by viewModel.isSourceBusy.collectAsStateWithLifecycle()
@@ -236,6 +237,7 @@ class MainActivity : ComponentActivity() {
                                     onVerifyJioOtp = viewModel::verifyJioOtpAndSync,
                                     onSyncJioTvGo = viewModel::syncJioTvGoPlaylist,
                                     onInputFocusChange = viewModel::setTextInputFocused,
+                                    onRegisterTvKeyConsumer = viewModel::setTvKeyConsumer,
                                     onComplete = viewModel::completeOnboarding
                                 )
                             }
@@ -304,6 +306,7 @@ class MainActivity : ComponentActivity() {
                                 preferences = preferences,
                                 crossLanguageBadge = crossLanguageBadge,
                                 hudVisible = hudVisible,
+                                infoBannerVisible = infoBannerVisible,
                                 quickChannelDrawerOpen = quickDrawerOpen,
                                 onToggleHud = viewModel::togglePlayerHud,
                                 onKeepHudAlive = viewModel::showHudTemporarily,
@@ -451,6 +454,7 @@ class MainActivity : ComponentActivity() {
                             onVerifyJioOtp = viewModel::verifyJioOtpAndSync,
                             onSyncJioTvGo = viewModel::syncJioTvGoPlaylist,
                             onInputFocusChange = viewModel::setTextInputFocused,
+                            onRegisterTvKeyConsumer = viewModel::setTvKeyConsumer,
                             onDismiss = viewModel::dismissJioLoginDialog
                         )
                     }

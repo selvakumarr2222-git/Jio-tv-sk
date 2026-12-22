@@ -82,6 +82,7 @@ fun JioOtpLoginForm(
     onVerifyJioOtp: (serverUrl: String, mobileNumber: String, otp: String) -> Unit,
     onSyncJioTvGo: (serverUrl: String) -> Unit,
     onInputFocusChange: (Boolean) -> Unit = {},
+    onRegisterTvKeyConsumer: (((Int) -> Boolean)?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTv.current
@@ -95,7 +96,44 @@ fun JioOtpLoginForm(
 
     DisposableEffect(Unit) {
         onInputFocusChange(true)
-        onDispose { onInputFocusChange(false) }
+        onDispose {
+            onInputFocusChange(false)
+            onRegisterTvKeyConsumer(null)
+        }
+    }
+
+    val enteringOtpState = otpSentForNumber != null
+    // Allow physical TV remote numpad keys (0-9, numpad 0-9, Del/Backspace) to type directly
+    // into the mobile number / OTP readout regardless of which on-screen button is focused.
+    DisposableEffect(isTv, enteringOtpState) {
+        if (isTv) {
+            onRegisterTvKeyConsumer { keyCode ->
+                val digit = com.omnijtv.app.player.RemoteKeyInterceptor.keyCodeToDigit(keyCode)
+                when {
+                    digit != null -> {
+                        if (enteringOtpState) {
+                            if (otpInput.length < 8) otpInput += digit.toString()
+                        } else {
+                            if (mobileInput.length < 10) mobileInput += digit.toString()
+                        }
+                        true
+                    }
+                    keyCode == android.view.KeyEvent.KEYCODE_DEL ||
+                        keyCode == android.view.KeyEvent.KEYCODE_FORWARD_DEL -> {
+                        if (enteringOtpState) {
+                            if (otpInput.isNotEmpty()) otpInput = otpInput.dropLast(1)
+                        } else {
+                            if (mobileInput.isNotEmpty()) mobileInput = mobileInput.dropLast(1)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        onDispose {
+            if (isTv) onRegisterTvKeyConsumer(null)
+        }
     }
 
     val targetServerUrl = serverUrl.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
@@ -635,6 +673,7 @@ fun JioLoginDialog(
     onVerifyJioOtp: (serverUrl: String, mobileNumber: String, otp: String) -> Unit,
     onSyncJioTvGo: (serverUrl: String) -> Unit,
     onInputFocusChange: (Boolean) -> Unit,
+    onRegisterTvKeyConsumer: (((Int) -> Boolean)?) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     Dialog(
@@ -691,7 +730,8 @@ fun JioLoginDialog(
                     onSendJioOtp = onSendJioOtp,
                     onVerifyJioOtp = onVerifyJioOtp,
                     onSyncJioTvGo = onSyncJioTvGo,
-                    onInputFocusChange = onInputFocusChange
+                    onInputFocusChange = onInputFocusChange,
+                    onRegisterTvKeyConsumer = onRegisterTvKeyConsumer
                 )
 
                 Row(

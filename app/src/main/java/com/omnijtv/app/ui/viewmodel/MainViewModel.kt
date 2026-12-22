@@ -188,8 +188,15 @@ class MainViewModel(
     private val _dialerState = MutableStateFlow(DialerUiState())
     val dialerState: StateFlow<DialerUiState> = _dialerState.asStateFlow()
 
-    private val _playerHudVisible = MutableStateFlow(true)
+    private val _playerHudVisible = MutableStateFlow(false)
     val playerHudVisible: StateFlow<Boolean> = _playerHudVisible.asStateFlow()
+
+    // Lightweight zapping info banner shown when changing channels (NEVER blocks D-pad channel switching!)
+    private val _playerInfoBannerVisible = MutableStateFlow(false)
+    val playerInfoBannerVisible: StateFlow<Boolean> = _playerInfoBannerVisible.asStateFlow()
+
+    // Optional direct key consumer for TV-mode built-in keypads (e.g. Jio mobile # / OTP login)
+    private var tvKeyConsumer: ((Int) -> Boolean)? = null
 
     private val _quickChannelDrawerOpen = MutableStateFlow(false)
     val quickChannelDrawerOpen: StateFlow<Boolean> = _quickChannelDrawerOpen.asStateFlow()
@@ -229,6 +236,7 @@ class MainViewModel(
 
     private var dialerTimeoutJob: Job? = null
     private var hudAutoHideJob: Job? = null
+    private var infoBannerAutoHideJob: Job? = null
     private var didAttemptStartupAutoPlay = false
     private var didAttemptStartupEpgSync = false
 
@@ -495,7 +503,11 @@ class MainViewModel(
             _currentScreen.value = AppScreen.PLAYER
         }
         _quickChannelDrawerOpen.value = false
-        showHudTemporarily()
+        // Close interactive OK menu if open and show only the lightweight zapping banner so
+        // rapid D-pad Up/Down channel surfing is never blocked!
+        _playerHudVisible.value = false
+        hudAutoHideJob?.cancel()
+        showInfoBannerTemporarily()
         playerManager.playChannel(channel, prefs)
 
         viewModelScope.launch {
@@ -644,7 +656,19 @@ class MainViewModel(
         _isTextInputFocused.value = focused
     }
 
+    fun setTvKeyConsumer(consumer: ((Int) -> Boolean)?) {
+        tvKeyConsumer = consumer
+    }
+
     fun handleKeyEvent(keyCode: Int, action: Int): Boolean {
+        // Let active TV built-in keypads (Jio login mobile # / OTP) consume remote digits directly
+        if (action == KeyEvent.ACTION_DOWN) {
+            val consumer = tvKeyConsumer
+            if (consumer != null && consumer(keyCode)) {
+                return true
+            }
+        }
+
         // Never hijack soft/hardware keyboard keys during Onboarding, Settings, dialogs, or while typing in a text field
         val screen = _currentScreen.value
         if (screen == AppScreen.ONBOARDING ||
@@ -750,11 +774,22 @@ class MainViewModel(
     }
 
     fun showHudTemporarily() {
+        _playerInfoBannerVisible.value = false
+        infoBannerAutoHideJob?.cancel()
         _playerHudVisible.value = true
         hudAutoHideJob?.cancel()
         hudAutoHideJob = viewModelScope.launch {
             delay(8_000L)
             _playerHudVisible.value = false
+        }
+    }
+
+    fun showInfoBannerTemporarily() {
+        _playerInfoBannerVisible.value = true
+        infoBannerAutoHideJob?.cancel()
+        infoBannerAutoHideJob = viewModelScope.launch {
+            delay(3_500L)
+            _playerInfoBannerVisible.value = false
         }
     }
 

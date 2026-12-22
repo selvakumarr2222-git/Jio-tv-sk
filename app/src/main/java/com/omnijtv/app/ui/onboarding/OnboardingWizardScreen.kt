@@ -72,6 +72,7 @@ fun OnboardingWizardScreen(
     onVerifyJioOtp: (serverUrl: String, mobileNumber: String, otp: String) -> Unit,
     onSyncJioTvGo: (serverUrl: String) -> Unit,
     onInputFocusChange: (Boolean) -> Unit,
+    onRegisterTvKeyConsumer: (((Int) -> Boolean)?) -> Unit = {},
     onComplete: (AppLanguage, VideoQuality, List<String>) -> Unit
 ) {
     val totalSteps = 4
@@ -220,6 +221,7 @@ fun OnboardingWizardScreen(
                                 onVerifyJioOtp = onVerifyJioOtp,
                                 onSyncJioTvGo = onSyncJioTvGo,
                                 onInputFocusChange = onInputFocusChange,
+                                onRegisterTvKeyConsumer = onRegisterTvKeyConsumer,
                                 modifier = Modifier.padding(16.dp)
                             )
                         }

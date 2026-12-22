@@ -3,12 +3,17 @@ package com.omnijtv.app.ui.player
 import android.content.res.Configuration
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,14 +69,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -122,6 +137,7 @@ fun PlayerScreen(
     preferences: UserPreferences,
     crossLanguageBadge: AppLanguage?,
     hudVisible: Boolean,
+    infoBannerVisible: Boolean = false,
     quickChannelDrawerOpen: Boolean,
     onToggleHud: () -> Unit,
     onKeepHudAlive: () -> Unit,
@@ -164,6 +180,13 @@ fun PlayerScreen(
     )
 
     var dragAccumulator by remember { mutableStateOf(0f) }
+    val playPauseFocus = remember { FocusRequester() }
+
+    LaunchedEffect(hudVisible, quickChannelDrawerOpen, activeDrawer) {
+        if (hudVisible && !quickChannelDrawerOpen && activeDrawer == PlayerDrawerPanel.NONE && isLandscape) {
+            runCatching { playPauseFocus.requestFocus() }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -185,17 +208,15 @@ fun PlayerScreen(
                     onDragCancel = { dragAccumulator = 0f }
                 )
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {
+            .pointerInput(activeDrawer) {
+                detectTapGestures {
                     if (activeDrawer != PlayerDrawerPanel.NONE) {
                         activeDrawer = PlayerDrawerPanel.NONE
                     } else {
                         onToggleHud()
                     }
                 }
-            )
+            }
     ) {
         // Media3 Surface / PlayerView
         AndroidView(
@@ -285,6 +306,69 @@ fun PlayerScreen(
             }
         }
 
+        // Lightweight Zapping Info Banner (shown automatically on channel change — NEVER blocks D-pad!)
+        AnimatedVisibility(
+            visible = infoBannerVisible && !hudVisible && !quickChannelDrawerOpen && channel != null && isLandscape,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+        ) {
+            if (channel != null) {
+                val currentProg = activeChannelWithEpg?.currentProgram
+                val nextProg = activeChannelWithEpg?.nextProgram
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        ChannelLogoBox(channel = channel, size = 46.dp)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ChannelNumberPill(number = channel.channelNumber, highlighted = true, compact = true)
+                                Text(
+                                    text = channel.name,
+                                    color = OmniColors.TextPrimary,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = scaledSp(17f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                playbackState.videoInfo.resolutionBadge?.let { QualityBadgePill(it) }
+                            }
+                            if (currentProg != null) {
+                                EpgProgramSummary(current = currentProg, next = nextProg, compact = false)
+                            } else {
+                                Text(
+                                    text = "${channel.language.displayName} • ${channel.category.label}",
+                                    color = OmniColors.TextSecondary,
+                                    fontSize = scaledSp(12.5f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // HUD Overlay (Top Bar + Zapping Banner + Large Elderly Controls)
         AnimatedVisibility(
             visible = hudVisible && !quickChannelDrawerOpen,
@@ -363,6 +447,7 @@ fun PlayerScreen(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (previousChannel != null) {
+                                var lastFocused by remember { mutableStateOf(false) }
                                 Button(
                                     onClick = {
                                         onKeepHudAlive()
@@ -373,44 +458,44 @@ fun PlayerScreen(
                                         contentColor = OmniColors.OnPrimaryGold
                                     ),
                                     shape = RoundedCornerShape(50),
+                                    border = if (lastFocused) BorderStroke(3.dp, Color.White) else null,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(40.dp)
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .onFocusChanged {
+                                            lastFocused = it.isFocused
+                                            if (it.isFocused) onKeepHudAlive()
+                                        }
                                 ) {
                                     Icon(Icons.Rounded.History, contentDescription = "Last Channel", modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Last", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(13f), maxLines = 1, softWrap = false)
                                 }
                             }
-                            Surface(
-                                shape = CircleShape,
-                                color = OmniColors.Surface.copy(alpha = 0.85f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        onOpenDialpad()
-                                    },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Dialpad, contentDescription = "Dial #", tint = OmniColors.TextPrimary, modifier = Modifier.size(20.dp))
+                            TvFocusCircleButton(
+                                icon = Icons.Rounded.Dialpad,
+                                contentDescription = "Dial #",
+                                size = 42.dp,
+                                iconSize = 20.dp,
+                                isPrimary = false,
+                                onFocused = onKeepHudAlive,
+                                onClick = {
+                                    onKeepHudAlive()
+                                    onOpenDialpad()
                                 }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = OmniColors.Surface.copy(alpha = 0.85f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        onKeepHudAlive()
-                                        activeDrawer = PlayerDrawerPanel.OPTIONS_MENU
-                                    },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Settings, contentDescription = "Player Options", tint = OmniColors.TextPrimary, modifier = Modifier.size(20.dp))
+                            )
+                            TvFocusCircleButton(
+                                icon = Icons.Rounded.Settings,
+                                contentDescription = "Player Options",
+                                size = 42.dp,
+                                iconSize = 20.dp,
+                                isPrimary = false,
+                                onFocused = onKeepHudAlive,
+                                onClick = {
+                                    onKeepHudAlive()
+                                    activeDrawer = PlayerDrawerPanel.OPTIONS_MENU
                                 }
-                            }
+                            )
                         }
                     }
 
@@ -421,110 +506,75 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Surface(
+                        TvFocusCircleButton(
+                            icon = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous channel",
+                            size = 54.dp,
+                            iconSize = 28.dp,
+                            isPrimary = false,
+                            onFocused = onKeepHudAlive,
                             onClick = {
                                 onKeepHudAlive()
                                 onStepChannel(-1)
-                            },
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.58f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SkipPrevious,
-                                    contentDescription = "Previous channel",
-                                    tint = OmniColors.TextPrimary,
-                                    modifier = Modifier.size(28.dp)
-                                )
                             }
-                        }
+                        )
 
                         if (playbackState.isSeekable) {
-                            Surface(
+                            TvFocusCircleButton(
+                                icon = Icons.Rounded.Replay10,
+                                contentDescription = "Rewind 10 seconds",
+                                size = 54.dp,
+                                iconSize = 26.dp,
+                                isPrimary = false,
+                                onFocused = onKeepHudAlive,
                                 onClick = {
                                     onKeepHudAlive()
                                     onSeekBy(-10_000L)
-                                },
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.58f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Replay10,
-                                        contentDescription = "Rewind 10 seconds",
-                                        tint = OmniColors.TextPrimary,
-                                        modifier = Modifier.size(26.dp)
-                                    )
                                 }
-                            }
+                            )
                         }
 
-                        Surface(
+                        TvFocusCircleButton(
+                            icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                            size = 74.dp,
+                            iconSize = 38.dp,
+                            isPrimary = true,
+                            modifier = Modifier.focusRequester(playPauseFocus),
+                            onFocused = onKeepHudAlive,
                             onClick = {
                                 onKeepHudAlive()
                                 onTogglePlayPause()
-                            },
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.68f),
-                            border = BorderStroke(2.dp, OmniColors.PrimaryGold.copy(alpha = 0.9f)),
-                            shadowElevation = 12.dp,
-                            modifier = Modifier.size(72.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                                    tint = OmniColors.PrimaryGold,
-                                    modifier = Modifier.size(38.dp)
-                                )
                             }
-                        }
+                        )
 
                         if (playbackState.isSeekable) {
-                            Surface(
+                            TvFocusCircleButton(
+                                icon = Icons.Rounded.Forward10,
+                                contentDescription = "Forward 10 seconds",
+                                size = 54.dp,
+                                iconSize = 26.dp,
+                                isPrimary = false,
+                                onFocused = onKeepHudAlive,
                                 onClick = {
                                     onKeepHudAlive()
                                     onSeekBy(10_000L)
-                                },
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.58f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Forward10,
-                                        contentDescription = "Forward 10 seconds",
-                                        tint = OmniColors.TextPrimary,
-                                        modifier = Modifier.size(26.dp)
-                                    )
                                 }
-                            }
+                            )
                         }
 
-                        Surface(
+                        TvFocusCircleButton(
+                            icon = Icons.Rounded.SkipNext,
+                            contentDescription = "Next channel",
+                            size = 54.dp,
+                            iconSize = 28.dp,
+                            isPrimary = false,
+                            onFocused = onKeepHudAlive,
                             onClick = {
                                 onKeepHudAlive()
                                 onStepChannel(1)
-                            },
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.58f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SkipNext,
-                                    contentDescription = "Next channel",
-                                    tint = OmniColors.TextPrimary,
-                                    modifier = Modifier.size(28.dp)
-                                )
                             }
-                        }
+                        )
                     }
 
                     // Semi-transparent Bottom Info Banner: channel #, name, resolution & current program
@@ -1140,6 +1190,78 @@ fun PlayerScreen(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun TvFocusCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    size: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+    isPrimary: Boolean,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.12f else 1.0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "hudCircleScale"
+    )
+    Surface(
+        shape = CircleShape,
+        color = when {
+            focused && isPrimary -> OmniColors.PrimaryGold
+            focused -> Color.Black.copy(alpha = 0.88f)
+            isPrimary -> Color.Black.copy(alpha = 0.72f)
+            else -> Color.Black.copy(alpha = 0.60f)
+        },
+        border = BorderStroke(
+            width = if (focused) 3.dp else if (isPrimary) 2.dp else 1.dp,
+            color = when {
+                focused -> Color.White
+                isPrimary -> OmniColors.PrimaryGold.copy(alpha = 0.9f)
+                else -> Color.White.copy(alpha = 0.26f)
+            }
+        ),
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown &&
+                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                ) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = when {
+                    focused && isPrimary -> OmniColors.OnPrimaryGold
+                    focused -> OmniColors.PrimaryGold
+                    isPrimary -> OmniColors.PrimaryGold
+                    else -> OmniColors.TextPrimary
+                },
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 
