@@ -138,7 +138,7 @@ class OmniPlayerManager(private val context: Context) {
         val dynamicHttpDataSourceFactory = DataSource.Factory {
             val headers = activeStreamHeaders
             val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-            val extraHeaders = headers.filterKeys { !it.key.equals("User-Agent", true) }
+            val extraHeaders = headers.filterKeys { k -> !k.equals("User-Agent", true) }
             DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(5_000)
