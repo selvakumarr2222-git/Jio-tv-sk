@@ -58,6 +58,7 @@ class PreferencesRepository(private val context: Context) {
         val CUSTOM_CHANNEL_NUMBERS = stringPreferencesKey("custom_channel_numbers")
         val CUSTOM_ASPECT_RATIOS = stringPreferencesKey("custom_aspect_ratios")
         val CUSTOM_CATEGORY_IDS = stringPreferencesKey("custom_category_ids")
+        val INCLUDE_IPTV_ORG_TAMIL = booleanPreferencesKey("include_iptv_org_tamil")
         val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
     }
 
@@ -140,6 +141,7 @@ class PreferencesRepository(private val context: Context) {
                 ?.filter { it.isNotEmpty() }
                 ?.toSet()
                 ?: emptySet(),
+            includeIptvOrgTamil = prefs[Keys.INCLUDE_IPTV_ORG_TAMIL] ?: true,
             previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER]
         )
     }
@@ -225,6 +227,9 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setCustomCategoryChannelIds(ids: Set<String>) = update {
         it[Keys.CUSTOM_CATEGORY_IDS] = ids.joinToString("\n")
     }
+    suspend fun setIncludeIptvOrgTamil(include: Boolean) = update {
+        it[Keys.INCLUDE_IPTV_ORG_TAMIL] = include
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
@@ -259,6 +264,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CUSTOM_ASPECT_RATIOS] = payload.customAspectRatios.entries
                 .joinToString("\n") { (id, mode) -> "$id=${mode.name}" }
             prefs[Keys.CUSTOM_CATEGORY_IDS] = payload.customCategoryChannelIds.joinToString("\n")
+            prefs[Keys.INCLUDE_IPTV_ORG_TAMIL] = payload.includeIptvOrgTamil
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

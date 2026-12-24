@@ -22,11 +22,23 @@ interface ChannelDao {
     @Query("SELECT COUNT(*) FROM channels")
     suspend fun count(): Int
 
+    @Query("SELECT COUNT(*) FROM channels WHERE id LIKE 'iptvorg_%'")
+    suspend fun countIptvOrg(): Int
+
+    @Query("SELECT channelNumber FROM channels WHERE id NOT LIKE 'iptvorg_%'")
+    suspend fun getPrimaryChannelNumbers(): List<Int>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(channels: List<ChannelEntity>)
 
     @Query("UPDATE channels SET isFavorite = :isFavorite WHERE id = :channelId")
     suspend fun setFavorite(channelId: String, isFavorite: Boolean)
+
+    @Query("DELETE FROM channels WHERE id NOT LIKE 'iptvorg_%'")
+    suspend fun clearPrimaryChannels()
+
+    @Query("DELETE FROM channels WHERE id LIKE 'iptvorg_%'")
+    suspend fun clearIptvOrgChannels()
 
     @Query("DELETE FROM channels")
     suspend fun clearAll()

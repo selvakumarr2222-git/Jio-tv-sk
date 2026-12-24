@@ -132,6 +132,8 @@ fun SettingsScreen(
     onSetAudioPriority: (List<String>) -> Unit,
     onImportM3u: (String) -> Unit,
     onResetCatalog: () -> Unit,
+    onSetIncludeIptvOrgTamil: (Boolean) -> Unit = {},
+    onSyncIptvOrgTamil: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val isTv = LocalIsTv.current
@@ -695,7 +697,13 @@ fun SettingsScreen(
             // 7. Manage Channels & Playlist
             item {
                 val removedChannels = allChannels.filter { it.id in preferences.hiddenChannelIds }
+                val iptvOrgCount = allChannels.count { it.id.startsWith("iptvorg_") }
                 SettingsSectionCard(title = "Channels & Playlist") {
+                    CompactToggleRow(
+                        title = "Include IPTV-org Tamil (${if (iptvOrgCount > 0) "$iptvOrgCount" else "100+"})",
+                        checked = preferences.includeIptvOrgTamil,
+                        onCheckedChange = onSetIncludeIptvOrgTamil
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -713,11 +721,19 @@ fun SettingsScreen(
                             Text("Remove Channels", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
                         }
                         OutlinedButton(
-                            onClick = { showM3uDialog = true },
+                            onClick = onSyncIptvOrgTamil,
+                            enabled = !isSourceBusy,
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, OmniColors.PrimaryGold)
                         ) {
-                            Text("Paste M3U", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                            Text("Update IPTV-org Tamil", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = { showM3uDialog = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                        ) {
+                            Text("Paste M3U", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
                         }
                         OutlinedButton(
                             onClick = onResetCatalog,

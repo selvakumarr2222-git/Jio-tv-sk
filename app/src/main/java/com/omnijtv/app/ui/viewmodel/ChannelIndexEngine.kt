@@ -76,6 +76,7 @@ object ChannelIndexEngine {
                         compareByDescending<Channel> {
                             preferredLanguage != AppLanguage.ALL && it.language == preferredLanguage
                         }
+                            .thenByDescending { !it.id.startsWith("iptvorg_") }
                             .thenByDescending { it.isFavorite }
                             .thenByDescending { it.isUhd4k }
                             .thenByDescending { it.isHd }

@@ -86,5 +86,6 @@ data class UserPreferences(
     val customChannelNumbers: Map<String, Int> = emptyMap(),
     val customAspectRatios: Map<String, AspectRatioMode> = emptyMap(),
     val customCategoryChannelIds: Set<String> = emptySet(),
+    val includeIptvOrgTamil: Boolean = true,
     val previousWatchedChannelNumber: Int? = null
 )

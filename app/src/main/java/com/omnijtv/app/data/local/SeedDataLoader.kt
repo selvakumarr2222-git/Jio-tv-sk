@@ -43,6 +43,11 @@ class SeedDataLoader(private val context: Context) {
         return ChannelNumberMapper.fromJson(raw)
     }
 
+    fun loadBundledIptvOrgTamilM3u(): String =
+        context.assets.open("iptv_org_tamil.m3u")
+            .bufferedReader()
+            .use { it.readText() }
+
     fun loadSeedChannels(
         mapper: ChannelNumberMapper,
         existingFavorites: Set<String> = emptySet()

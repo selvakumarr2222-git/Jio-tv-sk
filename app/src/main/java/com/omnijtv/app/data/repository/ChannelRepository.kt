@@ -1,5 +1,6 @@
 package com.omnijtv.app.data.repository
 
+import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.EpgProgram
 import com.omnijtv.app.data.local.ChannelNumberMapper
@@ -67,8 +68,8 @@ class ChannelRepository(
     }
 
     /**
-     * Refreshes the channel catalog from an M3U playlist while keeping exact JioTV+ channel
-     * numbers (from channel_number_map.json) and user favorites intact.
+     * Refreshes the primary channel catalog from an M3U playlist while keeping exact JioTV+
+     * channel numbers, user favorites, and merged IPTV-org Tamil channels intact.
      */
     suspend fun importM3uPlaylist(m3uContent: String): Int = withContext(Dispatchers.IO) {
         val favorites = channelDao.getFavoriteIds().toSet()
@@ -78,16 +79,60 @@ class ChannelRepository(
             existingFavorites = favorites
         )
         if (parsed.isNotEmpty()) {
-            channelDao.clearAll()
+            channelDao.clearPrimaryChannels()
             channelDao.upsertAll(parsed.map { ChannelEntity.fromDomain(it) })
         }
         parsed.size
     }
 
-    suspend fun resetToBundledCatalog() = withContext(Dispatchers.IO) {
+    suspend fun hasIptvOrgChannels(): Boolean = withContext(Dispatchers.IO) {
+        channelDao.countIptvOrg() > 0
+    }
+
+    suspend fun countPrimaryChannels(): Int = withContext(Dispatchers.IO) {
+        val total = channelDao.count()
+        val iptv = channelDao.countIptvOrg()
+        (total - iptv).coerceAtLeast(0)
+    }
+
+    /**
+     * Non-destructively merges iptv-org Tamil channels (ID prefix `iptvorg_`, numbers 3001+)
+     * alongside the user's primary JioTV Go or demo channels without overwriting them.
+     */
+    suspend fun syncIptvOrgTamil(m3uContent: String? = null): Int = withContext(Dispatchers.IO) {
+        val raw = m3uContent ?: runCatching { seedDataLoader.loadBundledIptvOrgTamilM3u() }.getOrDefault("")
+        if (raw.isBlank()) return@withContext 0
+        val favorites = channelDao.getFavoriteIds().toSet()
+        val reserved = channelDao.getPrimaryChannelNumbers().toSet()
+        val parsed = M3uParser.parse(
+            m3uContent = raw,
+            mapper = mapper,
+            existingFavorites = favorites,
+            defaultLanguage = AppLanguage.TAMIL,
+            idPrefix = "iptvorg_",
+            fallbackNumberStart = 3001,
+            reservedNumbers = reserved,
+            cleanDisplayNames = true
+        )
+        if (parsed.isNotEmpty()) {
+            channelDao.clearIptvOrgChannels()
+            channelDao.upsertAll(parsed.map { ChannelEntity.fromDomain(it) })
+        }
+        parsed.size
+    }
+
+    suspend fun removeIptvOrgTamil() = withContext(Dispatchers.IO) {
+        channelDao.clearIptvOrgChannels()
+    }
+
+    suspend fun resetToBundledCatalog(keepIptvOrg: Boolean = true) = withContext(Dispatchers.IO) {
         val favorites = channelDao.getFavoriteIds().toSet()
         val seedChannels = seedDataLoader.loadSeedChannels(mapper, favorites)
-        channelDao.clearAll()
+        if (keepIptvOrg) {
+            channelDao.clearPrimaryChannels()
+        } else {
+            channelDao.clearAll()
+        }
         channelDao.upsertAll(seedChannels.map { ChannelEntity.fromDomain(it) })
         val seedEpg = seedDataLoader.loadSeedEpg()
         epgDao.clearAll()

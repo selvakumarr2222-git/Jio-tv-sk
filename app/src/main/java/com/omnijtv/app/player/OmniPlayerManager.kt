@@ -13,6 +13,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -73,6 +74,8 @@ class OmniPlayerManager(private val context: Context) {
     private var retryJob: Job? = null
     private var useWidevineL3Fallback = false
     private var useHlsFallback = false
+    @Volatile
+    private var activeStreamHeaders: Map<String, String> = emptyMap()
     val audioEnhancer = AudioEnhancerManager()
 
     private val _playbackState = MutableStateFlow(PlaybackUiState())
@@ -130,21 +133,35 @@ class OmniPlayerManager(private val context: Context) {
 
         val loadControl = buildLoadControl(preferences.bufferProfile)
 
-        // Enable cross-protocol redirects (http://127.0.0.1:5001 -> https://cdn...) required by JioTV Go
+        // Enable cross-protocol redirects (http://127.0.0.1:5001 -> https://cdn...) and per-channel headers
         // Keep HTTP connect/read timeouts at 5s so stalled live streams trigger auto-reconnect quickly
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+        val dynamicHttpDataSourceFactory = DataSource.Factory {
+            val headers = activeStreamHeaders
+            val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+            val extraHeaders = headers.filterKeys { !it.key.equals("User-Agent", true) }
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(5_000)
+                .setReadTimeoutMs(5_000)
+                .apply {
+                    if (!ua.isNullOrBlank()) setUserAgent(ua)
+                    if (extraHeaders.isNotEmpty()) setDefaultRequestProperties(extraHeaders)
+                }
+                .createDataSource()
+        }
+        val drmHttpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(5_000)
             .setReadTimeoutMs(5_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(httpDataSourceFactory)
+            .setDataSourceFactory(dynamicHttpDataSourceFactory)
             .setDrmSessionManagerProvider { mediaItem ->
                 val drmConfig = mediaItem.localConfiguration?.drmConfiguration
                 if (drmConfig == null) {
                     DefaultDrmSessionManagerProvider().get(mediaItem)
                 } else {
                     val licenseUrl = drmConfig.licenseUri?.toString().orEmpty()
-                    val drmCallback = HttpMediaDrmCallback(licenseUrl, httpDataSourceFactory).apply {
+                    val drmCallback = HttpMediaDrmCallback(licenseUrl, drmHttpDataSourceFactory).apply {
                         drmConfig.licenseRequestHeaders.forEach { (k, v) ->
                             setKeyRequestProperty(k, v)
                         }
@@ -263,7 +280,8 @@ class OmniPlayerManager(private val context: Context) {
         } else {
             channel.streamUrl
         }
-        val (cleanStreamUrl, _) = splitUrlAndPipeHeaders(rawUrl)
+        val (cleanStreamUrl, streamHeaders) = splitUrlAndPipeHeaders(rawUrl)
+        activeStreamHeaders = streamHeaders
 
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(cleanStreamUrl))

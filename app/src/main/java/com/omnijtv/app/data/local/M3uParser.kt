@@ -3,19 +3,27 @@ package com.omnijtv.app.data.local
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.ChannelCategory
+import java.net.URLEncoder
 
 /**
  * Parses standard IPTV #EXTM3U playlists while preserving exact JioTV+ channel numbering
- * via [ChannelNumberMapper].
+ * via [ChannelNumberMapper], plus optional #EXTVLCOPT / http-user-agent / http-referrer headers
+ * used by iptv-org playlists.
  */
 object M3uParser {
 
     private val attrRegex = Regex("""([a-zA-Z0-9_-]+)="([^"]*)"""")
+    private val displayNoiseRegex = Regex("""\s*(\(\d{3,4}p\)|\[[^\]]+\]|\(India\))""", RegexOption.IGNORE_CASE)
 
     fun parse(
         m3uContent: String,
         mapper: ChannelNumberMapper,
-        existingFavorites: Set<String> = emptySet()
+        existingFavorites: Set<String> = emptySet(),
+        defaultLanguage: AppLanguage? = null,
+        idPrefix: String = "",
+        fallbackNumberStart: Int = 1001,
+        reservedNumbers: Set<Int> = emptySet(),
+        cleanDisplayNames: Boolean = false
     ): List<Channel> {
         val lines = m3uContent.lineSequence()
             .map { it.trim() }
@@ -23,11 +31,14 @@ object M3uParser {
             .toList()
 
         val result = mutableListOf<Channel>()
+        val usedInBatch = reservedNumbers.toMutableSet()
         var pendingMeta: ExtInfMeta? = null
         var pendingManifestType = ""
         var pendingLicenseType = ""
         var pendingLicenseKey = ""
-        var fallbackCounter = 1001
+        var pendingUserAgent = ""
+        var pendingReferrer = ""
+        var fallbackCounter = fallbackNumberStart.coerceAtLeast(1001)
 
         for (line in lines) {
             when {
@@ -36,6 +47,20 @@ object M3uParser {
                     pendingManifestType = ""
                     pendingLicenseType = ""
                     pendingLicenseKey = ""
+                    pendingUserAgent = pendingMeta.httpUserAgent
+                    pendingReferrer = pendingMeta.httpReferrer
+                }
+                line.startsWith("#EXTVLCOPT:", ignoreCase = true) -> {
+                    val opt = line.substringAfter(':', "").trim()
+                    val eq = opt.indexOf('=')
+                    if (eq > 0) {
+                        val key = opt.substring(0, eq).trim().lowercase()
+                        val value = opt.substring(eq + 1).trim()
+                        when (key) {
+                            "http-user-agent" -> if (value.isNotEmpty()) pendingUserAgent = value
+                            "http-referrer", "http-referer" -> if (value.isNotEmpty()) pendingReferrer = value
+                        }
+                    }
                 }
                 line.startsWith("#KODIPROP:", ignoreCase = true) -> {
                     val prop = line.substringAfter(':', "").trim()
@@ -49,45 +74,81 @@ object M3uParser {
                 }
                 !line.startsWith("#") && pendingMeta != null -> {
                     val meta = pendingMeta
-                    val canonicalId = mapper.resolveCanonicalId(meta.tvgId, meta.name)
-                    val number = mapper.resolveChannelNumber(
-                        canonicalId = canonicalId,
-                        channelName = meta.name,
-                        fallbackSeed = fallbackCounter
-                    )
-                    if (!mapper.isExactMapped(canonicalId)) {
+                    val cleanedName = if (cleanDisplayNames) {
+                        meta.name.replace(displayNoiseRegex, "").replace(Regex("\\s+"), " ").trim()
+                            .ifEmpty { meta.name }
+                    } else {
+                        meta.name
+                    }
+                    val baseId = if (idPrefix.isNotEmpty()) {
+                        val raw = meta.tvgId?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: cleanedName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                        "$idPrefix$raw"
+                    } else {
+                        mapper.resolveCanonicalId(meta.tvgId, cleanedName)
+                    }
+                    var number = if (idPrefix.isNotEmpty()) {
+                        var candidate = fallbackCounter
+                        while (candidate in usedInBatch) candidate++
+                        candidate
+                    } else {
+                        mapper.resolveChannelNumber(
+                            canonicalId = baseId,
+                            channelName = cleanedName,
+                            fallbackSeed = fallbackCounter
+                        )
+                    }
+                    if (idPrefix.isEmpty() && !mapper.isExactMapped(baseId)) {
+                        while (number in usedInBatch) number++
+                    }
+                    usedInBatch.add(number)
+                    if (idPrefix.isNotEmpty() || !mapper.isExactMapped(baseId)) {
                         fallbackCounter = number + 1
                     }
 
                     val is4k = meta.name.contains("4K", ignoreCase = true) ||
                         meta.name.contains("UHD", ignoreCase = true) ||
                         meta.name.contains("2160", ignoreCase = true)
-                    val isHd = is4k || meta.name.contains("HD", ignoreCase = true)
+                    val isHd = is4k ||
+                        meta.name.contains("HD", ignoreCase = true) ||
+                        meta.name.contains("1080p", ignoreCase = true) ||
+                        meta.name.contains("720p", ignoreCase = true)
 
+                    val finalStreamUrl = buildStreamUrlWithHeaders(
+                        rawUrl = line,
+                        userAgent = pendingUserAgent,
+                        referrer = pendingReferrer
+                    )
+                    val cleanUrlNoPipe = finalStreamUrl.substringBefore('|')
                     val resolvedMime = when {
                         pendingManifestType == "mpd" || pendingManifestType == "dash" ||
-                            line.contains("/live/mpd/", true) || line.contains(".mpd", true) ->
+                            cleanUrlNoPipe.contains("/live/mpd/", true) || cleanUrlNoPipe.contains(".mpd", true) ->
                             "application/dash+xml"
-                        pendingManifestType == "hls" || line.contains(".m3u8", true) || line.contains("/live/", true) ->
+                        pendingManifestType == "hls" || cleanUrlNoPipe.contains(".m3u8", true) || cleanUrlNoPipe.contains("/live/", true) ->
                             "application/x-mpegURL"
                         else -> ""
                     }
 
-                    val primaryLang = inferLanguage(meta.tvgLanguage, meta.groupTitle, meta.name)
-                    val audioLangs = inferAudioLanguages(meta.name, primaryLang)
+                    val primaryLang = inferLanguage(
+                        tvgLang = meta.tvgLanguage,
+                        group = meta.groupTitle,
+                        name = cleanedName,
+                        fallback = defaultLanguage ?: AppLanguage.ENGLISH
+                    )
+                    val audioLangs = inferAudioLanguages(cleanedName, primaryLang)
 
                     result += Channel(
-                        id = canonicalId,
+                        id = baseId,
                         channelNumber = number,
-                        name = meta.name,
+                        name = cleanedName,
                         logoUrl = meta.tvgLogo,
-                        streamUrl = line,
+                        streamUrl = finalStreamUrl,
                         language = primaryLang,
                         category = inferCategory(meta.tvgType.ifBlank { meta.groupTitle }),
                         isHd = isHd,
                         isUhd4k = is4k,
                         isFreeToAir = !meta.groupTitle.contains("pay", ignoreCase = true),
-                        isFavorite = canonicalId in existingFavorites,
+                        isFavorite = baseId in existingFavorites,
                         availableAudioLanguages = audioLangs,
                         mimeType = resolvedMime,
                         drmLicenseType = pendingLicenseType,
@@ -97,10 +158,28 @@ object M3uParser {
                     pendingManifestType = ""
                     pendingLicenseType = ""
                     pendingLicenseKey = ""
+                    pendingUserAgent = ""
+                    pendingReferrer = ""
                 }
             }
         }
         return result.sortedBy { it.channelNumber }
+    }
+
+    private fun buildStreamUrlWithHeaders(
+        rawUrl: String,
+        userAgent: String,
+        referrer: String
+    ): String {
+        if (rawUrl.contains('|') || (userAgent.isBlank() && referrer.isBlank())) return rawUrl
+        val parts = mutableListOf<String>()
+        if (userAgent.isNotBlank()) {
+            parts += "User-Agent=${URLEncoder.encode(userAgent, "UTF-8")}"
+        }
+        if (referrer.isNotBlank()) {
+            parts += "Referer=${URLEncoder.encode(referrer, "UTF-8")}"
+        }
+        return if (parts.isEmpty()) rawUrl else "$rawUrl|${parts.joinToString("&")}"
     }
 
     private fun parseExtInf(line: String): ExtInfMeta {
@@ -116,21 +195,29 @@ object M3uParser {
             tvgLanguage = attrs["tvg-language"].orEmpty(),
             tvgType = attrs["tvg-type"].orEmpty(),
             groupTitle = attrs["group-title"].orEmpty(),
+            httpUserAgent = attrs["http-user-agent"].orEmpty(),
+            httpReferrer = attrs["http-referrer"].orEmpty().ifBlank { attrs["http-referer"].orEmpty() },
             name = displayName
         )
     }
 
-    private fun inferLanguage(tvgLang: String, group: String, name: String): AppLanguage {
+    private fun inferLanguage(
+        tvgLang: String,
+        group: String,
+        name: String,
+        fallback: AppLanguage = AppLanguage.ENGLISH
+    ): AppLanguage {
         val combined = "$tvgLang $group $name".lowercase()
         return when {
-            combined.contains("tamil") || combined.contains("ta") && tvgLang.equals("ta", true) -> AppLanguage.TAMIL
+            combined.contains("tamil") || (combined.contains("ta") && tvgLang.equals("ta", true)) -> AppLanguage.TAMIL
             combined.contains("hindi") || tvgLang.equals("hi", true) -> AppLanguage.HINDI
             combined.contains("malayalam") || tvgLang.equals("ml", true) -> AppLanguage.MALAYALAM
             combined.contains("telugu") || tvgLang.equals("te", true) -> AppLanguage.TELUGU
             combined.contains("kannada") || tvgLang.equals("kn", true) -> AppLanguage.KANNADA
             combined.contains("bengali") || combined.contains("bangla") || tvgLang.equals("bn", true) -> AppLanguage.BENGALI
             combined.contains("marathi") || tvgLang.equals("mr", true) -> AppLanguage.MARATHI
-            else -> AppLanguage.ENGLISH
+            combined.contains("english") || tvgLang.equals("en", true) -> AppLanguage.ENGLISH
+            else -> fallback
         }
     }
 
@@ -195,7 +282,7 @@ object M3uParser {
             normalized.contains("kid") -> ChannelCategory.KIDS
             normalized.contains("music") -> ChannelCategory.MUSIC
             normalized.contains("info") || normalized.contains("doc") -> ChannelCategory.INFOTAINMENT
-            normalized.contains("devot") -> ChannelCategory.DEVOTIONAL
+            normalized.contains("devot") || normalized.contains("relig") -> ChannelCategory.DEVOTIONAL
             else -> ChannelCategory.ENTERTAINMENT
         }
     }
@@ -206,6 +293,8 @@ object M3uParser {
         val tvgLanguage: String,
         val tvgType: String,
         val groupTitle: String,
+        val httpUserAgent: String,
+        val httpReferrer: String,
         val name: String
     )
 }

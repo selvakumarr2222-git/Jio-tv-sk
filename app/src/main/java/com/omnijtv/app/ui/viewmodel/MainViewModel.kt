@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -293,6 +294,12 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             channelRepository.ensureInitialized()
+            val initialPrefs = preferences.first()
+            if (initialPrefs.includeIptvOrgTamil && !channelRepository.hasIptvOrgChannels()) {
+                channelRepository.syncIptvOrgTamil()
+            } else if (!initialPrefs.includeIptvOrgTamil && channelRepository.hasIptvOrgChannels()) {
+                channelRepository.removeIptvOrgTamil()
+            }
             isInitialized.value = true
         }
 
@@ -337,16 +344,17 @@ class MainViewModel(
         // Auto-recover channel list whenever the built-in server becomes Running and user is already
         // logged in but Room still only holds the small bundled demo catalog.
         viewModelScope.launch {
-            combine(EmbeddedJioTvGoService.state, preferences, allChannelsFlow) { server, prefs, channels ->
-                Triple(server, prefs, channels.size)
-            }.collect { (server, prefs, count) ->
-                if (prefs.channelSourceType == ChannelSourceType.JIOTV_GO && count > 30) {
-                    _syncedChannelCount.value = count
+            combine(EmbeddedJioTvGoService.state, preferences, allChannelsFlow) { server, prefs, _ ->
+                Pair(server, prefs)
+            }.collect { (server, prefs) ->
+                val primaryCount = channelRepository.countPrimaryChannels()
+                if (prefs.channelSourceType == ChannelSourceType.JIOTV_GO && primaryCount > 30) {
+                    _syncedChannelCount.value = primaryCount
                     _jioChannelsLoaded.value = true
                 }
                 if (server is EmbeddedServerState.Running &&
                     prefs.isJioLoggedIn &&
-                    count <= 30 &&
+                    primaryCount <= 30 &&
                     !_isSourceBusy.value
                 ) {
                     syncJioTvGoPlaylist(
@@ -387,8 +395,8 @@ class MainViewModel(
             selectedCategory.value = ChannelCategory.ALL
             searchQuery.value = ""
             val prefs = preferences.value
-            // Safety net: if user signed in on Step 1 but channels haven't loaded yet, fetch them now!
-            if (prefs.isJioLoggedIn && allChannelsFlow.value.size <= 30 && !_isSourceBusy.value) {
+            // Safety net: if user signed in on Step 1 but primary channels haven't loaded yet, fetch them now!
+            if (prefs.isJioLoggedIn && channelRepository.countPrimaryChannels() <= 30 && !_isSourceBusy.value) {
                 syncJioTvGoPlaylist(
                     prefs.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
                 )
@@ -1301,10 +1309,53 @@ class MainViewModel(
 
     fun resetBundledCatalog() {
         viewModelScope.launch {
-            channelRepository.resetToBundledCatalog()
+            channelRepository.resetToBundledCatalog(keepIptvOrg = preferences.value.includeIptvOrgTamil)
             preferencesRepository.setChannelSourceType(ChannelSourceType.DEMO)
             _statusMessage.value = "Restored bundled demo test channels."
         }
+    }
+
+    fun setIncludeIptvOrgTamil(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setIncludeIptvOrgTamil(enabled)
+            if (enabled) {
+                val added = channelRepository.syncIptvOrgTamil()
+                _statusMessage.value = "Included $added Tamil channels from IPTV-org."
+            } else {
+                channelRepository.removeIptvOrgTamil()
+                _statusMessage.value = "Removed IPTV-org Tamil channels."
+            }
+        }
+    }
+
+    fun syncIptvOrgTamilLive() {
+        viewModelScope.launch {
+            _isSourceBusy.value = true
+            when (val res = JioTvGoClient.fetchUrlText(IPTV_ORG_TAMIL_M3U_URL)) {
+                is ApiResult.Success -> {
+                    val count = if (res.data.contains("#EXTINF", ignoreCase = true)) {
+                        preferencesRepository.setIncludeIptvOrgTamil(true)
+                        channelRepository.syncIptvOrgTamil(res.data)
+                    } else {
+                        0
+                    }
+                    _statusMessage.value = if (count > 0) {
+                        "Updated $count Tamil channels from iptv-org/iptv!"
+                    } else {
+                        "IPTV-org playlist returned no channels; keeping current list."
+                    }
+                }
+                is ApiResult.Error -> {
+                    val count = channelRepository.syncIptvOrgTamil()
+                    _statusMessage.value = "Loaded $count bundled IPTV-org Tamil channels (offline fallback: ${res.message})."
+                }
+            }
+            _isSourceBusy.value = false
+        }
+    }
+
+    companion object {
+        const val IPTV_ORG_TAMIL_M3U_URL = "https://iptv-org.github.io/iptv/languages/tam.m3u"
     }
 
     fun clearStatusMessage() {

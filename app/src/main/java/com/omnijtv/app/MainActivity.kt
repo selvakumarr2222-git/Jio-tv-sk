@@ -424,6 +424,8 @@ class MainActivity : ComponentActivity() {
                                     onSetAudioPriority = viewModel::setAudioPriority,
                                     onImportM3u = viewModel::importM3uPlaylist,
                                     onResetCatalog = viewModel::resetBundledCatalog,
+                                    onSetIncludeIptvOrgTamil = viewModel::setIncludeIptvOrgTamil,
+                                    onSyncIptvOrgTamil = viewModel::syncIptvOrgTamilLive,
                                     onBack = { viewModel.navigateTo(AppScreen.HOME) }
                                 )
                             }
