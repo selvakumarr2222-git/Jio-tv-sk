@@ -162,22 +162,22 @@ class MainActivity : ComponentActivity() {
             }
 
             BackHandler(
-                enabled = isSearchDialogOpen ||
-                    isJioLoginDialogOpen ||
-                    dialerState.isTvOsdVisible ||
-                    dialerState.isTouchDialpadOpen ||
-                    quickDrawerOpen ||
-                    isPlayerModalOpen ||
-                    currentScreen == AppScreen.PLAYER ||
-                    currentScreen == AppScreen.GUIDE ||
-                    currentScreen == AppScreen.SETTINGS
+                enabled = !isPlayerModalOpen && (
+                    isSearchDialogOpen ||
+                        isJioLoginDialogOpen ||
+                        dialerState.isTvOsdVisible ||
+                        dialerState.isTouchDialpadOpen ||
+                        quickDrawerOpen ||
+                        currentScreen == AppScreen.PLAYER ||
+                        currentScreen == AppScreen.GUIDE ||
+                        currentScreen == AppScreen.SETTINGS
+                    )
             ) {
                 when {
                     isSearchDialogOpen -> viewModel.dismissSearchDialog()
                     isJioLoginDialogOpen -> viewModel.dismissJioLoginDialog()
                     dialerState.isTvOsdVisible || dialerState.isTouchDialpadOpen -> viewModel.dismissDialer()
                     quickDrawerOpen -> viewModel.setQuickChannelDrawerOpen(false)
-                    isPlayerModalOpen -> Unit // Handled by PlayerScreen's own BackHandler
                     currentScreen == AppScreen.PLAYER && hudVisible && isTvDevice -> viewModel.hidePlayerHud()
                     currentScreen == AppScreen.PLAYER -> viewModel.exitPlayerToHome()
                     currentScreen == AppScreen.GUIDE -> viewModel.navigateTo(AppScreen.HOME)
@@ -348,6 +348,7 @@ class MainActivity : ComponentActivity() {
                                 onToggleVoiceEnhancement = viewModel::setVoiceEnhancementEnabled,
                                 onToggleVolumeLevelling = viewModel::setVolumeLevellingEnabled,
                                 onToggleMyList = viewModel::toggleMyList,
+                                onHideChannel = viewModel::hideChannel,
                                 onSetChannelNumber = viewModel::setCustomChannelNumber,
                                 onSwapChannelNumbers = viewModel::swapChannelNumbers,
                                 onResetChannelNumber = viewModel::resetChannelNumber,
@@ -391,6 +392,7 @@ class MainActivity : ComponentActivity() {
                                     onSetVolumeLevellingEnabled = viewModel::setVolumeLevellingEnabled,
                                     audioFxStatus = audioFxStatus,
                                     allChannels = homeState.allChannels,
+                                    onHideChannel = viewModel::hideChannel,
                                     onRestoreChannel = viewModel::restoreChannel,
                                     onRestoreAllHiddenChannels = viewModel::restoreAllHiddenChannels,
                                     onResetCustomOrder = viewModel::resetCustomChannelOrder,

@@ -1032,7 +1032,19 @@ class MainViewModel(
     fun hideChannel(channel: Channel) = viewModelScope.launch {
         val updated = preferences.value.hiddenChannelIds + channel.id
         preferencesRepository.setHiddenChannelIds(updated)
-        _statusMessage.value = "Removed \"${channel.name}\" from channel list. Restore anytime in Settings → Manage Channels."
+        val msg = "Removed \"${channel.name}\" from channel list. Restore anytime in Settings → Channels."
+        _statusMessage.value = msg
+        showQuickToast("Removed ${channel.name}")
+        if (_currentScreen.value == AppScreen.PLAYER && _activeChannel.value?.id == channel.id) {
+            val next = homeUiState.value.displayedChannels
+                .map { it.channel }
+                .firstOrNull { it.id !in updated }
+            if (next != null) {
+                tuneToChannel(next, openPlayer = true)
+            } else {
+                exitPlayerToHome()
+            }
+        }
     }
 
     fun restoreChannel(channelId: String) = viewModelScope.launch {

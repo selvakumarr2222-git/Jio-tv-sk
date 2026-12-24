@@ -131,10 +131,11 @@ class OmniPlayerManager(private val context: Context) {
         val loadControl = buildLoadControl(preferences.bufferProfile)
 
         // Enable cross-protocol redirects (http://127.0.0.1:5001 -> https://cdn...) required by JioTV Go
+        // Keep HTTP connect/read timeouts at 5s so stalled live streams trigger auto-reconnect quickly
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
+            .setConnectTimeoutMs(5_000)
+            .setReadTimeoutMs(5_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(httpDataSourceFactory)
             .setDrmSessionManagerProvider { mediaItem ->
@@ -565,7 +566,12 @@ class OmniPlayerManager(private val context: Context) {
                 }
                 retryJob?.cancel()
                 retryJob = scope.launch {
-                    val backoffMs = (attempt * 1_200L).coerceAtMost(5_000L)
+                    val isInstantFallback = attempt == 1 && (useHlsFallback || useWidevineL3Fallback)
+                    val backoffMs = if (isInstantFallback) {
+                        500L
+                    } else {
+                        (attempt * 1_500L).coerceAtMost(3_000L)
+                    }
                     delay(backoffMs)
                     val player = exoPlayer ?: return@launch
                     val ch = currentChannel ?: return@launch

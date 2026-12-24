@@ -1,8 +1,10 @@
 package com.omnijtv.app.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,14 +14,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,6 +55,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.omnijtv.app.core.model.AccessibilityScale
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.AppThemeMode
@@ -61,6 +71,8 @@ import com.omnijtv.app.core.model.VideoQuality
 import com.omnijtv.app.player.AudioFxStatus
 import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.server.EmbeddedServerState
+import com.omnijtv.app.ui.components.ChannelLogoBox
+import com.omnijtv.app.ui.components.ChannelNumberPill
 import com.omnijtv.app.ui.components.FocusableCard
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -106,6 +118,7 @@ fun SettingsScreen(
     onSetVolumeLevellingEnabled: (Boolean) -> Unit,
     audioFxStatus: AudioFxStatus,
     allChannels: List<Channel>,
+    onHideChannel: (Channel) -> Unit = {},
     onRestoreChannel: (String) -> Unit,
     onRestoreAllHiddenChannels: () -> Unit,
     onResetCustomOrder: () -> Unit,
@@ -126,6 +139,7 @@ fun SettingsScreen(
     var m3uDraft by remember { mutableStateOf("") }
     var showImportJsonDialog by remember { mutableStateOf(false) }
     var importJsonDraft by remember { mutableStateOf("") }
+    var showManageChannelsDialog by remember { mutableStateOf(false) }
     var serverUrlInput by remember(preferences.jiotvGoServerUrl) {
         mutableStateOf(preferences.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL })
     }
@@ -581,7 +595,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Auto-Reconnect Retries",
+                            text = "Auto-Reconnect Retries (3s)",
                             color = OmniColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = scaledSp(14.5f)
@@ -686,6 +700,18 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Button(
+                            onClick = { showManageChannelsDialog = true },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("Remove Channels", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
+                        }
                         OutlinedButton(
                             onClick = { showM3uDialog = true },
                             shape = RoundedCornerShape(50),
@@ -919,6 +945,190 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+
+    if (showManageChannelsDialog) {
+        ManageChannelsVisibilityDialog(
+            allChannels = allChannels,
+            activeLanguage = preferences.appLanguage,
+            hiddenChannelIds = preferences.hiddenChannelIds,
+            onHideChannel = onHideChannel,
+            onRestoreChannel = onRestoreChannel,
+            onDismiss = { showManageChannelsDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun ManageChannelsVisibilityDialog(
+    allChannels: List<Channel>,
+    activeLanguage: AppLanguage,
+    hiddenChannelIds: Set<String>,
+    onHideChannel: (Channel) -> Unit,
+    onRestoreChannel: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var textInputActive by remember { mutableStateOf(false) }
+    var showOnlyActiveLang by remember { mutableStateOf(activeLanguage != AppLanguage.ALL) }
+
+    val filtered = remember(allChannels, query, showOnlyActiveLang, activeLanguage) {
+        val trimmed = query.trim().lowercase()
+        allChannels.filter { ch ->
+            val langOk = !showOnlyActiveLang || activeLanguage == AppLanguage.ALL ||
+                ch.language == activeLanguage ||
+                ch.availableAudioLanguages.any { it.equals(activeLanguage.isoCode, ignoreCase = true) }
+            val qOk = trimmed.isEmpty() ||
+                ch.name.lowercase().contains(trimmed) ||
+                ch.channelNumber.toString().contains(trimmed)
+            langOk && qOk
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        BackHandler { onDismiss() }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .padding(vertical = 22.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = OmniColors.Surface,
+            border = BorderStroke(1.dp, OmniColors.BorderSubtle),
+            shadowElevation = 20.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Remove / Restore Channels",
+                            color = OmniColors.PrimaryGold,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = scaledSp(18.5f)
+                        )
+                        Text(
+                            text = "Removed: ${hiddenChannelIds.size} of ${allChannels.size}",
+                            color = OmniColors.TextMuted,
+                            fontSize = scaledSp(12f)
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = OmniColors.TextPrimary)
+                    }
+                }
+
+                if (activeLanguage != AppLanguage.ALL) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChoiceChipButton(
+                            label = activeLanguage.displayName,
+                            selected = showOnlyActiveLang,
+                            onClick = { showOnlyActiveLang = true }
+                        )
+                        ChoiceChipButton(
+                            label = "All Languages",
+                            selected = !showOnlyActiveLang,
+                            onClick = { showOnlyActiveLang = false }
+                        )
+                    }
+                }
+
+                if (textInputActive) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        placeholder = { Text("Filter by channel name or #...") }
+                    )
+                } else {
+                    FocusableCard(
+                        onClick = { textInputActive = true },
+                        cornerRadius = 14.dp,
+                        containerColor = OmniColors.Background
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = OmniColors.PrimaryGold, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = query.ifEmpty { "Tap to filter by name or #..." },
+                                color = if (query.isEmpty()) OmniColors.TextMuted else OmniColors.TextPrimary,
+                                fontSize = scaledSp(13.5f)
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filtered, key = { it.id }, contentType = { "manage_vis_row" }) { ch ->
+                        val isHidden = ch.id in hiddenChannelIds
+                        FocusableCard(
+                            onClick = {
+                                if (isHidden) onRestoreChannel(ch.id) else onHideChannel(ch)
+                            },
+                            isSelected = !isHidden,
+                            cornerRadius = 14.dp
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ChannelLogoBox(channel = ch, size = 38.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = ch.name,
+                                        color = if (isHidden) OmniColors.TextMuted else OmniColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = scaledSp(14.5f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${ch.language.displayName} • ${if (isHidden) "Removed" else "Visible"}",
+                                        color = if (isHidden) OmniColors.DangerRed else OmniColors.TextMuted,
+                                        fontSize = scaledSp(11.5f)
+                                    )
+                                }
+                                ChannelNumberPill(number = ch.channelNumber, compact = true)
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = if (isHidden) Icons.Rounded.Restore else Icons.Rounded.DeleteOutline,
+                                    contentDescription = if (isHidden) "Restore" else "Remove",
+                                    tint = if (isHidden) OmniColors.PrimaryGold else OmniColors.DangerRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

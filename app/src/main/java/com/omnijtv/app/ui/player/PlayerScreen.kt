@@ -97,6 +97,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -169,6 +171,7 @@ fun PlayerScreen(
     onToggleVoiceEnhancement: (Boolean) -> Unit = {},
     onToggleVolumeLevelling: (Boolean) -> Unit = {},
     onToggleMyList: (Channel) -> Unit = {},
+    onHideChannel: (Channel) -> Unit = {},
     onSetChannelNumber: (Channel, Int) -> Unit = { _, _ -> },
     onSwapChannelNumbers: (Channel, Channel) -> Unit = { _, _ -> },
     onResetChannelNumber: (String) -> Unit = {},
@@ -189,16 +192,6 @@ fun PlayerScreen(
     // Pause HUD auto-hide & remote channel step while any drawer or number-editor modal is open
     LaunchedEffect(activeDrawer, editNumberDialogOpen) {
         onModalOpenChange(activeDrawer != PlayerDrawerPanel.NONE || editNumberDialogOpen)
-    }
-
-    // Strict back navigation inside Player: sub-drawer -> OPTIONS_MENU -> close drawer -> close Quick Channels
-    BackHandler(enabled = activeDrawer != PlayerDrawerPanel.NONE && !editNumberDialogOpen) {
-        activeDrawer = when (activeDrawer) {
-            PlayerDrawerPanel.AUDIO_SUBTITLES,
-            PlayerDrawerPanel.QUALITY_ASPECT -> PlayerDrawerPanel.OPTIONS_MENU
-            PlayerDrawerPanel.OPTIONS_MENU,
-            PlayerDrawerPanel.NONE -> PlayerDrawerPanel.NONE
-        }
     }
 
     val computedResizeMode = PlayerTrackAndAspectHelper.resolveResizeMode(
@@ -268,26 +261,20 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Buffering Indicator
+        // Buffering Indicator (clean centered animation only)
         if (playbackState.isBuffering && playbackState.errorMessage == null) {
-            Surface(
-                modifier = Modifier.align(Alignment.Center),
-                shape = RoundedCornerShape(18.dp),
-                color = OmniColors.Background.copy(alpha = 0.85f)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(64.dp)
+                    .background(Color.Black.copy(alpha = 0.42f), CircleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    CircularProgressIndicator(color = OmniColors.PrimaryGold)
-                    Text(
-                        text = "Loading ${channel?.name ?: "stream"}...",
-                        color = OmniColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = scaledSp(17f)
-                    )
-                }
+                CircularProgressIndicator(
+                    color = OmniColors.PrimaryGold,
+                    strokeWidth = 3.5.dp,
+                    modifier = Modifier.size(38.dp)
+                )
             }
         }
 
@@ -421,9 +408,9 @@ fun PlayerScreen(
             }
         }
 
-        // HUD Overlay (Top Bar + Zapping Banner + Large Elderly Controls)
+        // HUD Overlay (hidden while any drawer/dialog/quick-drawer is open so background Guide button never steals D-pad focus!)
         AnimatedVisibility(
-            visible = hudVisible && !quickChannelDrawerOpen,
+            visible = hudVisible && !quickChannelDrawerOpen && activeDrawer == PlayerDrawerPanel.NONE && !editNumberDialogOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1143,6 +1130,14 @@ fun PlayerScreen(
                         onOpenQuickDrawer()
                     }
                 )
+                DrawerOptionRow(
+                    label = "Remove Channel from List",
+                    selected = false,
+                    onClick = {
+                        activeDrawer = PlayerDrawerPanel.NONE
+                        onHideChannel(channel)
+                    }
+                )
             }
         }
 
@@ -1484,54 +1479,66 @@ private fun PlayerOverlayDrawer(
         runCatching { firstFocus.requestFocus() }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.65f))
-            .pointerInput(Unit) {
-                detectTapGestures { onDismiss() }
-            },
-        contentAlignment = Alignment.CenterEnd
+    // Separate Dialog window guarantees complete TV focus isolation and clean Back handling
+    // so D-pad navigation or Back inside Audio / Quality NEVER leaks to the background HUD!
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false
+        )
     ) {
-        Surface(
+        BackHandler { onDismiss() }
+        Box(
             modifier = Modifier
-                .fillMaxHeight()
-                .widthIn(min = 320.dp, max = 440.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
                 .pointerInput(Unit) {
-                    detectTapGestures { /* absorb taps inside panel */ }
+                    detectTapGestures { onDismiss() }
                 },
-            color = OmniColors.Surface,
-            border = BorderStroke(2.dp, OmniColors.PrimaryGold)
+            contentAlignment = Alignment.CenterEnd
         ) {
-            Column(
+            Surface(
                 modifier = Modifier
-                    .safeDrawingPadding()
-                    .padding(20.dp)
+                    .fillMaxHeight()
+                    .widthIn(min = 320.dp, max = 440.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* absorb taps inside panel */ }
+                    },
+                color = OmniColors.Surface,
+                border = BorderStroke(2.dp, OmniColors.PrimaryGold)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .safeDrawingPadding()
+                        .padding(20.dp)
                 ) {
-                    Text(
-                        text = title,
-                        color = OmniColors.TextPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(19f),
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = OmniColors.TextPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            color = OmniColors.TextPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = scaledSp(19f),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = OmniColors.TextPrimary)
+                        }
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            content(firstFocus)
+                    Spacer(Modifier.height(12.dp))
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                content(firstFocus)
+                            }
                         }
                     }
                 }
