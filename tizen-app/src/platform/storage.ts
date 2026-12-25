@@ -1,0 +1,160 @@
+export interface JioCredentials {
+  accessToken: string;
+  refreshToken: string;
+  ssoToken: string;
+  crm: string;
+  subscriberId: string;
+  uniqueId: string;
+  deviceId: string;
+  mobile: string;
+  lastAccessRefresh: number;
+  lastSsoRefresh: number;
+}
+
+export type StreamQuality = 'auto' | 'high' | 'medium' | 'low';
+export type AspectMode = 'contain' | 'cover' | 'fill';
+export type ChannelViewMode = 'list' | 'grid';
+
+export interface AppSettings {
+  quality: StreamQuality;
+  aspectMode: AspectMode;
+  viewMode: ChannelViewMode;
+  languages: string[];
+  sleepMinutes: number;
+  customApiVersion: string;
+  debugLogs: boolean;
+  demoMode: boolean;
+}
+
+export interface DiagnosticLogEntry {
+  ts: number;
+  level: 'info' | 'warn' | 'error';
+  tag: string;
+  message: string;
+}
+
+const KEYS = {
+  creds: 'jtv.creds.v1',
+  deviceId: 'jtv.deviceId.v1',
+  settings: 'jtv.settings.v1',
+  favorites: 'jtv.favorites.v1',
+  recents: 'jtv.recents.v1',
+  channelsCache: 'jtv.channelsCache.v1',
+  lastChannelId: 'jtv.lastChannelId.v1',
+  logs: 'jtv.logs.v1',
+} as const;
+
+const DEFAULT_SETTINGS: AppSettings = {
+  quality: 'auto',
+  aspectMode: 'contain',
+  viewMode: 'list',
+  languages: [],
+  sleepMinutes: 0,
+  customApiVersion: '422',
+  debugLogs: false,
+  demoMode: false,
+};
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage quota exceeded — ignore gracefully on TV WebView.
+  }
+}
+
+export function getOrCreateDeviceId(): string {
+  const existing = localStorage.getItem(KEYS.deviceId);
+  if (existing && existing.length >= 12) return existing;
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  const id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  localStorage.setItem(KEYS.deviceId, id);
+  return id;
+}
+
+export function loadCredentials(): JioCredentials | null {
+  return readJson<JioCredentials | null>(KEYS.creds, null);
+}
+
+export function saveCredentials(creds: JioCredentials | null): void {
+  if (!creds) {
+    localStorage.removeItem(KEYS.creds);
+    return;
+  }
+  writeJson(KEYS.creds, creds);
+}
+
+export function loadSettings(): AppSettings {
+  return { ...DEFAULT_SETTINGS, ...readJson<Partial<AppSettings>>(KEYS.settings, {}) };
+}
+
+export function saveSettings(settings: AppSettings): void {
+  writeJson(KEYS.settings, settings);
+}
+
+export function loadFavorites(): number[] {
+  return readJson<number[]>(KEYS.favorites, []);
+}
+
+export function saveFavorites(ids: number[]): void {
+  writeJson(KEYS.favorites, ids);
+}
+
+export function loadRecents(): number[] {
+  return readJson<number[]>(KEYS.recents, []);
+}
+
+export function pushRecent(channelId: number): number[] {
+  const next = [channelId, ...loadRecents().filter((id) => id !== channelId)].slice(0, 20);
+  writeJson(KEYS.recents, next);
+  localStorage.setItem(KEYS.lastChannelId, String(channelId));
+  return next;
+}
+
+export function loadLastChannelId(): number | null {
+  const raw = localStorage.getItem(KEYS.lastChannelId);
+  const num = raw ? Number(raw) : NaN;
+  return Number.isFinite(num) ? num : null;
+}
+
+export function loadCachedJson<T>(suffix: string): { ts: number; data: T } | null {
+  return readJson<{ ts: number; data: T } | null>(`${KEYS.channelsCache}.${suffix}`, null);
+}
+
+export function saveCachedJson<T>(suffix: string, data: T): void {
+  writeJson(`${KEYS.channelsCache}.${suffix}`, { ts: Date.now(), data });
+}
+
+const memLogs: DiagnosticLogEntry[] = readJson<DiagnosticLogEntry[]>(KEYS.logs, []);
+
+export function logDiag(level: DiagnosticLogEntry['level'], tag: string, message: string): void {
+  const entry: DiagnosticLogEntry = { ts: Date.now(), level, tag, message };
+  memLogs.unshift(entry);
+  if (memLogs.length > 80) memLogs.length = 80;
+  writeJson(KEYS.logs, memLogs);
+  if (level === 'error') {
+    console.error(`[${tag}] ${message}`);
+  } else if (level === 'warn') {
+    console.warn(`[${tag}] ${message}`);
+  }
+}
+
+export function getDiagLogs(): DiagnosticLogEntry[] {
+  return memLogs;
+}
+
+export function clearDiagLogs(): void {
+  memLogs.length = 0;
+  localStorage.removeItem(KEYS.logs);
+}

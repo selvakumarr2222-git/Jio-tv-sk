@@ -1,0 +1,20 @@
+{
+  "name": "jiotv-tizen",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "package": "npm run build && node scripts/package-wgt.mjs"
+  },
+  "devDependencies": {
+    "typescript": "~7.1.2",
+    "vite": "^8.4.5"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.5",
+    "shaka-player": "^5.4.0"
+  }
+}

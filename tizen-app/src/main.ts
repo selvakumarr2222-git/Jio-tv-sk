@@ -1,0 +1,1797 @@
+import './index.css';
+import { buildDemoChannels, buildDemoEpg } from './api/demo';
+import {
+  ensureFreshTokens,
+  fetchChannelEpg,
+  fetchChannels,
+  logoutJio,
+  resolveStreamUrl,
+  sendOtp,
+  verifyOtp,
+} from './api/jiotv';
+import { LANGUAGE_NAMES } from './api/constants';
+import type { Channel, EpgProgram } from './api/types';
+import {
+  DualStreamPlayer,
+  type AudioTrackOption,
+  type PlayerStatus,
+  type QualityOption,
+} from './player/engine';
+import { focusElement, getActiveFocusable, moveFocus } from './platform/focus';
+import {
+  clearDiagLogs,
+  getDiagLogs,
+  loadCredentials,
+  loadFavorites,
+  loadLastChannelId,
+  loadRecents,
+  loadSettings,
+  logDiag,
+  pushRecent,
+  saveFavorites,
+  saveSettings,
+  type AppSettings,
+  type AspectMode,
+  type ChannelViewMode,
+  type StreamQuality,
+} from './platform/storage';
+import {
+  exitTizenApp,
+  getTizenDiagnostics,
+  isEditableElement,
+  loadWebApisIfTizen,
+  mapKeyEvent,
+  registerTizenRemoteKeys,
+  type TizenInfo,
+} from './platform/tizen';
+import { ICONS, escapeHtml, initialsFor } from './ui/icons';
+
+type TabId = 'home' | 'live' | 'guide' | 'search' | 'favorites' | 'settings';
+type LoginStep = 'phone' | 'otp';
+
+const appRoot = document.getElementById('app')!;
+
+const state = {
+  ready: false,
+  signedIn: false,
+  demoMode: false,
+  loginStep: 'phone' as LoginStep,
+  loginMobile: '',
+  loginOtp: '',
+  loginBusy: false,
+  loginError: '',
+
+  tab: 'home' as TabId,
+  selectedCategory: 'All',
+  searchQuery: '',
+  epgWindowStartMs: getDefaultEpgWindowStart(),
+  selectedEpgProg: null as EpgProgram | null,
+
+  channels: [] as Channel[],
+  channelsLoading: false,
+  channelsError: '',
+  epgCache: new Map<number, EpgProgram[]>(),
+  favorites: loadFavorites(),
+  recents: loadRecents(),
+  lastChannelId: loadLastChannelId(),
+  settings: loadSettings(),
+  tizenInfo: null as TizenInfo | null,
+
+  // Player state
+  playerOpen: false,
+  playerChannel: null as Channel | null,
+  playerCatchup: null as EpgProgram | null,
+  playerPlaylist: [] as Channel[],
+  playerStatus: 'idle' as PlayerStatus,
+  playerMessage: '',
+  playerEngineLabel: 'Idle',
+  playerQualities: [] as QualityOption[],
+  playerAudioTracks: [] as AudioTrackOption[],
+  playerOsdVisible: false,
+  playerLeftDrawerOpen: false,
+  playerDrawerCategory: 'All',
+  playerRightDrawerOpen: false,
+  digitBuffer: '',
+  sleepEndTs: 0,
+};
+
+let playerInstance: DualStreamPlayer | null = null;
+let osdTimer: number | null = null;
+let digitTimer: number | null = null;
+let sleepTimer: number | null = null;
+let toastTimer: number | null = null;
+let okHoldTimer: number | null = null;
+let okHeldTriggered = false;
+let clockInterval: number | null = null;
+let lastFocusedChannelId: number | null = null;
+
+function getDefaultEpgWindowStart(): number {
+  const now = new Date();
+  now.setMinutes(Math.floor(now.getMinutes() / 30) * 30, 0, 0);
+  return now.getTime() - 30 * 60 * 1000;
+}
+
+function showToast(message: string, durationMs = 2400): void {
+  const el = document.getElementById('tv-toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.remove('is-hidden');
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    el.classList.add('is-hidden');
+  }, durationMs);
+}
+
+function formatTime(ms: number): string {
+  const d = new Date(ms);
+  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+function getFilteredChannels(): Channel[] {
+  const langs = state.settings.languages;
+  if (langs.length === 0) return state.channels;
+  return state.channels.filter((c) => langs.includes(c.language) || state.favorites.includes(c.id));
+}
+
+function getCategories(list: Channel[]): Array<{ name: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const ch of list) {
+    counts.set(ch.category, (counts.get(ch.category) || 0) + 1);
+  }
+  const cats = Array.from(counts.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, count]) => ({ name, count }));
+
+  return [
+    { name: 'All', count: list.length },
+    { name: '★ Favourites', count: list.filter((c) => state.favorites.includes(c.id)).length },
+    { name: 'Recent', count: list.filter((c) => state.recents.includes(c.id)).length },
+    { name: 'HD Channels', count: list.filter((c) => c.isHd).length },
+    ...cats,
+  ];
+}
+
+function filterByCategory(list: Channel[], category: string): Channel[] {
+  if (category === 'All') return list;
+  if (category === '★ Favourites') {
+    const order = new Map(state.favorites.map((id, i) => [id, i]));
+    return list
+      .filter((c) => order.has(c.id))
+      .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  }
+  if (category === 'Recent') {
+    const order = new Map(state.recents.map((id, i) => [id, i]));
+    return list
+      .filter((c) => order.has(c.id))
+      .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  }
+  if (category === 'HD Channels') return list.filter((c) => c.isHd);
+  return list.filter((c) => c.category === category);
+}
+
+function getNowAndNext(channel: Channel): { now?: EpgProgram; next?: EpgProgram; progress: number } {
+  const progs = state.epgCache.get(channel.id);
+  if (!progs || progs.length === 0) return { progress: 0 };
+  const nowMs = Date.now();
+  const idx = progs.findIndex((p) => p.startEpochMs <= nowMs && p.endEpochMs > nowMs);
+  if (idx === -1) return { next: progs[0], progress: 0 };
+  const cur = progs[idx];
+  const pct = Math.max(0, Math.min(100, ((nowMs - cur.startEpochMs) / Math.max(1, cur.endEpochMs - cur.startEpochMs)) * 100));
+  return { now: cur, next: progs[idx + 1], progress: pct };
+}
+
+function logoMarkup(ch: Channel, sizeClass = ''): string {
+  if (ch.logoUrl) {
+    return `<div class="ch-logo ${sizeClass}"><img src="${escapeHtml(ch.logoUrl)}" alt="" loading="lazy" onerror="this.remove();this.parentElement.textContent='${escapeHtml(initialsFor(ch.name))}'" /></div>`;
+  }
+  return `<div class="ch-logo ${sizeClass}">${escapeHtml(initialsFor(ch.name))}</div>`;
+}
+
+function toggleFavorite(channelId: number): void {
+  const exists = state.favorites.includes(channelId);
+  const next = exists
+    ? state.favorites.filter((id) => id !== channelId)
+    : [...state.favorites, channelId];
+  state.favorites = next;
+  saveFavorites(next);
+  const ch = state.channels.find((c) => c.id === channelId);
+  showToast(exists ? `Removed ${ch?.name || 'channel'} from Favourites` : `Added ${ch?.name || 'channel'} to Favourites`);
+}
+
+function updateSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]): void {
+  state.settings = { ...state.settings, [key]: value };
+  saveSettings(state.settings);
+  if (key === 'quality') {
+    playerInstance?.setPreferredQuality(value as StreamQuality);
+  }
+  if (key === 'sleepMinutes') {
+    scheduleSleepTimer(value as number);
+  }
+}
+
+function scheduleSleepTimer(minutes: number): void {
+  if (sleepTimer !== null) {
+    window.clearTimeout(sleepTimer);
+    sleepTimer = null;
+  }
+  if (minutes <= 0) {
+    state.sleepEndTs = 0;
+    return;
+  }
+  state.sleepEndTs = Date.now() + minutes * 60 * 1000;
+  sleepTimer = window.setTimeout(() => {
+    void closePlayer();
+    state.sleepEndTs = 0;
+    state.settings = { ...state.settings, sleepMinutes: 0 };
+    saveSettings(state.settings);
+    showToast('Sleep timer stopped playback');
+  }, minutes * 60 * 1000);
+}
+
+async function ensureEpgForChannels(list: Channel[], limit = 18): Promise<void> {
+  const slice = list.slice(0, limit);
+  const tasks: Promise<void>[] = [];
+
+  for (const ch of slice) {
+    if (state.epgCache.has(ch.id)) continue;
+    if (state.demoMode) {
+      state.epgCache.set(ch.id, buildDemoEpg(ch, 0));
+      continue;
+    }
+    tasks.push(
+      fetchChannelEpg(ch.id, 0)
+        .then((epg) => {
+          state.epgCache.set(ch.id, epg);
+        })
+        .catch(() => {
+          // Ignore individual channel EPG failures quietly.
+        }),
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+    if (!state.playerOpen && (state.tab === 'guide' || state.tab === 'home' || state.tab === 'live')) {
+      renderApp(false);
+    }
+  }
+}
+
+async function loadCatalog(force = false): Promise<void> {
+  state.channelsLoading = true;
+  state.channelsError = '';
+  renderApp(false);
+
+  try {
+    if (state.demoMode) {
+      const demo = buildDemoChannels();
+      state.channels = demo;
+      for (const ch of demo) {
+        state.epgCache.set(ch.id, buildDemoEpg(ch, 0));
+      }
+      if (state.favorites.length === 0) {
+        state.favorites = [144, 177, 198, 173];
+        saveFavorites(state.favorites);
+      }
+    } else {
+      const result = await fetchChannels(force);
+      state.channels = result.channels;
+      void ensureEpgForChannels(result.channels.slice(0, 14), 14);
+    }
+  } catch (err) {
+    state.channelsError = (err as Error).message;
+  } finally {
+    state.channelsLoading = false;
+    renderApp(true);
+  }
+}
+
+function buildShellIfNeeded(): void {
+  if (document.getElementById('shell-root')) return;
+  appRoot.innerHTML = `
+    <div id="shell-root"></div>
+    <div id="player-layer" class="player-layer is-hidden">
+      <video id="player-video" class="player-video aspect-contain" playsinline autoplay></video>
+      <div id="player-status" class="player-status-card" style="display:none"></div>
+      <div id="digit-osd" class="digit-osd is-hidden"></div>
+      <div id="player-card-osd" class="player-card-osd is-hidden"></div>
+      <div id="player-drawer-left" class="player-drawer-left is-hidden"></div>
+      <div id="player-drawer-right" class="player-drawer-right is-hidden"></div>
+    </div>
+    <div id="tv-toast" class="toast is-hidden"></div>
+  `;
+
+  const videoEl = document.getElementById('player-video') as HTMLVideoElement;
+  playerInstance = new DualStreamPlayer(videoEl, {
+    onStatus: (status, detail) => {
+      state.playerStatus = status;
+      state.playerMessage = detail || '';
+      updatePlayerStatusCard();
+    },
+    onTracks: (qualities, audioTracks) => {
+      state.playerQualities = qualities;
+      state.playerAudioTracks = audioTracks;
+      if (state.playerRightDrawerOpen) renderPlayerRightDrawer();
+    },
+    onEngineInfo: (info) => {
+      state.playerEngineLabel = info;
+      if (state.playerRightDrawerOpen) renderPlayerRightDrawer();
+    },
+  });
+  playerInstance.setPreferredQuality(state.settings.quality);
+}
+
+function renderApp(autoFocus = false): void {
+  buildShellIfNeeded();
+  const shell = document.getElementById('shell-root')!;
+
+  if (!state.signedIn && !state.demoMode) {
+    shell.innerHTML = renderLoginHtml();
+    wireLoginEvents();
+    if (autoFocus) {
+      const first = shell.querySelector<HTMLElement>('[data-focusable="true"]');
+      focusElement(first, false);
+    }
+    return;
+  }
+
+  const focusedId = (document.activeElement as HTMLElement | null)?.id;
+  const filtered = getFilteredChannels();
+
+  shell.innerHTML = `
+    <div class="app-shell">
+      ${renderNavRailHtml()}
+      <main class="stage">
+        ${renderTabHtml(filtered)}
+      </main>
+    </div>
+  `;
+
+  wireShellEvents();
+  updateClock();
+
+  if (autoFocus) {
+    let target: HTMLElement | null = null;
+    if (lastFocusedChannelId !== null) {
+      target = shell.querySelector<HTMLElement>(`[data-channel-id="${lastFocusedChannelId}"]`);
+    }
+    if (!target) {
+      target =
+        shell.querySelector<HTMLElement>('.stage [data-focusable="true"]') ||
+        shell.querySelector<HTMLElement>(`[data-nav="${state.tab}"]`);
+    }
+    focusElement(target);
+  } else if (focusedId) {
+    const restore = document.getElementById(focusedId);
+    if (restore) focusElement(restore, false);
+  }
+}
+
+function renderLoginHtml(): string {
+  const isOtp = state.loginStep === 'otp';
+  return `
+    <div class="login-shell">
+      <div class="login-card">
+        <div style="display:flex;align-items:center;gap:0.85rem">
+          <div class="brand-glyph" style="width:2.7rem;height:2.7rem">${ICONS.brand}</div>
+          <div>
+            <h1 class="login-title">JTV Live</h1>
+            <p class="login-sub">Samsung Tizen 10 · Everyday TV UI</p>
+          </div>
+        </div>
+
+        ${state.loginError ? `<div class="login-error">${escapeHtml(state.loginError)}</div>` : ''}
+
+        ${
+          !isOtp
+            ? `
+              <div>
+                <label class="field-label" for="input-mobile">Jio Mobile Number (+91)</label>
+                <input id="input-mobile" class="tv-input" style="width:100%" type="tel" maxlength="10"
+                       inputmode="numeric" placeholder="9876543210"
+                       value="${escapeHtml(state.loginMobile)}" data-focusable="true" data-focus-group="login" />
+              </div>
+              <div class="login-actions">
+                <button id="btn-send-otp" class="btn-primary" style="flex:1" data-focusable="true" data-focus-group="login" ${state.loginBusy ? 'disabled' : ''}>
+                  ${state.loginBusy ? 'Sending…' : 'Send OTP'}
+                </button>
+              </div>
+            `
+            : `
+              <div>
+                <label class="field-label" for="input-otp">Enter OTP sent to +91 ${escapeHtml(state.loginMobile)}</label>
+                <input id="input-otp" class="tv-input" style="width:100%;letter-spacing:0.25em;font-size:1.25rem;text-align:center"
+                       type="tel" maxlength="6" inputmode="numeric" placeholder="••••••"
+                       value="${escapeHtml(state.loginOtp)}" data-focusable="true" data-focus-group="login" />
+              </div>
+              <div class="login-actions">
+                <button id="btn-verify-otp" class="btn-primary" style="flex:1" data-focusable="true" data-focus-group="login" ${state.loginBusy ? 'disabled' : ''}>
+                  ${state.loginBusy ? 'Signing in…' : 'Verify & Sign In'}
+                </button>
+                <button id="btn-back-phone" class="btn-secondary" data-focusable="true" data-focus-group="login">
+                  Change Number
+                </button>
+              </div>
+            `
+        }
+
+        <div class="login-divider">or test first</div>
+        <button id="btn-demo-mode" class="btn-secondary" style="width:100%" data-focusable="true" data-focus-group="login">
+          Preview TV UI (Demo Mode)
+        </button>
+
+        <p class="login-note">
+          Independent unofficial client. Sign in only with your own Jio account.
+          Demo mode lets you test the layout, D-pad remote, EPG grid, and HLS player immediately using a public test stream.
+        </p>
+      </div>
+    </div>
+  `;
+}
+
+function renderNavRailHtml(): string {
+  const items: Array<{ id: TabId; label: string; icon: string }> = [
+    { id: 'home', label: 'Home', icon: ICONS.home },
+    { id: 'live', label: 'Live TV', icon: ICONS.tv },
+    { id: 'guide', label: 'Guide', icon: ICONS.guide },
+    { id: 'search', label: 'Search', icon: ICONS.search },
+    { id: 'favorites', label: 'Favourites', icon: ICONS.star },
+    { id: 'settings', label: 'Settings', icon: ICONS.settings },
+  ];
+
+  const statusText = state.demoMode ? 'Demo Preview' : state.signedIn ? 'Jio Connected' : 'Signed out';
+  const dotClass = state.demoMode ? 'is-demo' : state.signedIn ? '' : 'is-off';
+
+  return `
+    <aside class="nav-rail">
+      <div class="brand-mark">
+        <div class="brand-glyph">${ICONS.brand}</div>
+        <div>
+          <div class="brand-name">JTV Live</div>
+          <div class="brand-sub">Tizen 10</div>
+        </div>
+      </div>
+      <nav class="nav-items">
+        ${items
+          .map(
+            (item) => `
+          <button id="nav-${item.id}" class="nav-btn ${state.tab === item.id ? 'is-active' : ''}"
+                  data-nav="${item.id}" data-focusable="true" data-focus-group="nav">
+            ${item.icon}
+            <span>${item.label}</span>
+          </button>`,
+          )
+          .join('')}
+      </nav>
+      <div class="nav-footer">
+        <div class="clock-readout" id="live-clock">--:--</div>
+        <div class="status-line">
+          <span class="status-dot ${dotClass}"></span>
+          <span>${statusText}</span>
+        </div>
+      </div>
+    </aside>
+  `;
+}
+
+function renderTabHtml(filtered: Channel[]): string {
+  if (state.channelsLoading && state.channels.length === 0) {
+    return `
+      <div class="empty-state" style="margin-top:4rem">
+        <div class="spinner"></div>
+        <h3>Loading channels…</h3>
+        <p>${state.demoMode ? 'Preparing preview catalog.' : 'Fetching channel list from JioTV.'}</p>
+      </div>
+    `;
+  }
+
+  if (state.channelsError && state.channels.length === 0) {
+    return `
+      <div class="empty-state" style="margin-top:4rem">
+        <h3>Couldn’t load channels</h3>
+        <p>${escapeHtml(state.channelsError)}</p>
+        <div style="margin-top:1rem">
+          <button id="btn-retry-channels" class="btn-primary" data-focusable="true">Retry</button>
+        </div>
+      </div>
+    `;
+  }
+
+  switch (state.tab) {
+    case 'home':
+      return renderHomeTab(filtered);
+    case 'live':
+      return renderLiveTab(filtered);
+    case 'guide':
+      return renderGuideTab(filtered);
+    case 'search':
+      return renderSearchTab(filtered);
+    case 'favorites':
+      return renderFavoritesTab(filtered);
+    case 'settings':
+      return renderSettingsTab();
+  }
+}
+
+function renderChannelCard(ch: Channel, group: string, prefix: string): string {
+  const { now, progress } = getNowAndNext(ch);
+  const isFav = state.favorites.includes(ch.id);
+  return `
+    <button id="${prefix}-${ch.id}" class="channel-card" data-channel-id="${ch.id}"
+            data-focusable="true" data-focus-group="${group}">
+      <div class="channel-card-top">
+        ${logoMarkup(ch)}
+        <div class="ch-info">
+          <div class="ch-num">
+            <span>CH ${ch.number}</span>
+            ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
+            ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
+            ${isFav ? '<span class="fav-star" title="Favourite">★</span>' : ''}
+          </div>
+          <div class="ch-name">${escapeHtml(ch.name)}</div>
+        </div>
+      </div>
+      <div class="ch-show">${escapeHtml(now?.title || `${ch.category} · ${ch.language}`)}</div>
+      <div class="ch-progress"><span style="width:${Math.round(progress)}%"></span></div>
+    </button>
+  `;
+}
+
+function renderHomeTab(filtered: Channel[]): string {
+  const featured =
+    filtered.find((c) => c.id === state.lastChannelId) ||
+    filtered.find((c) => state.favorites.includes(c.id)) ||
+    filtered[0];
+  const recentChannels = state.recents
+    .map((id) => filtered.find((c) => c.id === id))
+    .filter((c): c is Channel => Boolean(c))
+    .slice(0, 6);
+  const favChannels = state.favorites
+    .map((id) => filtered.find((c) => c.id === id))
+    .filter((c): c is Channel => Boolean(c))
+    .slice(0, 6);
+  const hdChannels = filtered.filter((c) => c.isHd).slice(0, 12);
+  const featuredEpg = featured ? getNowAndNext(featured) : { progress: 0 };
+
+  return `
+    <header class="stage-header">
+      <h1 class="stage-title">Home</h1>
+      <div class="stage-meta">
+        ${state.demoMode ? '<span class="badge-amber">Demo Mode</span>' : ''}
+        <span>${filtered.length} channels</span>
+      </div>
+    </header>
+    <div class="stage-scroll">
+      ${
+        featured
+          ? `
+        <section class="hero-banner">
+          <div style="min-width:0;flex:1">
+            <div class="hero-eyebrow">${featuredEpg.now ? 'On Now · Live' : 'Quick Watch'}</div>
+            <h2 class="hero-title">${escapeHtml(featuredEpg.now?.title || featured.name)}</h2>
+            <p class="hero-desc">${escapeHtml(
+              featuredEpg.now?.description ||
+                `Watch ${featured.name} (${featured.language} · ${featured.category}) live on your Samsung TV.`,
+            )}</p>
+            <div class="hero-actions">
+              <button id="hero-play" class="btn-primary" data-play-id="${featured.id}" data-focusable="true" data-focus-group="hero">
+                <span style="width:0.9rem;height:0.9rem;display:inline-flex">${ICONS.play}</span>
+                <span>Watch ${escapeHtml(featured.name)}</span>
+              </button>
+              <button id="hero-fav" class="btn-secondary" data-fav-id="${featured.id}" data-focusable="true" data-focus-group="hero">
+                ${state.favorites.includes(featured.id) ? '★ Favourited' : '☆ Add Favourite'}
+              </button>
+            </div>
+          </div>
+          <div class="hero-channel-meta">
+            <div class="hero-logo-wrap">
+              ${
+                featured.logoUrl
+                  ? `<img src="${escapeHtml(featured.logoUrl)}" alt="" />`
+                  : escapeHtml(initialsFor(featured.name))
+              }
+            </div>
+            <div style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-muted)">
+              CH ${featured.number} · ${escapeHtml(featured.category)}
+            </div>
+          </div>
+        </section>`
+          : ''
+      }
+
+      ${
+        recentChannels.length > 0
+          ? `
+        <section class="row-section">
+          <h3 class="row-heading"><span>Recently Watched</span><span class="row-count">${recentChannels.length}</span></h3>
+          <div class="channel-row">
+            ${recentChannels.map((c) => renderChannelCard(c, 'recent-row', 'rec')).join('')}
+          </div>
+        </section>`
+          : ''
+      }
+
+      ${
+        favChannels.length > 0
+          ? `
+        <section class="row-section">
+          <h3 class="row-heading"><span>Your Favourites</span><span class="row-count">Hold OK to toggle</span></h3>
+          <div class="channel-row">
+            ${favChannels.map((c) => renderChannelCard(c, 'fav-row', 'hfav')).join('')}
+          </div>
+        </section>`
+          : ''
+      }
+
+      <section class="row-section">
+        <h3 class="row-heading"><span>Popular HD Channels</span><span class="row-count">${hdChannels.length} shown</span></h3>
+        <div class="channel-row">
+          ${hdChannels.map((c) => renderChannelCard(c, 'hd-row', 'hd')).join('')}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderLiveTab(filtered: Channel[]): string {
+  const categories = getCategories(filtered);
+  if (!categories.some((c) => c.name === state.selectedCategory)) {
+    state.selectedCategory = 'All';
+  }
+  const visible = filterByCategory(filtered, state.selectedCategory);
+
+  return `
+    <header class="stage-header">
+      <h1 class="stage-title">Live TV</h1>
+      <div class="stage-meta">
+        <span>${visible.length} in ${escapeHtml(state.selectedCategory)}</span>
+        <button id="btn-toggle-view" class="opt-pill" data-focusable="true">
+          ${state.settings.viewMode === 'list' ? 'Grid View' : 'List View'}
+        </button>
+      </div>
+    </header>
+    <div class="two-pane">
+      <div class="pane-cats">
+        ${categories
+          .map(
+            (cat, i) => `
+          <button id="cat-${i}" class="cat-pill ${state.selectedCategory === cat.name ? 'is-selected' : ''}"
+                  data-category="${escapeHtml(cat.name)}" data-focusable="true" data-focus-group="cats">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(cat.name)}</span>
+            <span class="cat-count">${cat.count}</span>
+          </button>`,
+          )
+          .join('')}
+      </div>
+      <div class="pane-list">
+        ${
+          visible.length === 0
+            ? `<div class="empty-state"><h3>No channels here</h3><p>Hold OK on any channel to add it to Favourites, or adjust your language filter in Settings.</p></div>`
+            : state.settings.viewMode === 'grid'
+              ? `<div class="channel-row">${visible.map((c) => renderChannelCard(c, 'live-list', 'lg')).join('')}</div>`
+              : `<div class="channel-list">
+                  ${visible
+                    .map((ch) => {
+                      const { now } = getNowAndNext(ch);
+                      const isFav = state.favorites.includes(ch.id);
+                      return `
+                    <button id="lv-${ch.id}" class="channel-row-item" data-channel-id="${ch.id}"
+                            data-focusable="true" data-focus-group="live-list">
+                      <span class="ch-index">${ch.number}</span>
+                      ${logoMarkup(ch, 'sm')}
+                      <span class="ch-name">${escapeHtml(ch.name)}</span>
+                      <span class="ch-show">${escapeHtml(now?.title || `${ch.language} · ${ch.category}`)}</span>
+                      <span class="ch-row-badges">
+                        ${isFav ? '<span class="fav-star">★</span>' : ''}
+                        ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
+                        ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
+                      </span>
+                    </button>`;
+                    })
+                    .join('')}
+                </div>`
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderGuideTab(filtered: Channel[]): string {
+  const windowMs = 3 * 60 * 60 * 1000;
+  const startMs = state.epgWindowStartMs;
+  const endMs = startMs + windowMs;
+  const nowMs = Date.now();
+  const guideChannels = filtered.slice(0, 18);
+
+  const ticks: string[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    ticks.push(`<div class="epg-tick">${formatTime(startMs + i * 30 * 60 * 1000)}</div>`);
+  }
+
+  const nowPct = ((nowMs - startMs) / windowMs) * 100;
+  const showNowLine = nowPct >= 0 && nowPct <= 100;
+
+  return `
+    <header class="stage-header">
+      <h1 class="stage-title">TV Guide</h1>
+      <div class="stage-meta">
+        <span>3-hour window · Catch-up ready</span>
+      </div>
+    </header>
+    <div class="epg-toolbar">
+      <button id="epg-earlier" class="opt-pill" data-focusable="true" data-focus-group="epg-nav">← Earlier</button>
+      <button id="epg-now" class="opt-pill is-selected" data-focusable="true" data-focus-group="epg-nav">Now</button>
+      <button id="epg-later" class="opt-pill" data-focusable="true" data-focus-group="epg-nav">Later →</button>
+    </div>
+    <div class="epg-wrapper">
+      <div class="epg-header-row">
+        <div class="epg-corner">Channel</div>
+        <div class="epg-ticks">${ticks.join('')}</div>
+      </div>
+      <div class="epg-body">
+        ${guideChannels
+          .map((ch) => {
+            const progs = (state.epgCache.get(ch.id) || []).filter(
+              (p) => p.endEpochMs > startMs && p.startEpochMs < endMs,
+            );
+            return `
+            <div class="epg-row">
+              <div class="epg-channel-cell">
+                ${logoMarkup(ch, 'sm')}
+                <div style="min-width:0">
+                  <div class="ch-num">CH ${ch.number}</div>
+                  <div class="ch-name" style="font-size:0.82rem">${escapeHtml(ch.name)}</div>
+                </div>
+              </div>
+              <div class="epg-track">
+                ${showNowLine ? `<div class="epg-now-line" style="left:${nowPct.toFixed(2)}%"></div>` : ''}
+                ${
+                  progs.length === 0
+                    ? `<button class="epg-prog" style="left:1%;right:1%" data-channel-id="${ch.id}" data-focusable="true" data-focus-group="epg-grid">
+                        <span class="epg-prog-title">No guide data loaded</span>
+                        <span class="epg-prog-time">Press OK to watch live</span>
+                       </button>`
+                    : progs
+                        .map((p) => {
+                          const leftPct = Math.max(0, ((p.startEpochMs - startMs) / windowMs) * 100);
+                          const rightPct = Math.min(100, ((p.endEpochMs - startMs) / windowMs) * 100);
+                          const widthPct = Math.max(6, rightPct - leftPct - 0.5);
+                          const isLive = p.startEpochMs <= nowMs && p.endEpochMs > nowMs;
+                          const isPast = p.endEpochMs <= nowMs;
+                          return `
+                        <button class="epg-prog ${isLive ? 'is-live' : isPast ? 'is-past' : ''}"
+                                style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%"
+                                data-channel-id="${ch.id}"
+                                data-epg-id="${escapeHtml(p.id)}"
+                                data-focusable="true" data-focus-group="epg-grid">
+                          <span class="epg-prog-title">${escapeHtml(p.title)}</span>
+                          <span class="epg-prog-time">
+                            <span>${formatTime(p.startEpochMs)}</span>
+                            ${isLive ? '<span style="color:var(--accent-bright)">• Live</span>' : isPast && p.isCatchupAvailable && widthPct >= 12 ? '<span>Replay</span>' : ''}
+                          </span>
+                        </button>`;
+                        })
+                        .join('')
+                }
+              </div>
+            </div>`;
+          })
+          .join('')}
+      </div>
+    </div>
+    <div class="epg-detail-bar" id="epg-detail-bar">
+      <div style="min-width:0">
+        <div style="font-size:0.88rem;font-weight:600">${escapeHtml(state.selectedEpgProg?.title || 'Select a programme')}</div>
+        <div style="font-size:0.76rem;color:var(--text-secondary)">${escapeHtml(
+          state.selectedEpgProg?.description || 'Press OK on a live show to watch, or on a past show with Replay to start catch-up.',
+        )}</div>
+      </div>
+      ${
+        state.selectedEpgProg
+          ? `<span class="badge-subtle">${formatTime(state.selectedEpgProg.startEpochMs)} – ${formatTime(state.selectedEpgProg.endEpochMs)}</span>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderSearchTab(filtered: Channel[]): string {
+  const q = state.searchQuery.trim().toLowerCase();
+  const matches = q
+    ? filtered.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.category.toLowerCase().includes(q) ||
+          c.language.toLowerCase().includes(q) ||
+          String(c.number).includes(q),
+      )
+    : filtered.slice(0, 24);
+
+  return `
+    <header class="stage-header">
+      <h1 class="stage-title">Search</h1>
+      <div class="stage-meta"><span>${matches.length} results</span></div>
+    </header>
+    <div class="search-bar-row">
+      <input id="input-search" class="tv-input" type="text"
+             placeholder="Search channel name, number, language, or genre…"
+             value="${escapeHtml(state.searchQuery)}" data-focusable="true" data-focus-group="search-bar" />
+      <button id="btn-clear-search" class="btn-secondary" data-focusable="true" data-focus-group="search-bar">Clear</button>
+    </div>
+    <div class="stage-scroll">
+      ${
+        matches.length === 0
+          ? `<div class="empty-state"><h3>No matching channels</h3><p>Try another name, language, or channel number.</p></div>`
+          : `<div class="channel-row">${matches.map((c) => renderChannelCard(c, 'search-grid', 'sr')).join('')}</div>`
+      }
+    </div>
+  `;
+}
+
+function renderFavoritesTab(filtered: Channel[]): string {
+  const favs = state.favorites
+    .map((id) => filtered.find((c) => c.id === id))
+    .filter((c): c is Channel => Boolean(c));
+
+  return `
+    <header class="stage-header">
+      <h1 class="stage-title">Favourites</h1>
+      <div class="stage-meta"><span>${favs.length} saved · Hold OK on any channel to toggle</span></div>
+    </header>
+    <div class="stage-scroll">
+      ${
+        favs.length === 0
+          ? `<div class="empty-state"><h3>No favourites yet</h3><p>Go to Live TV and hold OK on any channel (or press Favourite in the player options panel).</p></div>`
+          : `<div class="channel-row">${favs.map((c) => renderChannelCard(c, 'fav-grid', 'fv')).join('')}</div>`
+      }
+    </div>
+  `;
+}
+
+function renderSettingsTab(): string {
+  const availLangs = Array.from(new Set(state.channels.map((c) => c.language))).sort();
+  const langList = availLangs.length > 0 ? availLangs : Object.values(LANGUAGE_NAMES).slice(0, 10);
+  const logs = getDiagLogs().slice(0, 20);
+  const info = state.tizenInfo;
+
+  return `
+    <header class="stage-header">
+      <h1 class="stage-title">Settings & Diagnostics</h1>
+      <div class="stage-meta"><span>v0.1.0 · Samsung Tizen 10</span></div>
+    </header>
+    <div class="stage-scroll">
+      <div class="settings-grid">
+        <section class="settings-card">
+          <h3>Playback Defaults</h3>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Picture Quality</div>
+              <div class="setting-hint">Default stream selection target</div>
+            </div>
+            <div class="pill-group">
+              ${(['auto', 'high', 'medium', 'low'] as StreamQuality[])
+                .map(
+                  (q) => `<button class="opt-pill ${state.settings.quality === q ? 'is-selected' : ''}"
+                  data-setting-quality="${q}" data-focusable="true">${q.toUpperCase()}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Aspect Ratio</div>
+              <div class="setting-hint">Fit or fill your 55" panel</div>
+            </div>
+            <div class="pill-group">
+              ${(['contain', 'cover', 'fill'] as AspectMode[])
+                .map(
+                  (a) => `<button class="opt-pill ${state.settings.aspectMode === a ? 'is-selected' : ''}"
+                  data-setting-aspect="${a}" data-focusable="true">${a}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Channel Browser View</div>
+              <div class="setting-hint">List or tile cards in Live TV</div>
+            </div>
+            <div class="pill-group">
+              ${(['list', 'grid'] as ChannelViewMode[])
+                .map(
+                  (m) => `<button class="opt-pill ${state.settings.viewMode === m ? 'is-selected' : ''}"
+                  data-setting-view="${m}" data-focusable="true">${m}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Sleep Timer</div>
+              <div class="setting-hint">${state.sleepEndTs > 0 ? `Stops at ${formatTime(state.sleepEndTs)}` : 'Off'}</div>
+            </div>
+            <div class="pill-group">
+              ${[0, 30, 60, 120]
+                .map(
+                  (m) => `<button class="opt-pill ${state.settings.sleepMinutes === m ? 'is-selected' : ''}"
+                  data-setting-sleep="${m}" data-focusable="true">${m === 0 ? 'Off' : `${m}m`}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <h3>Account & Catalog</h3>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">${state.demoMode ? 'Demo Preview Active' : 'JioTV Account'}</div>
+              <div class="setting-hint">${
+                state.demoMode
+                  ? 'Using sample channels & public HLS test stream'
+                  : `Signed in (+91 ${loadCredentials()?.mobile || '••••'})`
+              }</div>
+            </div>
+          </div>
+          <div class="setting-row" style="gap:0.6rem">
+            <label class="setting-label" for="input-api-ver">API versionCode</label>
+            <input id="input-api-ver" class="tv-input" style="max-width:6.5rem;padding:0.4rem 0.65rem"
+                   value="${escapeHtml(state.settings.customApiVersion)}" data-focusable="true" />
+          </div>
+          <div class="pill-group">
+            <button id="btn-refresh-channels" class="btn-secondary" data-focusable="true">Refresh Channels</button>
+            <button id="btn-sign-out" class="btn-danger" data-focusable="true">
+              ${state.demoMode ? 'Exit Demo & Sign In' : 'Sign Out'}
+            </button>
+          </div>
+        </section>
+
+        <section class="settings-card" style="grid-column: 1 / -1">
+          <h3>Language Filter <span class="row-count">(empty = show all)</span></h3>
+          <div class="pill-group">
+            ${langList
+              .map((lang) => {
+                const active = state.settings.languages.includes(lang);
+                return `<button class="opt-pill ${active ? 'is-selected' : ''}"
+                        data-toggle-lang="${escapeHtml(lang)}" data-focusable="true">${escapeHtml(lang)}</button>`;
+              })
+              .join('')}
+            ${
+              state.settings.languages.length > 0
+                ? `<button id="btn-clear-langs" class="opt-pill" data-focusable="true">Show All</button>`
+                : ''
+            }
+          </div>
+        </section>
+
+        <section class="settings-card" style="grid-column: 1 / -1">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem">
+            <h3 style="margin:0">Samsung Tizen TV Diagnostics</h3>
+            <div class="pill-group">
+              <button id="btn-reprobe-tv" class="opt-pill" data-focusable="true">Re-check TV</button>
+              <button id="btn-clear-logs" class="opt-pill" data-focusable="true">Clear Logs</button>
+            </div>
+          </div>
+          <dl class="diag-kv">
+            <dt>Environment</dt><dd>${info?.isTizen ? 'Samsung Tizen TV Runtime' : 'Desktop / Web Preview'}</dd>
+            <dt>Model / Platform</dt><dd>${escapeHtml(info?.model || '—')} · Tizen ${escapeHtml(info?.platformVersion || '—')}</dd>
+            <dt>webapis / AVPlay</dt><dd>${info?.hasWebApis ? 'Available' : 'Absent'} / ${info?.hasAvPlay ? 'Available' : 'Absent'}</dd>
+            <dt>Widevine EME</dt><dd>${info?.hasWidevineSupport ? 'Supported (com.widevine.alpha)' : 'Not available on this origin'}</dd>
+            <dt>User-Agent</dt><dd>${escapeHtml(info?.userAgent || navigator.userAgent)}</dd>
+          </dl>
+          <div class="diag-log-box">
+            ${
+              logs.length === 0
+                ? '<span class="log-info">No diagnostic events recorded yet. Play a channel to inspect XHR / HLS / Shaka status.</span>'
+                : logs
+                    .map(
+                      (l) =>
+                        `<div class="log-${l.level}">[${new Date(l.ts).toLocaleTimeString('en-IN', {
+                          hour12: false,
+                        })}] [${escapeHtml(l.tag)}] ${escapeHtml(l.message)}</div>`,
+                    )
+                    .join('')
+            }
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+}
+
+function wireLoginEvents(): void {
+  const mobileInput = document.getElementById('input-mobile') as HTMLInputElement | null;
+  const otpInput = document.getElementById('input-otp') as HTMLInputElement | null;
+
+  mobileInput?.addEventListener('input', () => {
+    state.loginMobile = mobileInput.value;
+  });
+  otpInput?.addEventListener('input', () => {
+    state.loginOtp = otpInput.value;
+  });
+
+  document.getElementById('btn-send-otp')?.addEventListener('click', async () => {
+    state.loginError = '';
+    state.loginBusy = true;
+    renderApp(false);
+    try {
+      await sendOtp(state.loginMobile);
+      state.loginStep = 'otp';
+      showToast('OTP sent to your Jio number');
+    } catch (err) {
+      state.loginError = (err as Error).message;
+    } finally {
+      state.loginBusy = false;
+      renderApp(true);
+    }
+  });
+
+  document.getElementById('btn-verify-otp')?.addEventListener('click', async () => {
+    state.loginError = '';
+    state.loginBusy = true;
+    renderApp(false);
+    try {
+      await verifyOtp(state.loginMobile, state.loginOtp);
+      state.signedIn = true;
+      state.demoMode = false;
+      state.settings = { ...state.settings, demoMode: false };
+      saveSettings(state.settings);
+      await loadCatalog(true);
+    } catch (err) {
+      state.loginError = (err as Error).message;
+      state.loginBusy = false;
+      renderApp(true);
+      return;
+    }
+    state.loginBusy = false;
+  });
+
+  document.getElementById('btn-back-phone')?.addEventListener('click', () => {
+    state.loginStep = 'phone';
+    state.loginOtp = '';
+    state.loginError = '';
+    renderApp(true);
+  });
+
+  document.getElementById('btn-demo-mode')?.addEventListener('click', async () => {
+    state.demoMode = true;
+    state.settings = { ...state.settings, demoMode: true };
+    saveSettings(state.settings);
+    await loadCatalog(false);
+  });
+}
+
+function wireShellEvents(): void {
+  const shell = document.getElementById('shell-root')!;
+
+  shell.querySelectorAll<HTMLElement>('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.nav as TabId;
+      if (state.tab === next) return;
+      state.tab = next;
+      if (next === 'guide') void ensureEpgForChannels(getFilteredChannels(), 18);
+      renderApp(true);
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-category]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedCategory = btn.dataset.category || 'All';
+      renderApp(false);
+      const activeCat = shell.querySelector<HTMLElement>('.cat-pill.is-selected');
+      focusElement(activeCat, false);
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-channel-id]').forEach((el) => {
+    el.addEventListener('click', () => {
+      if (okHeldTriggered) {
+        okHeldTriggered = false;
+        return;
+      }
+      const id = Number(el.dataset.channelId);
+      const ch = state.channels.find((c) => c.id === id);
+      if (!ch) return;
+
+      const epgId = el.dataset.epgId;
+      let catchup: EpgProgram | undefined;
+      if (epgId) {
+        const prog = (state.epgCache.get(ch.id) || []).find((p) => p.id === epgId);
+        if (prog) {
+          state.selectedEpgProg = prog;
+          if (prog.endEpochMs <= Date.now() && prog.isCatchupAvailable) {
+            catchup = prog;
+          }
+        }
+      }
+
+      const list =
+        state.tab === 'live'
+          ? filterByCategory(getFilteredChannels(), state.selectedCategory)
+          : state.tab === 'favorites'
+            ? filterByCategory(getFilteredChannels(), '★ Favourites')
+            : getFilteredChannels();
+
+      void openPlayer(ch, list, catchup);
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-play-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ch = state.channels.find((c) => c.id === Number(btn.dataset.playId));
+      if (ch) void openPlayer(ch, getFilteredChannels());
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-fav-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      toggleFavorite(Number(btn.dataset.favId));
+      renderApp(false);
+    });
+  });
+
+  document.getElementById('btn-toggle-view')?.addEventListener('click', () => {
+    updateSetting('viewMode', state.settings.viewMode === 'list' ? 'grid' : 'list');
+    renderApp(false);
+  });
+
+  document.getElementById('btn-retry-channels')?.addEventListener('click', () => {
+    void loadCatalog(true);
+  });
+
+  // EPG controls
+  document.getElementById('epg-earlier')?.addEventListener('click', () => {
+    state.epgWindowStartMs -= 2 * 60 * 60 * 1000;
+    renderApp(false);
+  });
+  document.getElementById('epg-now')?.addEventListener('click', () => {
+    state.epgWindowStartMs = getDefaultEpgWindowStart();
+    renderApp(false);
+  });
+  document.getElementById('epg-later')?.addEventListener('click', () => {
+    state.epgWindowStartMs += 2 * 60 * 60 * 1000;
+    renderApp(false);
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-epg-id]').forEach((el) => {
+    el.addEventListener('focus', () => {
+      const chId = Number(el.dataset.channelId);
+      const prog = (state.epgCache.get(chId) || []).find((p) => p.id === el.dataset.epgId);
+      if (prog) {
+        state.selectedEpgProg = prog;
+        const bar = document.getElementById('epg-detail-bar');
+        if (bar) {
+          bar.innerHTML = `
+            <div style="min-width:0">
+              <div style="font-size:0.88rem;font-weight:600">${escapeHtml(prog.title)}</div>
+              <div style="font-size:0.76rem;color:var(--text-secondary)">${escapeHtml(prog.description || '')}</div>
+            </div>
+            <span class="badge-subtle">${formatTime(prog.startEpochMs)} – ${formatTime(prog.endEpochMs)}</span>
+          `;
+        }
+      }
+    });
+  });
+
+  // Search
+  const searchInput = document.getElementById('input-search') as HTMLInputElement | null;
+  searchInput?.addEventListener('input', () => {
+    state.searchQuery = searchInput.value;
+    const pos = searchInput.selectionStart ?? state.searchQuery.length;
+    renderApp(false);
+    const next = document.getElementById('input-search') as HTMLInputElement | null;
+    if (next) {
+      focusElement(next, false);
+      try {
+        next.setSelectionRange(pos, pos);
+      } catch {
+        // Ignore
+      }
+    }
+  });
+  document.getElementById('btn-clear-search')?.addEventListener('click', () => {
+    state.searchQuery = '';
+    renderApp(true);
+  });
+
+  // Settings
+  shell.querySelectorAll<HTMLElement>('[data-setting-quality]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      updateSetting('quality', btn.dataset.settingQuality as StreamQuality);
+      renderApp(false);
+    });
+  });
+  shell.querySelectorAll<HTMLElement>('[data-setting-aspect]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      updateSetting('aspectMode', btn.dataset.settingAspect as AspectMode);
+      applyVideoAspect();
+      renderApp(false);
+    });
+  });
+  shell.querySelectorAll<HTMLElement>('[data-setting-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      updateSetting('viewMode', btn.dataset.settingView as ChannelViewMode);
+      renderApp(false);
+    });
+  });
+  shell.querySelectorAll<HTMLElement>('[data-setting-sleep]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = Number(btn.dataset.settingSleep);
+      updateSetting('sleepMinutes', m);
+      showToast(m > 0 ? `Sleep timer set to ${m} min` : 'Sleep timer off');
+      renderApp(false);
+    });
+  });
+  shell.querySelectorAll<HTMLElement>('[data-toggle-lang]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lang = btn.dataset.toggleLang || '';
+      const has = state.settings.languages.includes(lang);
+      const next = has
+        ? state.settings.languages.filter((l) => l !== lang)
+        : [...state.settings.languages, lang];
+      updateSetting('languages', next);
+      renderApp(false);
+    });
+  });
+  document.getElementById('btn-clear-langs')?.addEventListener('click', () => {
+    updateSetting('languages', []);
+    renderApp(false);
+  });
+
+  const apiVerInput = document.getElementById('input-api-ver') as HTMLInputElement | null;
+  apiVerInput?.addEventListener('change', () => {
+    updateSetting('customApiVersion', apiVerInput.value.trim() || '422');
+    showToast(`Saved API versionCode ${state.settings.customApiVersion}`);
+  });
+
+  document.getElementById('btn-refresh-channels')?.addEventListener('click', () => {
+    void loadCatalog(true);
+    showToast('Refreshing channel catalog…');
+  });
+
+  document.getElementById('btn-sign-out')?.addEventListener('click', () => {
+    logoutJio();
+    state.signedIn = false;
+    state.demoMode = false;
+    state.settings = { ...state.settings, demoMode: false };
+    saveSettings(state.settings);
+    state.channels = [];
+    state.loginStep = 'phone';
+    state.loginOtp = '';
+    state.tab = 'home';
+    renderApp(true);
+  });
+
+  document.getElementById('btn-reprobe-tv')?.addEventListener('click', async () => {
+    state.tizenInfo = await getTizenDiagnostics();
+    renderApp(false);
+    showToast('Updated TV diagnostics');
+  });
+
+  document.getElementById('btn-clear-logs')?.addEventListener('click', () => {
+    clearDiagLogs();
+    renderApp(false);
+  });
+}
+
+function applyVideoAspect(): void {
+  const videoEl = document.getElementById('player-video');
+  if (!videoEl) return;
+  videoEl.className = `player-video aspect-${state.settings.aspectMode}`;
+}
+
+async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgProgram): Promise<void> {
+  buildShellIfNeeded();
+  state.playerOpen = true;
+  state.playerChannel = channel;
+  state.playerCatchup = catchup || null;
+  state.playerPlaylist = playlist.length > 0 ? playlist : [channel];
+  state.playerLeftDrawerOpen = false;
+  state.playerRightDrawerOpen = false;
+  state.playerQualities = [];
+  state.playerAudioTracks = [];
+  state.playerStatus = 'loading';
+  state.playerMessage = catchup ? `Opening Replay: ${catchup.title}` : `Tuning to ${channel.name}…`;
+  lastFocusedChannelId = channel.id;
+  state.lastChannelId = channel.id;
+  state.recents = pushRecent(channel.id);
+
+  document.getElementById('player-layer')?.classList.remove('is-hidden');
+  document.getElementById('player-drawer-left')?.classList.add('is-hidden');
+  document.getElementById('player-drawer-right')?.classList.add('is-hidden');
+  applyVideoAspect();
+  showPlayerCardOsd();
+  updatePlayerStatusCard();
+
+  try {
+    logDiag('info', 'PLAYER', `Tuning to ${channel.name} (#${channel.number})${state.demoMode ? ' [demo]' : ''}`);
+    if (state.demoMode && channel.demoStreamUrl) {
+      await playerInstance?.load({
+        channelId: channel.id,
+        kind: channel.demoStreamType === 'dash' ? 'dash' : 'hls',
+        url: channel.demoStreamUrl,
+        headers: {},
+        isCatchup: Boolean(catchup),
+      });
+      return;
+    }
+
+    const source = await resolveStreamUrl(channel, catchup);
+    await playerInstance?.load(source);
+  } catch (err) {
+    state.playerStatus = 'error';
+    state.playerMessage = (err as Error).message;
+    logDiag('error', 'PLAYER', `${channel.name}: ${state.playerMessage}`);
+    updatePlayerStatusCard();
+  }
+}
+
+async function closePlayer(): Promise<void> {
+  state.playerOpen = false;
+  state.playerLeftDrawerOpen = false;
+  state.playerRightDrawerOpen = false;
+  state.playerOsdVisible = false;
+  if (osdTimer !== null) {
+    window.clearTimeout(osdTimer);
+    osdTimer = null;
+  }
+  await playerInstance?.stop();
+  document.getElementById('player-layer')?.classList.add('is-hidden');
+  renderApp(true);
+}
+
+function zapChannel(delta: number): void {
+  if (!state.playerChannel || state.playerPlaylist.length === 0) return;
+  const idx = state.playerPlaylist.findIndex((c) => c.id === state.playerChannel?.id);
+  const nextIdx = (idx + delta + state.playerPlaylist.length) % state.playerPlaylist.length;
+  const target = state.playerPlaylist[nextIdx];
+  void openPlayer(target, state.playerPlaylist);
+}
+
+function showPlayerCardOsd(autoHide = true): void {
+  const ch = state.playerChannel;
+  if (!ch) return;
+  const osd = document.getElementById('player-card-osd');
+  if (!osd) return;
+  const { now, next, progress } = getNowAndNext(ch);
+  const activeShow = state.playerCatchup || now;
+
+  osd.innerHTML = `
+    <div class="osd-left">
+      ${logoMarkup(ch)}
+      <div style="min-width:0;flex:1">
+        <div class="osd-title">
+          <span style="color:var(--accent-bright);font-size:0.95rem;font-variant-numeric:tabular-nums">${ch.number}</span>
+          <span>${escapeHtml(ch.name)}</span>
+          ${state.playerCatchup ? '<span class="badge-amber">Replay</span>' : '<span class="badge-subtle" style="color:#fca5a5;background:rgba(239,68,68,0.16)">● Live</span>'}
+          ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
+          ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
+        </div>
+        <div class="osd-show">${escapeHtml(activeShow?.title || `${ch.category} · ${ch.language}`)}</div>
+        <div class="ch-progress" style="max-width:26rem;margin-top:0.4rem">
+          <span style="width:${Math.round(state.playerCatchup ? 100 : progress)}%"></span>
+        </div>
+        <div class="osd-next">
+          ${next ? `Up next: ${escapeHtml(next.title)} (${formatTime(next.startEpochMs)})` : `Engine: ${escapeHtml(state.playerEngineLabel)}`}
+        </div>
+      </div>
+    </div>
+    <div class="osd-hints">
+      <div><span class="kbd">↑</span> <span class="kbd">↓</span> Change channel</div>
+      <div><span class="kbd">←</span> Channels &nbsp; <span class="kbd">→</span> Options</div>
+      <div><span class="kbd">Back</span> Exit player</div>
+    </div>
+  `;
+
+  osd.classList.remove('is-hidden');
+  state.playerOsdVisible = true;
+  if (osdTimer !== null) window.clearTimeout(osdTimer);
+  if (autoHide) {
+    osdTimer = window.setTimeout(() => {
+      osd.classList.add('is-hidden');
+      state.playerOsdVisible = false;
+    }, 4500);
+  }
+}
+
+function hidePlayerCardOsd(): void {
+  document.getElementById('player-card-osd')?.classList.add('is-hidden');
+  state.playerOsdVisible = false;
+}
+
+function updatePlayerStatusCard(): void {
+  const el = document.getElementById('player-status');
+  if (!el) return;
+
+  if (state.playerStatus === 'loading') {
+    el.style.display = 'block';
+    el.innerHTML = `<div class="spinner"></div><h3>${escapeHtml(state.playerChannel?.name || 'Loading')}</h3><p>${escapeHtml(state.playerMessage || 'Buffering…')}</p>`;
+  } else if (state.playerStatus === 'error') {
+    el.style.display = 'block';
+    el.innerHTML = `<h3>Couldn’t play ${escapeHtml(state.playerChannel?.name || 'channel')}</h3><p>${escapeHtml(state.playerMessage)}</p><p style="margin-top:0.6rem;font-size:0.74rem;color:var(--text-muted)">Press ↑/↓ to switch channels, or Back to exit.</p>`;
+  } else {
+    el.style.display = 'none';
+  }
+}
+
+function openPlayerLeftDrawer(): void {
+  state.playerLeftDrawerOpen = true;
+  state.playerRightDrawerOpen = false;
+  document.getElementById('player-drawer-right')?.classList.add('is-hidden');
+  state.playerDrawerCategory = state.selectedCategory || 'All';
+  renderPlayerLeftDrawer();
+}
+
+function renderPlayerLeftDrawer(): void {
+  const el = document.getElementById('player-drawer-left');
+  if (!el) return;
+  const filtered = getFilteredChannels();
+  const cats = getCategories(filtered);
+  const channels = filterByCategory(filtered, state.playerDrawerCategory);
+
+  el.innerHTML = `
+    <div class="pane-cats" style="width:11rem">
+      ${cats
+        .map(
+          (cat) => `<button class="cat-pill ${state.playerDrawerCategory === cat.name ? 'is-selected' : ''}"
+          data-drawer-cat="${escapeHtml(cat.name)}" data-focusable="true" data-focus-group="drawer-cats">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(cat.name)}</span>
+          <span class="cat-count">${cat.count}</span>
+        </button>`,
+        )
+        .join('')}
+    </div>
+    <div class="pane-list">
+      <div class="channel-list">
+        ${channels
+          .map(
+            (ch) => `<button class="channel-row-item" style="grid-template-columns:2.4rem 2.2rem minmax(0,1fr) auto"
+            data-drawer-ch="${ch.id}" data-focusable="true" data-focus-group="drawer-list">
+            <span class="ch-index">${ch.number}</span>
+            ${logoMarkup(ch, 'sm')}
+            <span class="ch-name" style="font-size:0.86rem">${escapeHtml(ch.name)}</span>
+            ${ch.id === state.playerChannel?.id ? '<span class="badge-amber">Live</span>' : ''}
+          </button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+  el.classList.remove('is-hidden');
+
+  el.querySelectorAll<HTMLElement>('[data-drawer-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.playerDrawerCategory = btn.dataset.drawerCat || 'All';
+      renderPlayerLeftDrawer();
+    });
+  });
+
+  el.querySelectorAll<HTMLElement>('[data-drawer-ch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ch = state.channels.find((c) => c.id === Number(btn.dataset.drawerCh));
+      if (ch) void openPlayer(ch, channels);
+    });
+  });
+
+  const active =
+    el.querySelector<HTMLElement>(`[data-drawer-ch="${state.playerChannel?.id}"]`) ||
+    el.querySelector<HTMLElement>('[data-drawer-ch]');
+  focusElement(active);
+}
+
+function openPlayerRightDrawer(): void {
+  state.playerRightDrawerOpen = true;
+  state.playerLeftDrawerOpen = false;
+  document.getElementById('player-drawer-left')?.classList.add('is-hidden');
+  renderPlayerRightDrawer();
+}
+
+function renderPlayerRightDrawer(): void {
+  const el = document.getElementById('player-drawer-right');
+  const ch = state.playerChannel;
+  if (!el || !ch) return;
+
+  const isFav = state.favorites.includes(ch.id);
+  const qualities: QualityOption[] =
+    state.playerQualities.length > 0
+      ? state.playerQualities
+      : [
+          { id: 'auto', label: 'Auto', height: 0, bandwidth: 0 },
+          { id: 'high', label: 'High', height: 1080, bandwidth: 0 },
+          { id: 'medium', label: 'Medium', height: 720, bandwidth: 0 },
+          { id: 'low', label: 'Low', height: 360, bandwidth: 0 },
+        ];
+
+  el.innerHTML = `
+    <h3 class="drawer-title">Options</h3>
+    <div>
+      <div class="field-label">Quality</div>
+      <div class="pill-group">
+        ${qualities
+          .map(
+            (q) => `<button class="opt-pill" data-opt-quality="${escapeHtml(q.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(q.label)}</button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+    ${
+      state.playerAudioTracks.length > 1
+        ? `<div>
+            <div class="field-label">Audio / Language</div>
+            <div class="pill-group">
+              ${state.playerAudioTracks
+                .map(
+                  (t) => `<button class="opt-pill" data-opt-audio="${escapeHtml(t.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(t.label)}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>`
+        : ''
+    }
+    <div>
+      <div class="field-label">Aspect Ratio</div>
+      <div class="pill-group">
+        ${(['contain', 'cover', 'fill'] as AspectMode[])
+          .map(
+            (a) => `<button class="opt-pill ${state.settings.aspectMode === a ? 'is-selected' : ''}"
+            data-opt-aspect="${a}" data-focusable="true" data-focus-group="drawer-opt">${a}</button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+    <div>
+      <div class="field-label">Sleep Timer</div>
+      <div class="pill-group">
+        ${[0, 30, 60, 120]
+          .map(
+            (m) => `<button class="opt-pill ${state.settings.sleepMinutes === m ? 'is-selected' : ''}"
+            data-opt-sleep="${m}" data-focusable="true" data-focus-group="drawer-opt">${m === 0 ? 'Off' : `${m}m`}</button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+    <button id="opt-toggle-fav" class="btn-secondary" data-focusable="true" data-focus-group="drawer-opt">
+      ${isFav ? '★ Remove from Favourites' : '☆ Add to Favourites'}
+    </button>
+    <div style="margin-top:auto;padding-top:1rem;border-top:1px solid var(--border-subtle);font-size:0.74rem;color:var(--text-muted)">
+      Engine: ${escapeHtml(state.playerEngineLabel)}
+    </div>
+  `;
+  el.classList.remove('is-hidden');
+
+  el.querySelectorAll<HTMLElement>('[data-opt-quality]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      playerInstance?.applyQuality(btn.dataset.optQuality || 'auto');
+      showToast(`Quality: ${btn.textContent}`);
+    });
+  });
+  el.querySelectorAll<HTMLElement>('[data-opt-audio]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      playerInstance?.selectAudioTrack(btn.dataset.optAudio || '');
+      showToast(`Audio: ${btn.textContent}`);
+    });
+  });
+  el.querySelectorAll<HTMLElement>('[data-opt-aspect]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      updateSetting('aspectMode', btn.dataset.optAspect as AspectMode);
+      applyVideoAspect();
+      renderPlayerRightDrawer();
+    });
+  });
+  el.querySelectorAll<HTMLElement>('[data-opt-sleep]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = Number(btn.dataset.optSleep);
+      updateSetting('sleepMinutes', m);
+      showToast(m > 0 ? `Sleep timer: ${m} min` : 'Sleep timer off');
+      renderPlayerRightDrawer();
+    });
+  });
+  document.getElementById('opt-toggle-fav')?.addEventListener('click', () => {
+    toggleFavorite(ch.id);
+    renderPlayerRightDrawer();
+  });
+
+  focusElement(el.querySelector<HTMLElement>('[data-focusable="true"]'));
+}
+
+function handleDigitJump(digit: string): void {
+  if (state.digitBuffer.length >= 4) state.digitBuffer = '';
+  state.digitBuffer += digit;
+  const el = document.getElementById('digit-osd');
+  if (el) {
+    el.textContent = state.digitBuffer;
+    el.classList.remove('is-hidden');
+  }
+  if (digitTimer !== null) window.clearTimeout(digitTimer);
+  digitTimer = window.setTimeout(() => {
+    const num = Number(state.digitBuffer);
+    state.digitBuffer = '';
+    el?.classList.add('is-hidden');
+    const match = state.channels.find((c) => c.number === num);
+    if (match) {
+      void openPlayer(match, state.playerPlaylist);
+    } else {
+      showToast(`No channel #${num}`);
+    }
+  }, 1100);
+}
+
+function updateClock(): void {
+  const el = document.getElementById('live-clock');
+  if (!el) return;
+  el.textContent = new Date().toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function bindGlobalKeys(): void {
+  document.addEventListener('keydown', (e) => {
+    const { action, digit } = mapKeyEvent(e);
+    const active = document.activeElement;
+    const editing = isEditableElement(active);
+
+    // Let users type freely in inputs (phone, OTP, search, API version) except Arrow Up/Down & Back.
+    if (editing && (action === 'left' || action === 'right' || action === 'digit' || action === 'unknown')) {
+      return;
+    }
+    if (editing && e.key === 'Backspace') {
+      return;
+    }
+
+    if (action === 'unknown') return;
+
+    // Player controls when fullscreen video is open.
+    if (state.playerOpen) {
+      if (state.playerLeftDrawerOpen) {
+        const scope = document.getElementById('player-drawer-left')!;
+        if (action === 'back' || action === 'right') {
+          e.preventDefault();
+          state.playerLeftDrawerOpen = false;
+          scope.classList.add('is-hidden');
+          return;
+        }
+        if (action === 'up' || action === 'down' || action === 'left') {
+          e.preventDefault();
+          moveFocus(action, scope);
+          return;
+        }
+        return;
+      }
+
+      if (state.playerRightDrawerOpen) {
+        const scope = document.getElementById('player-drawer-right')!;
+        if (action === 'back' || action === 'left') {
+          e.preventDefault();
+          state.playerRightDrawerOpen = false;
+          scope.classList.add('is-hidden');
+          return;
+        }
+        if (action === 'up' || action === 'down' || action === 'right') {
+          e.preventDefault();
+          moveFocus(action, scope);
+          return;
+        }
+        return;
+      }
+
+      if (action === 'back') {
+        e.preventDefault();
+        if (state.playerOsdVisible) {
+          hidePlayerCardOsd();
+        } else {
+          void closePlayer();
+        }
+        return;
+      }
+      if (action === 'up' || action === 'ch_up') {
+        e.preventDefault();
+        zapChannel(-1);
+        return;
+      }
+      if (action === 'down' || action === 'ch_down') {
+        e.preventDefault();
+        zapChannel(1);
+        return;
+      }
+      if (action === 'left') {
+        e.preventDefault();
+        openPlayerLeftDrawer();
+        return;
+      }
+      if (action === 'right') {
+        e.preventDefault();
+        openPlayerRightDrawer();
+        return;
+      }
+      if (action === 'ok' || action === 'info') {
+        e.preventDefault();
+        if (state.playerOsdVisible) {
+          hidePlayerCardOsd();
+        } else {
+          showPlayerCardOsd();
+        }
+        return;
+      }
+      if (action === 'play_pause') {
+        e.preventDefault();
+        playerInstance?.togglePlayPause();
+        showPlayerCardOsd();
+        return;
+      }
+      if (action === 'digit' && digit) {
+        e.preventDefault();
+        handleDigitJump(digit);
+        return;
+      }
+      return;
+    }
+
+    // Browse mode D-pad navigation.
+    if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
+      e.preventDefault();
+      moveFocus(action);
+      return;
+    }
+
+    if (action === 'ok') {
+      const focused = getActiveFocusable();
+      if (focused?.dataset.channelId && okHoldTimer === null) {
+        okHeldTriggered = false;
+        const chId = Number(focused.dataset.channelId);
+        okHoldTimer = window.setTimeout(() => {
+          okHeldTriggered = true;
+          okHoldTimer = null;
+          toggleFavorite(chId);
+          renderApp(false);
+        }, 650);
+      }
+      return;
+    }
+
+    if (action === 'back') {
+      e.preventDefault();
+      if (state.tab !== 'home' && (state.signedIn || state.demoMode)) {
+        state.tab = 'home';
+        renderApp(true);
+      } else {
+        exitTizenApp();
+      }
+    }
+  });
+
+  document.addEventListener('keyup', (e) => {
+    if (mapKeyEvent(e).action === 'ok' && okHoldTimer !== null) {
+      window.clearTimeout(okHoldTimer);
+      okHoldTimer = null;
+    }
+  });
+}
+
+async function init(): Promise<void> {
+  loadWebApisIfTizen();
+  registerTizenRemoteKeys();
+  bindGlobalKeys();
+
+  if (clockInterval === null) {
+    clockInterval = window.setInterval(updateClock, 15000);
+  }
+
+  state.tizenInfo = await getTizenDiagnostics();
+  const creds = loadCredentials();
+  state.signedIn = Boolean(creds?.accessToken);
+  state.demoMode = !state.signedIn && state.settings.demoMode;
+
+  if (state.signedIn) {
+    void ensureFreshTokens(false);
+  }
+
+  if (state.signedIn || state.demoMode) {
+    await loadCatalog(false);
+  } else {
+    renderApp(true);
+  }
+}
+
+void init();

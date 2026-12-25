@@ -1,0 +1,48 @@
+# JTV Live — Samsung Tizen TV (`.wgt`)
+
+A lightweight, remote-first Live TV client built with **Vite + TypeScript + `hls.js` + Shaka Player**, styled with a calm near-black + warm amber "Everyday" 10-foot TV UI inspired by `F-e-n-y-x/JioTV-AndroidTV-`.
+
+Designed specifically as a **Phase 1 pure-web `.wgt`** targeting **2026 Samsung Mini LED TVs (Tizen 10.0 / Chromium M130)** (manifest `required_version="5.5"` so it also loads on older sets).
+
+## Features
+- **Standalone JioTV API client** (`src/api/jiotv.ts`): OTP login, single-flight token refresh (proactive + HTTP `419` only), cached channel catalog, 3-hour EPG time grid with Catch-up/Replay URL support, and `geturl` resolution.
+- **Demo Preview Mode**: Explore the entire UI, D-pad navigation, EPG grid, and HLS player immediately before signing in with Jio OTP.
+- **Dual Stream Engine** (`src/player/engine.ts`):
+  - `hls.js` with XHR header injection (`xhrSetup`) for AES-128 HLS streams.
+  - `shaka-player` (lazy-loaded) for DASH + Widevine DRM streams.
+- **Samsung TV Remote & UX** (`src/platform/tizen.ts`, `src/platform/focus.ts`):
+  - Registers `ChannelUp`, `ChannelDown`, `MediaPlayPause`, `Info`, color keys, and digits `0–9` via `tizen.tvinputdevice.registerKeyBatch()`.
+  - Fast geometric D-pad focus engine without per-keypress style scans.
+  - Hold `OK` on any channel to toggle Favourites.
+  - In-player overlays: `↑`/`↓` or `CH±` zap channels, `←` opens the two-pane channel drawer, `→` opens the Options panel (quality, audio, aspect ratio, sleep timer, favourite), `OK` toggles the channel card, digits jump by channel number.
+- **On-TV Diagnostics** (`Settings → Samsung Tizen TV Diagnostics`): Displays detected model, Tizen version, `webapis`/`AVPlay` availability, Widevine EME support, and live XHR / HLS / Shaka error logs.
+
+## Build & Package `.wgt`
+
+```bash
+npm install
+npm run package
+```
+
+Output: `out/JTV-Tizen-0.1.0-unsigned.wgt` (plus SHA-256 hash).
+
+For local browser preview:
+```bash
+npm run dev
+```
+
+## Install on a 2026 Samsung TV (Tizen 10)
+1. On the TV, press **Home → Apps**, scroll down to **App Settings**, then type **`12345`** on the remote.
+2. Turn **Developer Mode ON**, enter the IP address of your phone or PC, then power-cycle the TV (hold Power ~2 seconds).
+3. Sideload `out/JTV-Tizen-0.1.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
+   ```bash
+   TIZEN_PROFILE=<your-profile> npm run package
+   ```
+
+## Phase 2 Note (if `403` / DRM errors appear on TV)
+Because Samsung Tizen 10 no longer exposes `wrt:service` for sideloaded JS background services, test both an AES-HLS channel and a Widevine DASH channel directly on your TV first and check **Settings → Diagnostics**:
+- If Jio's key server rejects browser `Origin` headers (`HTTP 403`) or Shaka returns `6007`/`6008`, the clean upgrade path on Tizen 10 is adding a small **`.NET 8.0` background service (`.tpk`)** in a hybrid package listening on `127.0.0.1` to strip `Origin` and inject auth headers.
+- All JioTV endpoints and `versionCode` live in `src/api/constants.ts` (and `versionCode` can also be edited right inside **Settings**).
+
+## Legal Disclaimer
+Independent, unofficial client for personal use with your own valid Jio account. Not affiliated with or endorsed by Jio, JioTV, or Reliance.

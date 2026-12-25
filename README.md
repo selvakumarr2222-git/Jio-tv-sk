@@ -22,3 +22,19 @@ Open `OmniJTV/` in Android Studio (AGP 8.7.3, Kotlin 2.1.0, JDK 17) or run:
 ```bash
 gradle testDebugUnitTest assembleDebug
 ```
+
+---
+
+## Samsung Tizen TV (`.wgt` — 2026 Mini LED / Tizen 10)
+
+The standalone Samsung Smart TV web app lives in [`tizen-app/`](./tizen-app) (the existing Android app in `app/` is untouched).
+
+- **Download ready-to-sideload `.wgt`:** Grab `JTV-Tizen-0.1.0-unsigned.wgt` from this repo's **Releases** page (or the **Build Samsung Tizen WGT** GitHub Actions workflow artifacts).
+- **Install on TV (Tizen 10):** Open **Home → Apps → App Settings**, type **`12345`**, enable **Developer Mode** with your phone/PC IP, restart the TV, and sideload the `.wgt` via **Apps2Samsung** (auto-signs with your TV's DUID).
+- **Build locally:**
+  ```bash
+  cd tizen-app
+  npm ci
+  npm run package
+  ```
+  See [`tizen-app/README.md`](./tizen-app/README.md) for architecture details and Phase 2 notes.
