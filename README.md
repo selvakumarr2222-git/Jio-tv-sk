@@ -29,7 +29,7 @@ gradle testDebugUnitTest assembleDebug
 
 The standalone Samsung Smart TV web app lives in [`tizen-app/`](./tizen-app) (the existing Android app in `app/` is untouched).
 
-- **Download ready-to-sideload `.wgt`:** Download [`tizen-app/releases/JTV-Tizen-0.1.0-unsigned.wgt`](./tizen-app/releases/JTV-Tizen-0.1.0-unsigned.wgt) directly (or grab `JTV-Tizen-unsigned-wgt` from the **Build Samsung Tizen WGT** workflow artifacts in the **Actions** tab).
+- **Download ready-to-sideload `.wgt`:** Download [`tizen-app/releases/JTV-Tizen-0.2.0-unsigned.wgt`](./tizen-app/releases/JTV-Tizen-0.2.0-unsigned.wgt) directly, or from the [`tizen-v0.2.0` GitHub Release](https://github.com/selvakumarr2222-git/Jio-tv-sk/releases/tag/tizen-v0.2.0).
 - **Install on TV (Tizen 10):** Open **Home → Apps → App Settings**, type **`12345`**, enable **Developer Mode** with your phone/PC IP, restart the TV, and sideload the `.wgt` via **Apps2Samsung** (auto-signs with your TV's DUID).
 - **Build locally:**
   ```bash

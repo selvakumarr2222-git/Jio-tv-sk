@@ -1,6 +1,7 @@
 import Hls from 'hls.js';
+import { normalizeLanguageName } from '../api/constants';
 import type { StreamSource } from '../api/types';
-import { logDiag, type StreamQuality } from '../platform/storage';
+import { loadPreferredAudioLang, logDiag, type StreamQuality } from '../platform/storage';
 import { setScreenSaverEnabled } from '../platform/tizen';
 
 export interface QualityOption {
@@ -32,6 +33,14 @@ const FORBIDDEN_XHR_HEADERS = new Set([
   'host',
   'content-length',
 ]);
+
+// Only attach Jio auth headers on manifests & AES-128 keys — NEVER on .ts/.m4s media segments,
+// because extra custom headers trigger slow CORS OPTIONS preflights on every segment request.
+function needsAuthHeaders(url: string): boolean {
+  if (!/jio\.com|jiotv/i.test(url)) return false;
+  if (/\.(ts|m4s|mp4|aac|cmfv|cmfa)(\?|$)/i.test(url)) return false;
+  return true;
+}
 
 // Minimal type facade for shaka-player dynamic import so strict TS builds stay clean across versions.
 interface ShakaPlayerInstance {
@@ -72,6 +81,31 @@ interface ShakaModule {
   };
 }
 
+let cachedHardwareRobustness: { video: string; audio: string } | null = null;
+
+async function detectWidevineRobustness(): Promise<{ video: string; audio: string }> {
+  if (cachedHardwareRobustness) return cachedHardwareRobustness;
+  if (typeof navigator.requestMediaKeySystemAccess === 'function') {
+    for (const level of ['HW_SECURE_DECODE', 'HW_SECURE_CRYPTO']) {
+      try {
+        await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [
+          {
+            initDataTypes: ['cenc'],
+            videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"', robustness: level }],
+            audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"', robustness: 'SW_SECURE_CRYPTO' }],
+          },
+        ]);
+        cachedHardwareRobustness = { video: level, audio: 'SW_SECURE_CRYPTO' };
+        return cachedHardwareRobustness;
+      } catch {
+        // Fall through to lower robustness level.
+      }
+    }
+  }
+  cachedHardwareRobustness = { video: 'SW_SECURE_CRYPTO', audio: 'SW_SECURE_CRYPTO' };
+  return cachedHardwareRobustness;
+}
+
 export class DualStreamPlayer {
   private video: HTMLVideoElement;
   private cb: PlayerCallbacks;
@@ -80,25 +114,48 @@ export class DualStreamPlayer {
   private activeKind: 'hls' | 'dash' | 'native' | 'none' = 'none';
   private preferredQuality: StreamQuality = 'auto';
   private currentSource: StreamSource | null = null;
+  private waitingTimer: number | null = null;
+  private autoAudioApplied = false;
 
   constructor(video: HTMLVideoElement, callbacks: PlayerCallbacks) {
     this.video = video;
     this.cb = callbacks;
 
     this.video.addEventListener('playing', () => {
+      this.clearWaitingTimer();
       setScreenSaverEnabled(false);
       this.cb.onStatus('playing');
     });
+    this.video.addEventListener('canplay', () => {
+      if (!this.video.paused) this.clearWaitingTimer();
+    });
     this.video.addEventListener('pause', () => {
+      this.clearWaitingTimer();
       if (this.currentSource && !this.video.ended) {
         this.cb.onStatus('paused');
       }
     });
+    // Debounce waiting spinner so tiny 100-400ms live frame jitters don't flash "Buffering…".
     this.video.addEventListener('waiting', () => {
-      if (this.currentSource) {
-        this.cb.onStatus('loading', 'Buffering…');
-      }
+      if (!this.currentSource || this.video.paused) return;
+      this.clearWaitingTimer();
+      this.waitingTimer = window.setTimeout(() => {
+        if (this.currentSource && !this.video.paused && this.video.readyState < 3) {
+          this.cb.onStatus('loading', 'Buffering…');
+        }
+      }, 450);
     });
+  }
+
+  private clearWaitingTimer(): void {
+    if (this.waitingTimer !== null) {
+      window.clearTimeout(this.waitingTimer);
+      this.waitingTimer = null;
+    }
+  }
+
+  public isPaused(): boolean {
+    return this.video.paused;
   }
 
   public setPreferredQuality(q: StreamQuality): void {
@@ -109,6 +166,7 @@ export class DualStreamPlayer {
   public async load(source: StreamSource): Promise<void> {
     await this.stop();
     this.currentSource = source;
+    this.autoAudioApplied = false;
     this.cb.onStatus('loading', source.kind === 'dash' ? 'Opening DASH stream…' : 'Opening HLS stream…');
 
     if (source.kind === 'dash') {
@@ -120,7 +178,7 @@ export class DualStreamPlayer {
 
   private async loadHls(source: StreamSource): Promise<void> {
     this.activeKind = 'hls';
-    this.cb.onEngineInfo?.('hls.js (AES-128 XHR)');
+    this.cb.onEngineInfo?.('hls.js (fast live buffer)');
 
     if (!Hls.isSupported()) {
       this.activeKind = 'native';
@@ -133,19 +191,27 @@ export class DualStreamPlayer {
     const hls = new Hls({
       enableWorker: true,
       lowLatencyMode: false,
-      backBufferLength: 30,
-      maxBufferLength: 20,
-      maxMaxBufferLength: 45,
+      startFragPrefetch: true,
+      liveSyncDurationCount: 3,
+      liveMaxLatencyDurationCount: 10,
+      maxBufferLength: 10,
+      maxMaxBufferLength: 20,
+      backBufferLength: 12,
+      maxBufferHole: 0.5,
+      nudgeMaxRetry: 5,
+      fragLoadingMaxRetry: 4,
+      fragLoadingTimeOut: 12000,
+      manifestLoadingMaxRetry: 3,
+      manifestLoadingTimeOut: 10000,
+      abrEwmaDefaultEstimate: 2_000_000,
       xhrSetup: (xhr, url) => {
-        // Attach safe Jio auth headers directly on XHR (works around fetch() quirks on Tizen).
-        if (/jio\.com|jiotv/i.test(url)) {
-          for (const [k, v] of Object.entries(source.headers)) {
-            if (!v || FORBIDDEN_XHR_HEADERS.has(k.toLowerCase())) continue;
-            try {
-              xhr.setRequestHeader(k, v);
-            } catch {
-              // Ignore restricted header.
-            }
+        if (!needsAuthHeaders(url)) return;
+        for (const [k, v] of Object.entries(source.headers)) {
+          if (!v || FORBIDDEN_XHR_HEADERS.has(k.toLowerCase())) continue;
+          try {
+            xhr.setRequestHeader(k, v);
+          } catch {
+            // Ignore restricted header.
           }
         }
       },
@@ -232,21 +298,33 @@ export class DualStreamPlayer {
 
       const drmConfig: Record<string, unknown> = {};
       if (source.licenseUrl) {
+        const robustness = await detectWidevineRobustness();
+        this.cb.onEngineInfo?.(`Shaka DASH (${robustness.video.startsWith('HW') ? 'HW DRM' : 'SW DRM'})`);
         drmConfig.servers = { 'com.widevine.alpha': source.licenseUrl };
         drmConfig.advanced = {
           'com.widevine.alpha': {
-            videoRobustness: 'SW_SECURE_CRYPTO',
-            audioRobustness: 'SW_SECURE_CRYPTO',
+            videoRobustness: robustness.video,
+            audioRobustness: robustness.audio,
           },
         };
       }
 
       player.configure({
         drm: drmConfig,
+        abr: {
+          defaultBandwidthEstimate: 2_000_000,
+        },
         streaming: {
-          bufferingGoal: 12,
-          rebufferingGoal: 2,
-          retryParameters: { maxAttempts: 3, baseDelay: 500, backoffFactor: 2 },
+          bufferingGoal: 8,
+          rebufferingGoal: 1.5,
+          bufferBehind: 15,
+          smallGapLimit: 1.5,
+          retryParameters: {
+            maxAttempts: 4,
+            baseDelay: 400,
+            backoffFactor: 1.8,
+            timeout: 12000,
+          },
         },
       });
 
@@ -285,6 +363,21 @@ export class DualStreamPlayer {
     }
   }
 
+  private maybeApplyPreferredAudio(tracks: AudioTrackOption[]): void {
+    if (this.autoAudioApplied || tracks.length <= 1) return;
+    const pref = loadPreferredAudioLang();
+    if (!pref) return;
+    const target = tracks.find(
+      (t) =>
+        normalizeLanguageName(t.language) === pref ||
+        normalizeLanguageName(t.label) === pref,
+    );
+    if (target) {
+      this.autoAudioApplied = true;
+      this.selectAudioTrack(target.id);
+    }
+  }
+
   private emitHlsTracks(): void {
     if (!this.hls || !this.cb.onTracks) return;
     const qualities: QualityOption[] = [
@@ -305,6 +398,7 @@ export class DualStreamPlayer {
       language: t.lang || '',
     }));
 
+    this.maybeApplyPreferredAudio(audioTracks);
     this.cb.onTracks(qualities, audioTracks);
   }
 
@@ -338,7 +432,9 @@ export class DualStreamPlayer {
       { id: 'auto', label: 'Auto', height: 0, bandwidth: 0 },
       ...Array.from(seenHeights.values()).sort((a, b) => b.height - a.height),
     ];
-    this.cb.onTracks(qualities, Array.from(seenLangs.values()));
+    const audioTracks = Array.from(seenLangs.values());
+    this.maybeApplyPreferredAudio(audioTracks);
+    this.cb.onTracks(qualities, audioTracks);
   }
 
   public applyQuality(id: string): void {
@@ -395,6 +491,7 @@ export class DualStreamPlayer {
   }
 
   public async stop(): Promise<void> {
+    this.clearWaitingTimer();
     this.currentSource = null;
     setScreenSaverEnabled(true);
 
@@ -416,8 +513,8 @@ export class DualStreamPlayer {
       this.shaka = null;
     }
 
+    this.video.pause();
     this.video.removeAttribute('src');
-    this.video.load();
     this.activeKind = 'none';
     this.cb.onStatus('idle');
   }

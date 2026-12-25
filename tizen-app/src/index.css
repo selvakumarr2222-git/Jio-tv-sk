@@ -426,6 +426,14 @@ input {
   transition: transform 100ms ease, background-color 120ms ease, border-color 120ms ease;
 }
 
+.btn-primary svg,
+.btn-secondary svg,
+.btn-danger svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+
 .btn-primary {
   background: var(--accent);
   color: #0d0a04;
@@ -1310,6 +1318,95 @@ input {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* v0.2.0: OSD controls, EPG timing, multi-audio badge & channel manager */
+.badge-multi {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.badge-paused {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.2);
+}
+
+.osd-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-shrink: 0;
+}
+
+.osd-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.58rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.osd-ctrl-btn svg {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex-shrink: 0;
+}
+
+.osd-ctrl-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0d0a04;
+}
+
+.osd-ctrl-btn.is-primary.tv-focused,
+.osd-ctrl-btn.is-primary:hover {
+  background: var(--accent-bright) !important;
+  color: #0d0a04 !important;
+}
+
+.osd-prog-meta {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  margin-top: 0.12rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.manage-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.manage-list {
+  max-height: 16rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-right: 0.25rem;
+}
+
+.manage-row {
+  display: grid;
+  grid-template-columns: 3.1rem minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.48rem 0.75rem;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.manage-row.is-hidden-ch {
+  opacity: 0.62;
 }
 
 /* Compact viewport adaptation (for laptop previews) */

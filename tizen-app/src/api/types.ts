@@ -6,6 +6,7 @@ export interface Channel {
   category: string;
   languageId: number;
   language: string;
+  audioLanguages?: string[];
   logoUrl: string;
   isHd: boolean;
   isCatchupAvailable: boolean;

@@ -12,6 +12,7 @@ export function buildDemoChannels(): Channel[] {
     category: string;
     languageId: number;
     language: string;
+    audioLanguages?: string[];
     isHd: boolean;
     isPremium?: boolean;
     isDrmHint?: boolean;
@@ -23,15 +24,15 @@ export function buildDemoChannels(): Channel[] {
     { id: 471, name: 'Sony MAX HD', categoryId: 6, category: 'Movies', languageId: 1, language: 'Hindi', isHd: true },
     { id: 474, name: 'Star Gold HD', categoryId: 6, category: 'Movies', languageId: 1, language: 'Hindi', isHd: true, isDrmHint: true },
     { id: 482, name: 'Movies Now HD', categoryId: 6, category: 'Movies', languageId: 6, language: 'English', isHd: true, isDrmHint: true },
-    { id: 198, name: 'Star Sports 1 HD', categoryId: 8, category: 'Sports', languageId: 6, language: 'English', isHd: true, isPremium: true, isDrmHint: true },
-    { id: 204, name: 'Sony Sports Ten 1 HD', categoryId: 8, category: 'Sports', languageId: 6, language: 'English', isHd: true, isPremium: true },
+    { id: 198, name: 'Star Sports 1 HD', categoryId: 8, category: 'Sports', languageId: 6, language: 'English', audioLanguages: ['English', 'Hindi', 'Tamil', 'Telugu', 'Kannada'], isHd: true, isPremium: true, isDrmHint: true },
+    { id: 204, name: 'Sony Sports Ten 1 HD', categoryId: 8, category: 'Sports', languageId: 6, language: 'English', audioLanguages: ['English', 'Hindi', 'Tamil', 'Telugu'], isHd: true, isPremium: true },
     { id: 173, name: 'Aaj Tak HD', categoryId: 12, category: 'News', languageId: 1, language: 'Hindi', isHd: true },
     { id: 502, name: 'NDTV 24x7', categoryId: 12, category: 'News', languageId: 6, language: 'English', isHd: false },
     { id: 514, name: 'India Today', categoryId: 12, category: 'News', languageId: 6, language: 'English', isHd: true },
-    { id: 611, name: 'Discovery HD World', categoryId: 10, category: 'Infotainment', languageId: 6, language: 'English', isHd: true },
-    { id: 618, name: 'National Geographic HD', categoryId: 10, category: 'Infotainment', languageId: 1, language: 'Hindi', isHd: true, isDrmHint: true },
+    { id: 611, name: 'Discovery HD World', categoryId: 10, category: 'Infotainment', languageId: 6, language: 'English', audioLanguages: ['English', 'Hindi', 'Tamil', 'Telugu', 'Malayalam', 'Kannada'], isHd: true },
+    { id: 618, name: 'National Geographic HD', categoryId: 10, category: 'Infotainment', languageId: 1, language: 'Hindi', audioLanguages: ['Hindi', 'English', 'Tamil', 'Telugu', 'Bengali'], isHd: true, isDrmHint: true },
     { id: 702, name: 'MTV Beats HD', categoryId: 13, category: 'Music', languageId: 1, language: 'Hindi', isHd: true },
-    { id: 810, name: 'Nick HD+', categoryId: 7, category: 'Kids', languageId: 1, language: 'Hindi', isHd: true },
+    { id: 810, name: 'Nick HD+', categoryId: 7, category: 'Kids', languageId: 1, language: 'Hindi', audioLanguages: ['Hindi', 'English', 'Tamil', 'Telugu', 'Kannada', 'Malayalam'], isHd: true },
     { id: 912, name: 'Sun TV HD', categoryId: 5, category: 'Entertainment', languageId: 8, language: 'Tamil', isHd: true, isPremium: true },
     { id: 924, name: 'Star Maa HD', categoryId: 5, category: 'Entertainment', languageId: 11, language: 'Telugu', isHd: true, isDrmHint: true },
   ];

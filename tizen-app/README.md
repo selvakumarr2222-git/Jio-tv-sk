@@ -8,13 +8,15 @@ Designed specifically as a **Phase 1 pure-web `.wgt`** targeting **2026 Samsung 
 - **Standalone JioTV API client** (`src/api/jiotv.ts`): OTP login, single-flight token refresh (proactive + HTTP `419` only), cached channel catalog, 3-hour EPG time grid with Catch-up/Replay URL support, and `geturl` resolution.
 - **Demo Preview Mode**: Explore the entire UI, D-pad navigation, EPG grid, and HLS player immediately before signing in with Jio OTP.
 - **Dual Stream Engine** (`src/player/engine.ts`):
-  - `hls.js` with XHR header injection (`xhrSetup`) for AES-128 HLS streams.
-  - `shaka-player` (lazy-loaded) for DASH + Widevine DRM streams.
+  - `hls.js` tuned for fast live startup & low buffering (prefetch enabled, `OPTIONS`-free media segment requests, balanced live buffer & retry limits).
+  - `shaka-player` (lazy-loaded) for DASH + Widevine DRM streams with hardware-first robustness detection (`HW_SECURE_DECODE` → `HW_SECURE_CRYPTO` → `SW_SECURE_CRYPTO`).
+- **Multi-Audio Language Merging**: Channels with multiple audio languages (from catalog metadata or learned from playback tracks) appear inside every matching language list (e.g., Tamil, Telugu, Hindi) and get a `Multi-Audio` category & badges, plus a **Preferred Audio Track** setting.
+- **Channel Removal & Restore**: Hide unnecessary channels from the player Options drawer or **Settings → Manage / Remove Channels**, and restore individual or all removed channels anytime.
 - **Samsung TV Remote & UX** (`src/platform/tizen.ts`, `src/platform/focus.ts`):
-  - Registers `ChannelUp`, `ChannelDown`, `MediaPlayPause`, `Info`, color keys, and digits `0–9` via `tizen.tvinputdevice.registerKeyBatch()`.
+  - Registers `ChannelUp`, `ChannelDown`, `MediaPlayPause`, `Info`, color keys, and digits `0–9` via `tizen.tvinputdevice.registerKeyBatch()` (plus `Space` for Play/Pause).
   - Fast geometric D-pad focus engine without per-keypress style scans.
   - Hold `OK` on any channel to toggle Favourites.
-  - In-player overlays: `↑`/`↓` or `CH±` zap channels, `←` opens the two-pane channel drawer, `→` opens the Options panel (quality, audio, aspect ratio, sleep timer, favourite), `OK` toggles the channel card, digits jump by channel number.
+  - In-player overlays: bottom OSD shows channel number, name, live/paused badge, current program title, schedule time & minutes left, progress bar, Up Next, and Play/Pause + Save buttons. `↑`/`↓` or `CH±` zap channels, `←` opens the two-pane channel drawer, `→` opens the Options panel (Play/Pause, quality, audio, aspect ratio, sleep timer, favourite, remove channel), `OK` toggles the channel card, digits jump by channel number.
 - **On-TV Diagnostics** (`Settings → Samsung Tizen TV Diagnostics`): Displays detected model, Tizen version, `webapis`/`AVPlay` availability, Widevine EME support, and live XHR / HLS / Shaka error logs.
 
 ## Build & Package `.wgt`
@@ -24,7 +26,7 @@ npm install
 npm run package
 ```
 
-Output: `out/JTV-Tizen-0.1.0-unsigned.wgt` (plus SHA-256 hash).
+Output: `out/JTV-Tizen-0.2.0-unsigned.wgt` (plus SHA-256 hash).
 
 For local browser preview:
 ```bash
@@ -34,7 +36,7 @@ npm run dev
 ## Install on a 2026 Samsung TV (Tizen 10)
 1. On the TV, press **Home → Apps**, scroll down to **App Settings**, then type **`12345`** on the remote.
 2. Turn **Developer Mode ON**, enter the IP address of your phone or PC, then power-cycle the TV (hold Power ~2 seconds).
-3. Sideload `out/JTV-Tizen-0.1.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
+3. Sideload `out/JTV-Tizen-0.2.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
    ```bash
    TIZEN_PROFILE=<your-profile> npm run package
    ```

@@ -210,6 +210,7 @@ export function mapKeyEvent(e: KeyboardEvent): { action: TVKeyAction; digit?: st
     case 10252: // MediaPlayPause
     case 415: // MediaPlay
     case 19: // MediaPause
+    case 32: // Space (keyboard fallback when not typing)
       return { action: 'play_pause' };
     case 457: // Info
       return { action: 'info' };

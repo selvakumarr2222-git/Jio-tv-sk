@@ -6,6 +6,7 @@ import {
   JIO_URLS,
   LANGUAGE_NAMES,
   SSO_TOKEN_TTL_MS,
+  normalizeLanguageName,
 } from './constants';
 import { xhrRequest } from './http';
 import type { Channel, ChannelListResult, EpgProgram, StreamSource } from './types';
@@ -288,6 +289,10 @@ export async function fetchChannels(forceRefresh = false): Promise<ChannelListRe
       channel_order?: number;
       channelCategoryId: number;
       channelLanguageId: number;
+      channelLanguageIds?: Array<number | string>;
+      audioLanguages?: Array<string | number>;
+      audio_languages?: Array<string | number> | string;
+      languages?: Array<string | number> | string;
       logoUrl?: string;
       isHD?: boolean;
       isCatchupAvailable?: boolean;
@@ -301,6 +306,28 @@ export async function fetchChannels(forceRefresh = false): Promise<ChannelListRe
     const name = item.channel_name || `Channel ${item.channel_id}`;
     const isHd = Boolean(item.isHD) || /\bHD\b/i.test(name);
     const isPremium = Boolean(item.isPremium || item.is_premium);
+    const primaryLang = LANGUAGE_NAMES[item.channelLanguageId] || 'Other';
+
+    const audioSet = new Set<string>();
+    if (primaryLang && primaryLang !== 'Other') audioSet.add(primaryLang);
+
+    const extraSources: Array<Array<string | number> | string | undefined> = [
+      item.channelLanguageIds,
+      item.audioLanguages,
+      item.audio_languages,
+      item.languages,
+    ];
+    for (const src of extraSources) {
+      if (!src) continue;
+      const list = Array.isArray(src) ? src : String(src).split(/[,;|/]+/);
+      for (const entry of list) {
+        const norm = normalizeLanguageName(entry);
+        if (norm) audioSet.add(norm);
+      }
+    }
+
+    const audioLanguages = audioSet.size > 1 ? Array.from(audioSet) : undefined;
+
     return {
       id: Number(item.channel_id),
       name,
@@ -308,7 +335,8 @@ export async function fetchChannels(forceRefresh = false): Promise<ChannelListRe
       categoryId: item.channelCategoryId,
       category: CATEGORY_NAMES[item.channelCategoryId] || 'General',
       languageId: item.channelLanguageId,
-      language: LANGUAGE_NAMES[item.channelLanguageId] || 'Other',
+      language: primaryLang,
+      audioLanguages,
       logoUrl: item.logoUrl
         ? item.logoUrl.startsWith('http')
           ? item.logoUrl

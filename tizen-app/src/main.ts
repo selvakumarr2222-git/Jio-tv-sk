@@ -9,7 +9,7 @@ import {
   sendOtp,
   verifyOtp,
 } from './api/jiotv';
-import { LANGUAGE_NAMES } from './api/constants';
+import { LANGUAGE_NAMES, normalizeLanguageName } from './api/constants';
 import type { Channel, EpgProgram } from './api/types';
 import {
   DualStreamPlayer,
@@ -23,12 +23,18 @@ import {
   getDiagLogs,
   loadCredentials,
   loadFavorites,
+  loadHiddenChannels,
   loadLastChannelId,
+  loadLearnedAudioLanguages,
+  loadPreferredAudioLang,
   loadRecents,
   loadSettings,
   logDiag,
   pushRecent,
   saveFavorites,
+  saveHiddenChannels,
+  saveLearnedAudioLanguages,
+  savePreferredAudioLang,
   saveSettings,
   type AppSettings,
   type AspectMode,
@@ -64,6 +70,8 @@ const state = {
   tab: 'home' as TabId,
   selectedCategory: 'All',
   searchQuery: '',
+  manageQuery: '',
+  manageShowHiddenOnly: false,
   epgWindowStartMs: getDefaultEpgWindowStart(),
   selectedEpgProg: null as EpgProgram | null,
 
@@ -72,6 +80,9 @@ const state = {
   channelsError: '',
   epgCache: new Map<number, EpgProgram[]>(),
   favorites: loadFavorites(),
+  hiddenIds: loadHiddenChannels(),
+  learnedAudioLangs: loadLearnedAudioLanguages(),
+  preferredAudioLang: loadPreferredAudioLang(),
   recents: loadRecents(),
   lastChannelId: loadLastChannelId(),
   settings: loadSettings(),
@@ -104,6 +115,7 @@ let okHoldTimer: number | null = null;
 let okHeldTriggered = false;
 let clockInterval: number | null = null;
 let lastFocusedChannelId: number | null = null;
+const epgInFlight = new Set<number>();
 
 function getDefaultEpgWindowStart(): number {
   const now = new Date();
@@ -127,10 +139,89 @@ function formatTime(ms: number): string {
   return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
 }
 
+function formatRemaining(endMs: number): string {
+  const mins = Math.max(0, Math.round((endMs - Date.now()) / 60000));
+  if (mins <= 0) return 'Ending now';
+  if (mins >= 60) {
+    const h = Math.floor(mins / 60);
+    const r = mins % 60;
+    return r > 0 ? `${h}h ${r}m left` : `${h}h left`;
+  }
+  return `${mins}m left`;
+}
+
+// Merge primary language + API metadata audioLanguages + dynamically learned playback audio tracks.
+function getChannelLanguages(ch: Channel): string[] {
+  const out = new Set<string>();
+  if (ch.language && ch.language !== 'Other') out.add(ch.language);
+  if (ch.audioLanguages) {
+    for (const l of ch.audioLanguages) {
+      const norm = normalizeLanguageName(l) || l;
+      if (norm && norm !== 'Other') out.add(norm);
+    }
+  }
+  const learned = state.learnedAudioLangs[ch.id];
+  if (learned) {
+    for (const l of learned) {
+      const norm = normalizeLanguageName(l) || l;
+      if (norm && norm !== 'Other') out.add(norm);
+    }
+  }
+  return out.size > 0 ? Array.from(out) : [ch.language || 'Other'];
+}
+
+function isMultiAudioChannel(ch: Channel): boolean {
+  return getChannelLanguages(ch).length > 1;
+}
+
+function recordDiscoveredAudioTracks(channelId: number, tracks: AudioTrackOption[]): void {
+  if (tracks.length <= 1) return;
+  const discovered = new Set<string>(state.learnedAudioLangs[channelId] || []);
+  const beforeSize = discovered.size;
+  for (const t of tracks) {
+    const norm = normalizeLanguageName(t.language) || normalizeLanguageName(t.label);
+    if (norm) discovered.add(norm);
+  }
+  if (discovered.size > beforeSize) {
+    const nextList = Array.from(discovered);
+    state.learnedAudioLangs = { ...state.learnedAudioLangs, [channelId]: nextList };
+    saveLearnedAudioLanguages(state.learnedAudioLangs);
+    const ch = state.channels.find((c) => c.id === channelId);
+    logDiag('info', 'AUDIO', `Merged audio languages for ${ch?.name || channelId}: ${nextList.join(', ')}`);
+  }
+}
+
+function isChannelHidden(id: number): boolean {
+  return state.hiddenIds.includes(id);
+}
+
+function toggleHideChannel(channelId: number): boolean {
+  const hidden = isChannelHidden(channelId);
+  const next = hidden
+    ? state.hiddenIds.filter((id) => id !== channelId)
+    : [...state.hiddenIds, channelId];
+  state.hiddenIds = next;
+  saveHiddenChannels(next);
+  const ch = state.channels.find((c) => c.id === channelId);
+  showToast(hidden ? `Restored ${ch?.name || 'channel'}` : `Removed ${ch?.name || 'channel'} (restore in Settings)`);
+  return !hidden;
+}
+
+function getVisibleChannels(): Channel[] {
+  if (state.hiddenIds.length === 0) return state.channels;
+  const hiddenSet = new Set(state.hiddenIds);
+  return state.channels.filter((c) => !hiddenSet.has(c.id));
+}
+
 function getFilteredChannels(): Channel[] {
+  const visible = getVisibleChannels();
   const langs = state.settings.languages;
-  if (langs.length === 0) return state.channels;
-  return state.channels.filter((c) => langs.includes(c.language) || state.favorites.includes(c.id));
+  if (langs.length === 0) return visible;
+  return visible.filter((c) => {
+    if (state.favorites.includes(c.id)) return true;
+    const chLangs = getChannelLanguages(c);
+    return chLangs.some((l) => langs.includes(l));
+  });
 }
 
 function getCategories(list: Channel[]): Array<{ name: string; count: number }> {
@@ -147,6 +238,7 @@ function getCategories(list: Channel[]): Array<{ name: string; count: number }> 
     { name: '★ Favourites', count: list.filter((c) => state.favorites.includes(c.id)).length },
     { name: 'Recent', count: list.filter((c) => state.recents.includes(c.id)).length },
     { name: 'HD Channels', count: list.filter((c) => c.isHd).length },
+    { name: 'Multi-Audio', count: list.filter((c) => isMultiAudioChannel(c)).length },
     ...cats,
   ];
 }
@@ -166,6 +258,7 @@ function filterByCategory(list: Channel[], category: string): Channel[] {
       .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
   }
   if (category === 'HD Channels') return list.filter((c) => c.isHd);
+  if (category === 'Multi-Audio') return list.filter((c) => isMultiAudioChannel(c));
   return list.filter((c) => c.category === category);
 }
 
@@ -304,13 +397,20 @@ function buildShellIfNeeded(): void {
   const videoEl = document.getElementById('player-video') as HTMLVideoElement;
   playerInstance = new DualStreamPlayer(videoEl, {
     onStatus: (status, detail) => {
+      const prev = state.playerStatus;
       state.playerStatus = status;
       state.playerMessage = detail || '';
       updatePlayerStatusCard();
+      if (state.playerOpen && (status === 'paused' || (prev === 'paused' && status === 'playing'))) {
+        showPlayerCardOsd(status !== 'paused');
+      }
     },
     onTracks: (qualities, audioTracks) => {
       state.playerQualities = qualities;
       state.playerAudioTracks = audioTracks;
+      if (state.playerChannel && audioTracks.length > 1) {
+        recordDiscoveredAudioTracks(state.playerChannel.id, audioTracks);
+      }
       if (state.playerRightDrawerOpen) renderPlayerRightDrawer();
     },
     onEngineInfo: (info) => {
@@ -516,6 +616,8 @@ function renderTabHtml(filtered: Channel[]): string {
 function renderChannelCard(ch: Channel, group: string, prefix: string): string {
   const { now, progress } = getNowAndNext(ch);
   const isFav = state.favorites.includes(ch.id);
+  const isMulti = isMultiAudioChannel(ch);
+  const langs = getChannelLanguages(ch);
   return `
     <button id="${prefix}-${ch.id}" class="channel-card" data-channel-id="${ch.id}"
             data-focusable="true" data-focus-group="${group}">
@@ -526,12 +628,13 @@ function renderChannelCard(ch: Channel, group: string, prefix: string): string {
             <span>CH ${ch.number}</span>
             ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
             ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
+            ${isMulti ? `<span class="badge-subtle badge-multi" title="${escapeHtml(langs.join(', '))}">${langs.length}A</span>` : ''}
             ${isFav ? '<span class="fav-star" title="Favourite">★</span>' : ''}
           </div>
           <div class="ch-name">${escapeHtml(ch.name)}</div>
         </div>
       </div>
-      <div class="ch-show">${escapeHtml(now?.title || `${ch.category} · ${ch.language}`)}</div>
+      <div class="ch-show">${escapeHtml(now?.title || `${ch.category} · ${isMulti ? langs.slice(0, 3).join(', ') : ch.language}`)}</div>
       <div class="ch-progress"><span style="width:${Math.round(progress)}%"></span></div>
     </button>
   `;
@@ -674,15 +777,18 @@ function renderLiveTab(filtered: Channel[]): string {
                     .map((ch) => {
                       const { now } = getNowAndNext(ch);
                       const isFav = state.favorites.includes(ch.id);
+                      const langs = getChannelLanguages(ch);
+                      const isMulti = langs.length > 1;
                       return `
                     <button id="lv-${ch.id}" class="channel-row-item" data-channel-id="${ch.id}"
                             data-focusable="true" data-focus-group="live-list">
                       <span class="ch-index">${ch.number}</span>
                       ${logoMarkup(ch, 'sm')}
                       <span class="ch-name">${escapeHtml(ch.name)}</span>
-                      <span class="ch-show">${escapeHtml(now?.title || `${ch.language} · ${ch.category}`)}</span>
+                      <span class="ch-show">${escapeHtml(now?.title || `${isMulti ? langs.slice(0, 3).join(', ') : ch.language} · ${ch.category}`)}</span>
                       <span class="ch-row-badges">
                         ${isFav ? '<span class="fav-star">★</span>' : ''}
+                        ${isMulti ? `<span class="badge-subtle badge-multi">${langs.length} Audio</span>` : ''}
                         ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
                         ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
                       </span>
@@ -849,15 +955,36 @@ function renderFavoritesTab(filtered: Channel[]): string {
 }
 
 function renderSettingsTab(): string {
-  const availLangs = Array.from(new Set(state.channels.map((c) => c.language))).sort();
+  const langSet = new Set<string>();
+  for (const ch of state.channels) {
+    for (const l of getChannelLanguages(ch)) {
+      if (l && l !== 'Other') langSet.add(l);
+    }
+  }
+  const availLangs = Array.from(langSet).sort();
   const langList = availLangs.length > 0 ? availLangs : Object.values(LANGUAGE_NAMES).slice(0, 10);
   const logs = getDiagLogs().slice(0, 20);
   const info = state.tizenInfo;
 
+  const mq = state.manageQuery.trim().toLowerCase();
+  const manageBase = state.manageShowHiddenOnly
+    ? state.channels.filter((c) => isChannelHidden(c.id))
+    : state.channels;
+  const manageMatches = (mq
+    ? manageBase.filter(
+        (c) =>
+          c.name.toLowerCase().includes(mq) ||
+          String(c.number).includes(mq) ||
+          getChannelLanguages(c).some((l) => l.toLowerCase().includes(mq)) ||
+          c.category.toLowerCase().includes(mq),
+      )
+    : manageBase
+  ).slice(0, 60);
+
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.1.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.2.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -947,7 +1074,7 @@ function renderSettingsTab(): string {
         </section>
 
         <section class="settings-card" style="grid-column: 1 / -1">
-          <h3>Language Filter <span class="row-count">(empty = show all)</span></h3>
+          <h3>Language Filter <span class="row-count">(multi-audio channels are merged into each matching language · empty = show all)</span></h3>
           <div class="pill-group">
             ${langList
               .map((lang) => {
@@ -960,6 +1087,63 @@ function renderSettingsTab(): string {
               state.settings.languages.length > 0
                 ? `<button id="btn-clear-langs" class="opt-pill" data-focusable="true">Show All</button>`
                 : ''
+            }
+          </div>
+          <div style="margin-top:0.3rem;padding-top:0.65rem;border-top:1px solid var(--border-subtle)">
+            <div class="setting-hint" style="margin-bottom:0.45rem">Preferred Audio Track (auto-selected on multi-audio channels)</div>
+            <div class="pill-group">
+              <button class="opt-pill ${!state.preferredAudioLang ? 'is-selected' : ''}" data-pref-audio="" data-focusable="true">Auto</button>
+              ${['Tamil', 'Telugu', 'Hindi', 'English', 'Malayalam', 'Kannada', 'Bengali', 'Marathi']
+                .map(
+                  (lang) => `<button class="opt-pill ${state.preferredAudioLang === lang ? 'is-selected' : ''}"
+                  data-pref-audio="${lang}" data-focusable="true">${lang}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-card" style="grid-column: 1 / -1">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+            <h3 style="margin:0">Manage / Remove Channels <span class="row-count">(${state.hiddenIds.length} removed)</span></h3>
+            <div class="pill-group">
+              <button id="btn-manage-toggle-hidden" class="opt-pill ${state.manageShowHiddenOnly ? 'is-selected' : ''}" data-focusable="true">
+                ${state.manageShowHiddenOnly ? 'Showing Removed' : `Removed Only (${state.hiddenIds.length})`}
+              </button>
+              ${
+                state.hiddenIds.length > 0
+                  ? `<button id="btn-restore-all-channels" class="opt-pill" data-focusable="true">Restore All</button>`
+                  : ''
+              }
+            </div>
+          </div>
+          <div class="manage-toolbar">
+            <input id="input-manage-search" class="tv-input" style="padding:0.5rem 0.8rem;font-size:0.86rem"
+                   type="text" placeholder="Filter channels to remove or restore (name, #, language)…"
+                   value="${escapeHtml(state.manageQuery)}" data-focusable="true" />
+          </div>
+          <div class="manage-list">
+            ${
+              manageMatches.length === 0
+                ? `<div class="setting-hint" style="padding:0.75rem 0">${state.manageShowHiddenOnly ? 'No removed channels.' : 'No matching channels.'}</div>`
+                : manageMatches
+                    .map((ch) => {
+                      const hidden = isChannelHidden(ch.id);
+                      const langs = getChannelLanguages(ch);
+                      return `
+                    <div class="manage-row ${hidden ? 'is-hidden-ch' : ''}">
+                      <span class="ch-index">${ch.number}</span>
+                      <div style="min-width:0">
+                        <div class="ch-name" style="font-size:0.86rem">${escapeHtml(ch.name)}</div>
+                        <div class="setting-hint">${escapeHtml(ch.category)} · ${escapeHtml(langs.join(', '))}</div>
+                      </div>
+                      ${hidden ? '<span class="badge-subtle">Removed</span>' : ''}
+                      <button class="opt-pill ${hidden ? 'is-selected' : ''}" data-manage-toggle="${ch.id}" data-focusable="true">
+                        ${hidden ? 'Restore' : 'Remove'}
+                      </button>
+                    </div>`;
+                    })
+                    .join('')
             }
           </div>
         </section>
@@ -1238,6 +1422,51 @@ function wireShellEvents(): void {
     renderApp(false);
   });
 
+  shell.querySelectorAll<HTMLElement>('[data-pref-audio]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lang = btn.dataset.prefAudio || '';
+      state.preferredAudioLang = lang;
+      savePreferredAudioLang(lang);
+      showToast(lang ? `Preferred audio: ${lang}` : 'Preferred audio: Auto');
+      renderApp(false);
+    });
+  });
+
+  document.getElementById('btn-manage-toggle-hidden')?.addEventListener('click', () => {
+    state.manageShowHiddenOnly = !state.manageShowHiddenOnly;
+    renderApp(false);
+  });
+
+  document.getElementById('btn-restore-all-channels')?.addEventListener('click', () => {
+    state.hiddenIds = [];
+    saveHiddenChannels([]);
+    showToast('Restored all removed channels');
+    renderApp(false);
+  });
+
+  const manageSearch = document.getElementById('input-manage-search') as HTMLInputElement | null;
+  manageSearch?.addEventListener('input', () => {
+    state.manageQuery = manageSearch.value;
+    const pos = manageSearch.selectionStart ?? state.manageQuery.length;
+    renderApp(false);
+    const next = document.getElementById('input-manage-search') as HTMLInputElement | null;
+    if (next) {
+      focusElement(next, false);
+      try {
+        next.setSelectionRange(pos, pos);
+      } catch {
+        // Ignore
+      }
+    }
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-manage-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      toggleHideChannel(Number(btn.dataset.manageToggle));
+      renderApp(false);
+    });
+  });
+
   const apiVerInput = document.getElementById('input-api-ver') as HTMLInputElement | null;
   apiVerInput?.addEventListener('change', () => {
     updateSetting('customApiVersion', apiVerInput.value.trim() || '422');
@@ -1280,6 +1509,28 @@ function applyVideoAspect(): void {
   videoEl.className = `player-video aspect-${state.settings.aspectMode}`;
 }
 
+function ensurePlayerChannelEpg(channel: Channel): void {
+  if (state.epgCache.has(channel.id) || epgInFlight.has(channel.id)) return;
+  if (state.demoMode) {
+    state.epgCache.set(channel.id, buildDemoEpg(channel, 0));
+    return;
+  }
+  epgInFlight.add(channel.id);
+  void fetchChannelEpg(channel.id, 0)
+    .then((epg) => {
+      state.epgCache.set(channel.id, epg);
+      if (state.playerOpen && state.playerChannel?.id === channel.id && state.playerOsdVisible) {
+        showPlayerCardOsd(!playerInstance?.isPaused());
+      }
+    })
+    .catch(() => {
+      // Ignore individual EPG failure quietly.
+    })
+    .finally(() => {
+      epgInFlight.delete(channel.id);
+    });
+}
+
 async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgProgram): Promise<void> {
   buildShellIfNeeded();
   state.playerOpen = true;
@@ -1301,6 +1552,7 @@ async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgPr
   document.getElementById('player-drawer-right')?.classList.add('is-hidden');
   applyVideoAspect();
   showPlayerCardOsd();
+  ensurePlayerChannelEpg(channel);
   updatePlayerStatusCard();
 
   try {
@@ -1355,20 +1607,35 @@ function showPlayerCardOsd(autoHide = true): void {
   if (!osd) return;
   const { now, next, progress } = getNowAndNext(ch);
   const activeShow = state.playerCatchup || now;
+  const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+  const isFav = state.favorites.includes(ch.id);
+  const langs = getChannelLanguages(ch);
+
+  const timeRange = activeShow
+    ? `${formatTime(activeShow.startEpochMs)} – ${formatTime(activeShow.endEpochMs)}${state.playerCatchup ? ' · Replay' : ` · ${formatRemaining(activeShow.endEpochMs)}`}`
+    : `${ch.category} · ${langs.join(', ')}`;
 
   osd.innerHTML = `
     <div class="osd-left">
       ${logoMarkup(ch)}
       <div style="min-width:0;flex:1">
         <div class="osd-title">
-          <span style="color:var(--accent-bright);font-size:0.95rem;font-variant-numeric:tabular-nums">${ch.number}</span>
+          <span style="color:var(--accent-bright);font-size:0.95rem;font-variant-numeric:tabular-nums">CH ${ch.number}</span>
           <span>${escapeHtml(ch.name)}</span>
-          ${state.playerCatchup ? '<span class="badge-amber">Replay</span>' : '<span class="badge-subtle" style="color:#fca5a5;background:rgba(239,68,68,0.16)">● Live</span>'}
+          ${
+            isPaused
+              ? '<span class="badge-subtle badge-paused">❚❚ Paused</span>'
+              : state.playerCatchup
+                ? '<span class="badge-amber">Replay</span>'
+                : '<span class="badge-subtle" style="color:#fca5a5;background:rgba(239,68,68,0.16)">● Live</span>'
+          }
           ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
           ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
+          ${langs.length > 1 ? `<span class="badge-subtle badge-multi">${escapeHtml(langs.slice(0, 3).map((l) => l.slice(0, 2).toUpperCase()).join(' · '))}</span>` : ''}
         </div>
-        <div class="osd-show">${escapeHtml(activeShow?.title || `${ch.category} · ${ch.language}`)}</div>
-        <div class="ch-progress" style="max-width:26rem;margin-top:0.4rem">
+        <div class="osd-show" style="font-weight:600;font-size:1.02rem">${escapeHtml(activeShow?.title || 'Program info loading…')}</div>
+        <div class="osd-prog-meta">${escapeHtml(timeRange)}</div>
+        <div class="ch-progress" style="max-width:28rem;margin-top:0.42rem">
           <span style="width:${Math.round(state.playerCatchup ? 100 : progress)}%"></span>
         </div>
         <div class="osd-next">
@@ -1376,21 +1643,45 @@ function showPlayerCardOsd(autoHide = true): void {
         </div>
       </div>
     </div>
-    <div class="osd-hints">
-      <div><span class="kbd">↑</span> <span class="kbd">↓</span> Change channel</div>
-      <div><span class="kbd">←</span> Channels &nbsp; <span class="kbd">→</span> Options</div>
-      <div><span class="kbd">Back</span> Exit player</div>
+    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.65rem;flex-shrink:0">
+      <div class="osd-actions">
+        <button id="osd-btn-playpause" class="osd-ctrl-btn is-primary" data-focusable="true" data-focus-group="osd">
+          ${isPaused ? ICONS.play : ICONS.pause}
+          <span>${isPaused ? 'Play' : 'Pause'}</span>
+        </button>
+        <button id="osd-btn-fav" class="osd-ctrl-btn" data-focusable="true" data-focus-group="osd" title="Favourite">
+          <span>${isFav ? '★ Saved' : '☆ Save'}</span>
+        </button>
+      </div>
+      <div class="osd-hints">
+        <div><span class="kbd">↑</span> <span class="kbd">↓</span> Zap &nbsp; <span class="kbd">Space</span> Play/Pause</div>
+        <div><span class="kbd">←</span> Channels &nbsp; <span class="kbd">→</span> Options &nbsp; <span class="kbd">Back</span> Exit</div>
+      </div>
     </div>
   `;
+
+  document.getElementById('osd-btn-playpause')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    playerInstance?.togglePlayPause();
+    window.setTimeout(() => {
+      showPlayerCardOsd(!playerInstance?.isPaused());
+    }, 60);
+  });
+
+  document.getElementById('osd-btn-fav')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleFavorite(ch.id);
+    showPlayerCardOsd(!isPaused);
+  });
 
   osd.classList.remove('is-hidden');
   state.playerOsdVisible = true;
   if (osdTimer !== null) window.clearTimeout(osdTimer);
-  if (autoHide) {
+  if (autoHide && !isPaused) {
     osdTimer = window.setTimeout(() => {
       osd.classList.add('is-hidden');
       state.playerOsdVisible = false;
-    }, 4500);
+    }, 5000);
   }
 }
 
@@ -1492,6 +1783,7 @@ function renderPlayerRightDrawer(): void {
   if (!el || !ch) return;
 
   const isFav = state.favorites.includes(ch.id);
+  const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
   const qualities: QualityOption[] =
     state.playerQualities.length > 0
       ? state.playerQualities
@@ -1504,6 +1796,10 @@ function renderPlayerRightDrawer(): void {
 
   el.innerHTML = `
     <h3 class="drawer-title">Options</h3>
+    <button id="opt-toggle-playpause" class="btn-primary" style="display:flex;align-items:center;justify-content:center;gap:0.45rem" data-focusable="true" data-focus-group="drawer-opt">
+      ${isPaused ? ICONS.play : ICONS.pause}
+      <span>${isPaused ? 'Resume Playback' : 'Pause Playback'}</span>
+    </button>
     <div>
       <div class="field-label">Quality</div>
       <div class="pill-group">
@@ -1553,11 +1849,23 @@ function renderPlayerRightDrawer(): void {
     <button id="opt-toggle-fav" class="btn-secondary" data-focusable="true" data-focus-group="drawer-opt">
       ${isFav ? '★ Remove from Favourites' : '☆ Add to Favourites'}
     </button>
+    <button id="opt-hide-channel" class="btn-secondary" style="display:flex;align-items:center;justify-content:center;gap:0.4rem;color:#fca5a5;border-color:rgba(248,113,113,0.28)" data-focusable="true" data-focus-group="drawer-opt">
+      ${ICONS.eyeOff}
+      <span>Remove Channel</span>
+    </button>
     <div style="margin-top:auto;padding-top:1rem;border-top:1px solid var(--border-subtle);font-size:0.74rem;color:var(--text-muted)">
       Engine: ${escapeHtml(state.playerEngineLabel)}
     </div>
   `;
   el.classList.remove('is-hidden');
+
+  document.getElementById('opt-toggle-playpause')?.addEventListener('click', () => {
+    playerInstance?.togglePlayPause();
+    window.setTimeout(() => {
+      renderPlayerRightDrawer();
+      showPlayerCardOsd(!playerInstance?.isPaused());
+    }, 60);
+  });
 
   el.querySelectorAll<HTMLElement>('[data-opt-quality]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1567,7 +1875,14 @@ function renderPlayerRightDrawer(): void {
   });
   el.querySelectorAll<HTMLElement>('[data-opt-audio]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      playerInstance?.selectAudioTrack(btn.dataset.optAudio || '');
+      const id = btn.dataset.optAudio || '';
+      playerInstance?.selectAudioTrack(id);
+      const track = state.playerAudioTracks.find((t) => t.id === id);
+      const norm = track ? normalizeLanguageName(track.language) || normalizeLanguageName(track.label) : '';
+      if (norm) {
+        state.preferredAudioLang = norm;
+        savePreferredAudioLang(norm);
+      }
       showToast(`Audio: ${btn.textContent}`);
     });
   });
@@ -1590,6 +1905,20 @@ function renderPlayerRightDrawer(): void {
     toggleFavorite(ch.id);
     renderPlayerRightDrawer();
   });
+  document.getElementById('opt-hide-channel')?.addEventListener('click', () => {
+    const oldIdx = state.playerPlaylist.findIndex((c) => c.id === ch.id);
+    toggleHideChannel(ch.id);
+    state.playerRightDrawerOpen = false;
+    el.classList.add('is-hidden');
+    const remaining = state.playerPlaylist.filter((c) => !isChannelHidden(c.id));
+    state.playerPlaylist = remaining;
+    if (remaining.length > 0) {
+      const next = remaining[Math.max(0, Math.min(oldIdx, remaining.length - 1))];
+      void openPlayer(next, remaining);
+    } else {
+      void closePlayer();
+    }
+  });
 
   focusElement(el.querySelector<HTMLElement>('[data-focusable="true"]'));
 }
@@ -1607,7 +1936,7 @@ function handleDigitJump(digit: string): void {
     const num = Number(state.digitBuffer);
     state.digitBuffer = '';
     el?.classList.add('is-hidden');
-    const match = state.channels.find((c) => c.number === num);
+    const match = getVisibleChannels().find((c) => c.number === num);
     if (match) {
       void openPlayer(match, state.playerPlaylist);
     } else {
@@ -1633,7 +1962,7 @@ function bindGlobalKeys(): void {
     const editing = isEditableElement(active);
 
     // Let users type freely in inputs (phone, OTP, search, API version) except Arrow Up/Down & Back.
-    if (editing && (action === 'left' || action === 'right' || action === 'digit' || action === 'unknown')) {
+    if (editing && (action === 'left' || action === 'right' || action === 'digit' || action === 'play_pause' || action === 'unknown')) {
       return;
     }
     if (editing && e.key === 'Backspace') {
@@ -1706,6 +2035,10 @@ function bindGlobalKeys(): void {
         return;
       }
       if (action === 'ok' || action === 'info') {
+        const osdEl = document.getElementById('player-card-osd');
+        if (action === 'ok' && state.playerOsdVisible && osdEl && active instanceof HTMLElement && osdEl.contains(active) && active.dataset.focusGroup === 'osd') {
+          return;
+        }
         e.preventDefault();
         if (state.playerOsdVisible) {
           hidePlayerCardOsd();
@@ -1717,7 +2050,9 @@ function bindGlobalKeys(): void {
       if (action === 'play_pause') {
         e.preventDefault();
         playerInstance?.togglePlayPause();
-        showPlayerCardOsd();
+        window.setTimeout(() => {
+          showPlayerCardOsd(!playerInstance?.isPaused());
+        }, 60);
         return;
       }
       if (action === 'digit' && digit) {

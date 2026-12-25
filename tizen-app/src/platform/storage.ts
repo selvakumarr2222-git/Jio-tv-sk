@@ -39,6 +39,9 @@ const KEYS = {
   settings: 'jtv.settings.v1',
   favorites: 'jtv.favorites.v1',
   recents: 'jtv.recents.v1',
+  hiddenChannels: 'jtv.hidden.v1',
+  learnedAudioLangs: 'jtv.audioLangs.v1',
+  preferredAudioLang: 'jtv.prefAudioLang.v1',
   channelsCache: 'jtv.channelsCache.v1',
   lastChannelId: 'jtv.lastChannelId.v1',
   logs: 'jtv.logs.v1',
@@ -109,6 +112,34 @@ export function loadFavorites(): number[] {
 
 export function saveFavorites(ids: number[]): void {
   writeJson(KEYS.favorites, ids);
+}
+
+export function loadHiddenChannels(): number[] {
+  return readJson<number[]>(KEYS.hiddenChannels, []);
+}
+
+export function saveHiddenChannels(ids: number[]): void {
+  writeJson(KEYS.hiddenChannels, ids);
+}
+
+export function loadLearnedAudioLanguages(): Record<number, string[]> {
+  return readJson<Record<number, string[]>>(KEYS.learnedAudioLangs, {});
+}
+
+export function saveLearnedAudioLanguages(map: Record<number, string[]>): void {
+  writeJson(KEYS.learnedAudioLangs, map);
+}
+
+export function loadPreferredAudioLang(): string {
+  return localStorage.getItem(KEYS.preferredAudioLang) || '';
+}
+
+export function savePreferredAudioLang(lang: string): void {
+  if (!lang) {
+    localStorage.removeItem(KEYS.preferredAudioLang);
+    return;
+  }
+  localStorage.setItem(KEYS.preferredAudioLang, lang);
 }
 
 export function loadRecents(): number[] {
