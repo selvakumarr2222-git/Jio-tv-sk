@@ -21,12 +21,16 @@ if (!fs.existsSync(distDir)) {
   process.exit(1);
 }
 
-// Keep config.xml version in sync with package.json
+// Keep <widget version="..."> in sync with package.json without touching <?xml version="1.0"?>
 const configXmlSrc = fs.readFileSync(path.join(tizenDir, 'config.xml'), 'utf8');
 const configXml = configXmlSrc.replace(
-  /version="[^"]+"/,
-  `version="${version}"`,
+  /(<widget\b[^>]*\bversion=")[^"]+(")/,
+  `$1${version}$2`,
 );
+if (!configXml.startsWith('<?xml version="1.0"')) {
+  console.error('Generated config.xml is missing a valid <?xml version="1.0"?> header!');
+  process.exit(1);
+}
 
 fs.rmSync(stageDir, { recursive: true, force: true });
 fs.mkdirSync(stageDir, { recursive: true });
