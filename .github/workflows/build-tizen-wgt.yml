@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-wgt:
@@ -48,3 +48,36 @@ jobs:
           name: JTV-Tizen-unsigned-wgt
           path: tizen-app/out/*.wgt
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="tizen-v${VERSION}"
+          WGT="out/JTV-Tizen-${VERSION}-unsigned.wgt"
+          SHA256=$(sha256sum "$WGT" | awk '{print $1}')
+
+          cat > /tmp/release-notes.md <<EOF
+          Standalone Samsung Tizen TV (.wgt) build for 2026 Mini LED / Tizen 10+ TVs (manifest \`required_version="5.5"\`).
+
+          ### How to install
+          1. Download \`JTV-Tizen-${VERSION}-unsigned.wgt\` below.
+          2. On your Samsung TV (Tizen 10): **Home -> Apps -> App Settings**, type **12345**, turn **Developer Mode ON**, enter your phone/PC IP, and restart the TV (hold Power ~2s).
+          3. Sideload the \`.wgt\` using **Apps2Samsung** (it auto-signs with your TV's DUID).
+
+          ### SHA-256
+          \`${SHA256}\`
+
+          *The existing Android app in \`app/\` is completely untouched.*
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$WGT" --clobber
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" "$WGT" \
+              --title "Samsung Tizen TV v${VERSION} (Unsigned .wgt)" \
+              --notes-file /tmp/release-notes.md
+          fi
