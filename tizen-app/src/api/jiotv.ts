@@ -6,6 +6,7 @@ import {
   JIO_URLS,
   LANGUAGE_NAMES,
   SSO_TOKEN_TTL_MS,
+  inferAudioLanguages,
   normalizeLanguageName,
 } from './constants';
 import { xhrRequest } from './http';
@@ -324,6 +325,9 @@ export async function fetchChannels(forceRefresh = false): Promise<ChannelListRe
         const norm = normalizeLanguageName(entry);
         if (norm) audioSet.add(norm);
       }
+    }
+    for (const inferred of inferAudioLanguages(name, primaryLang)) {
+      audioSet.add(inferred);
     }
 
     const audioLanguages = audioSet.size > 1 ? Array.from(audioSet) : undefined;

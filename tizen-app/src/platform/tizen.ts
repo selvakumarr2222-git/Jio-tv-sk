@@ -8,6 +8,8 @@ export type TVKeyAction =
   | 'ch_up'
   | 'ch_down'
   | 'play_pause'
+  | 'rewind'
+  | 'fast_forward'
   | 'info'
   | 'red'
   | 'green'
@@ -212,6 +214,10 @@ export function mapKeyEvent(e: KeyboardEvent): { action: TVKeyAction; digit?: st
     case 19: // MediaPause
     case 32: // Space (keyboard fallback when not typing)
       return { action: 'play_pause' };
+    case 412: // MediaRewind
+      return { action: 'rewind' };
+    case 417: // MediaFastForward
+      return { action: 'fast_forward' };
     case 457: // Info
       return { action: 'info' };
     case 403:

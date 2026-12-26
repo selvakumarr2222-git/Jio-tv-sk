@@ -196,7 +196,7 @@ export class DualStreamPlayer {
       liveMaxLatencyDurationCount: 10,
       maxBufferLength: 10,
       maxMaxBufferLength: 20,
-      backBufferLength: 12,
+      backBufferLength: 30,
       maxBufferHole: 0.5,
       nudgeMaxRetry: 5,
       fragLoadingMaxRetry: 4,
@@ -317,7 +317,7 @@ export class DualStreamPlayer {
         streaming: {
           bufferingGoal: 8,
           rebufferingGoal: 1.5,
-          bufferBehind: 15,
+          bufferBehind: 30,
           smallGapLimit: 1.5,
           retryParameters: {
             maxAttempts: 4,
@@ -488,6 +488,60 @@ export class DualStreamPlayer {
     } else {
       this.video.pause();
     }
+  }
+
+  public getSeekInfo(): { canRewind: boolean; canForward: boolean; behindLiveSec: number } {
+    const seekable = this.video.seekable;
+    if (!seekable || seekable.length === 0) {
+      return { canRewind: false, canForward: false, behindLiveSec: 0 };
+    }
+    const start = seekable.start(0);
+    const end = seekable.end(seekable.length - 1);
+    const now = this.video.currentTime;
+    const behindLiveSec = Math.max(0, Math.round(end - now));
+    return {
+      canRewind: now - start > 1.5,
+      canForward: end - now > 1.5,
+      behindLiveSec,
+    };
+  }
+
+  public seekRelative(deltaSeconds: number): { sought: boolean; atLiveEdge: boolean; message: string } {
+    const seekable = this.video.seekable;
+    if (!seekable || seekable.length === 0) {
+      return {
+        sought: false,
+        atLiveEdge: deltaSeconds > 0,
+        message: deltaSeconds < 0 ? 'Rewind unavailable on this live stream' : 'At live edge',
+      };
+    }
+    const start = seekable.start(0);
+    const end = seekable.end(seekable.length - 1);
+    const now = this.video.currentTime;
+    const safeEnd = Math.max(start, end - 0.5);
+
+    if (deltaSeconds < 0) {
+      if (now - start <= 1.2) {
+        return { sought: false, atLiveEdge: false, message: 'Start of buffered window' };
+      }
+      const target = Math.max(start, now + deltaSeconds);
+      this.video.currentTime = target;
+      const moved = Math.max(1, Math.round(now - target));
+      return { sought: true, atLiveEdge: false, message: `Rewind ${moved}s` };
+    }
+
+    if (safeEnd - now <= 1.2) {
+      return { sought: false, atLiveEdge: true, message: 'At live edge' };
+    }
+    const target = Math.min(safeEnd, now + deltaSeconds);
+    this.video.currentTime = target;
+    const moved = Math.max(1, Math.round(target - now));
+    const atEdge = safeEnd - target <= 1.2;
+    return {
+      sought: true,
+      atLiveEdge: atEdge,
+      message: atEdge ? 'Jumped to live edge' : `Forward ${moved}s`,
+    };
   }
 
   public async stop(): Promise<void> {

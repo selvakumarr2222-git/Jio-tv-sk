@@ -95,3 +95,67 @@ export function normalizeLanguageName(raw: string | number | undefined | null): 
   return LANG_ALIAS_MAP[cleaned] || LANG_ALIAS_MAP[primary] || null;
 }
 
+const EXPLICIT_REGIONAL_TOKENS = [
+  'tamil', 'telugu', 'kannada', 'malayalam', 'bengali', 'bangla',
+  'marathi', 'hindi', 'english', 'odia', 'oriya', 'gujarati',
+  'punjabi', 'assamese', 'bhojpuri', 'urdu', 'nepali', 'kashmiri',
+  'rajasthani', 'haryanvi', 'konkani', 'maithili', 'marwari', 'sanskrit',
+];
+
+const ENGLISH_ONLY_TOKENS = [
+  'international', 'science', 'turbo', 'people', 'music', 'select', 'prime',
+];
+
+const PAN_INDIA_KIDS_MULTI_AUDIO = [
+  'hungama', 'super hungama', 'disney channel', 'disney junior', 'disney hd',
+  'disney', 'marvel hq', 'cartoon network', 'pogo', 'nickelodeon', 'nick jr',
+  'nick junior', 'nick hd', 'nick', 'sonic', 'sony yay', 'discovery kids',
+];
+
+const MULTI_AUDIO_INFOTAINMENT_SPORTS = [
+  'sony sports ten 4', 'ten 4', 'discovery channel', 'discovery hd',
+  'discovery world', 'discovery', 'animal planet', 'history tv18',
+  'national geographic', 'nat geo', 'sony bbc earth',
+];
+
+const SOUTH_MULTI_AUDIO = [
+  'etv bal bharat', 'gubbare', 'chutti',
+];
+
+export function inferAudioLanguages(channelName: string, primaryLang: string): string[] {
+  const n = (channelName || '').toLowerCase();
+  const out = new Set<string>();
+  const normPrimary = normalizeLanguageName(primaryLang);
+  if (normPrimary) out.add(normPrimary);
+
+  // If the channel name explicitly names a regional language (e.g. "Cartoon Network HD+ Tamil"),
+  // include it and don't speculatively add unrelated languages.
+  const matchedExplicit = EXPLICIT_REGIONAL_TOKENS.filter((tok) => n.includes(tok));
+  if (matchedExplicit.length > 0) {
+    for (const tok of matchedExplicit) {
+      const norm = normalizeLanguageName(tok);
+      if (norm) out.add(norm);
+    }
+    return Array.from(out);
+  }
+
+  if (ENGLISH_ONLY_TOKENS.some((tok) => n.includes(tok))) {
+    return Array.from(out);
+  }
+
+  if (PAN_INDIA_KIDS_MULTI_AUDIO.some((tok) => n.includes(tok))) {
+    for (const lang of ['English', 'Hindi', 'Tamil', 'Telugu', 'Malayalam', 'Kannada', 'Bengali', 'Marathi']) {
+      out.add(lang);
+    }
+  } else if (MULTI_AUDIO_INFOTAINMENT_SPORTS.some((tok) => n.includes(tok))) {
+    for (const lang of ['English', 'Hindi', 'Tamil', 'Telugu', 'Malayalam', 'Kannada']) {
+      out.add(lang);
+    }
+  } else if (SOUTH_MULTI_AUDIO.some((tok) => n.includes(tok))) {
+    for (const lang of ['Tamil', 'Telugu', 'Malayalam', 'Kannada', 'Hindi', 'English']) {
+      out.add(lang);
+    }
+  }
+
+  return Array.from(out);
+}

@@ -10,13 +10,13 @@ Designed specifically as a **Phase 1 pure-web `.wgt`** targeting **2026 Samsung 
 - **Dual Stream Engine** (`src/player/engine.ts`):
   - `hls.js` tuned for fast live startup & low buffering (prefetch enabled, `OPTIONS`-free media segment requests, balanced live buffer & retry limits).
   - `shaka-player` (lazy-loaded) for DASH + Widevine DRM streams with hardware-first robustness detection (`HW_SECURE_DECODE` → `HW_SECURE_CRYPTO` → `SW_SECURE_CRYPTO`).
-- **Multi-Audio Language Merging**: Channels with multiple audio languages (from catalog metadata or learned from playback tracks) appear inside every matching language list (e.g., Tamil, Telugu, Hindi) and get a `Multi-Audio` category & badges, plus a **Preferred Audio Track** setting.
+- **Multi-Audio Language Merging**: Channels with multiple audio languages (e.g., Disney, Hungama, Cartoon Network, Pogo, Nick, Sony YAY, Discovery, Nat Geo — from API metadata, pan-India inference, or learned playback tracks) appear inside every matching language list **under their real categories** (e.g., Kids channels under Kids — no separate Multi-Audio category), plus a **Preferred Audio Track** setting.
 - **Channel Removal & Restore**: Hide unnecessary channels from the player Options drawer or **Settings → Manage / Remove Channels**, and restore individual or all removed channels anytime.
 - **Samsung TV Remote & UX** (`src/platform/tizen.ts`, `src/platform/focus.ts`):
-  - Registers `ChannelUp`, `ChannelDown`, `MediaPlayPause`, `Info`, color keys, and digits `0–9` via `tizen.tvinputdevice.registerKeyBatch()` (plus `Space` for Play/Pause).
+  - Registers `ChannelUp`, `ChannelDown`, `MediaPlayPause`, `MediaRewind`, `MediaFastForward`, `Info`, color keys, and digits `0–9` via `tizen.tvinputdevice.registerKeyBatch()` (plus `Space` for Play/Pause).
   - Fast geometric D-pad focus engine without per-keypress style scans.
   - Hold `OK` on any channel to toggle Favourites.
-  - In-player overlays: bottom OSD shows channel number, name, live/paused badge, current program title, schedule time & minutes left, progress bar, Up Next, and Play/Pause + Save buttons. `↑`/`↓` or `CH±` zap channels, `←` opens the two-pane channel drawer, `→` opens the Options panel (Play/Pause, quality, audio, aspect ratio, sleep timer, favourite, remove channel), `OK` toggles the channel card, digits jump by channel number.
+  - In-player overlays: press `OK` to bring up the **centered Play/Pause + `-10s` Rewind / `+10s` Forward** overlay along with the bottom channel card (channel number, name, live/paused badge, current program title, schedule time & minutes left, progress bar, Up Next, and Play/Pause + Save buttons). `↑`/`↓` or `CH±` zap channels, `←` opens the two-pane channel drawer, `→` opens the Options panel (Play/Pause, quality, audio, aspect ratio, sleep timer, favourite, remove channel) with row-strict left/right navigation, digits jump by channel number.
 - **On-TV Diagnostics** (`Settings → Samsung Tizen TV Diagnostics`): Displays detected model, Tizen version, `webapis`/`AVPlay` availability, Widevine EME support, and live XHR / HLS / Shaka error logs.
 
 ## Build & Package `.wgt`
@@ -26,7 +26,7 @@ npm install
 npm run package
 ```
 
-Output: `out/JTV-Tizen-0.2.0-unsigned.wgt` (plus SHA-256 hash).
+Output: `out/JTV-Tizen-0.3.0-unsigned.wgt` (plus SHA-256 hash).
 
 For local browser preview:
 ```bash
@@ -36,7 +36,7 @@ npm run dev
 ## Install on a 2026 Samsung TV (Tizen 10)
 1. On the TV, press **Home → Apps**, scroll down to **App Settings**, then type **`12345`** on the remote.
 2. Turn **Developer Mode ON**, enter the IP address of your phone or PC, then power-cycle the TV (hold Power ~2 seconds).
-3. Sideload `out/JTV-Tizen-0.2.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
+3. Sideload `out/JTV-Tizen-0.3.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
    ```bash
    TIZEN_PROFILE=<your-profile> npm run package
    ```

@@ -9,7 +9,7 @@ import {
   sendOtp,
   verifyOtp,
 } from './api/jiotv';
-import { LANGUAGE_NAMES, normalizeLanguageName } from './api/constants';
+import { LANGUAGE_NAMES, inferAudioLanguages, normalizeLanguageName } from './api/constants';
 import type { Channel, EpgProgram } from './api/types';
 import {
   DualStreamPlayer,
@@ -99,6 +99,7 @@ const state = {
   playerQualities: [] as QualityOption[],
   playerAudioTracks: [] as AudioTrackOption[],
   playerOsdVisible: false,
+  playerCenterFocused: false,
   playerLeftDrawerOpen: false,
   playerDrawerCategory: 'All',
   playerRightDrawerOpen: false,
@@ -150,7 +151,7 @@ function formatRemaining(endMs: number): string {
   return `${mins}m left`;
 }
 
-// Merge primary language + API metadata audioLanguages + dynamically learned playback audio tracks.
+// Merge primary language + inferred pan-India multi-audio + API metadata + learned playback tracks.
 function getChannelLanguages(ch: Channel): string[] {
   const out = new Set<string>();
   if (ch.language && ch.language !== 'Other') out.add(ch.language);
@@ -159,6 +160,9 @@ function getChannelLanguages(ch: Channel): string[] {
       const norm = normalizeLanguageName(l) || l;
       if (norm && norm !== 'Other') out.add(norm);
     }
+  }
+  for (const inferred of inferAudioLanguages(ch.name, ch.language)) {
+    out.add(inferred);
   }
   const learned = state.learnedAudioLangs[ch.id];
   if (learned) {
@@ -238,13 +242,12 @@ function getCategories(list: Channel[]): Array<{ name: string; count: number }> 
     { name: '★ Favourites', count: list.filter((c) => state.favorites.includes(c.id)).length },
     { name: 'Recent', count: list.filter((c) => state.recents.includes(c.id)).length },
     { name: 'HD Channels', count: list.filter((c) => c.isHd).length },
-    { name: 'Multi-Audio', count: list.filter((c) => isMultiAudioChannel(c)).length },
     ...cats,
   ];
 }
 
 function filterByCategory(list: Channel[], category: string): Channel[] {
-  if (category === 'All') return list;
+  if (category === 'All' || category === 'Multi-Audio') return list;
   if (category === '★ Favourites') {
     const order = new Map(state.favorites.map((id, i) => [id, i]));
     return list
@@ -258,7 +261,6 @@ function filterByCategory(list: Channel[], category: string): Channel[] {
       .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
   }
   if (category === 'HD Channels') return list.filter((c) => c.isHd);
-  if (category === 'Multi-Audio') return list.filter((c) => isMultiAudioChannel(c));
   return list.filter((c) => c.category === category);
 }
 
@@ -387,6 +389,7 @@ function buildShellIfNeeded(): void {
       <video id="player-video" class="player-video aspect-contain" playsinline autoplay></video>
       <div id="player-status" class="player-status-card" style="display:none"></div>
       <div id="digit-osd" class="digit-osd is-hidden"></div>
+      <div id="player-center-osd" class="player-center-osd is-hidden"></div>
       <div id="player-card-osd" class="player-card-osd is-hidden"></div>
       <div id="player-drawer-left" class="player-drawer-left is-hidden"></div>
       <div id="player-drawer-right" class="player-drawer-right is-hidden"></div>
@@ -395,6 +398,14 @@ function buildShellIfNeeded(): void {
   `;
 
   const videoEl = document.getElementById('player-video') as HTMLVideoElement;
+  videoEl.addEventListener('click', () => {
+    if (!state.playerOpen || state.playerLeftDrawerOpen || state.playerRightDrawerOpen) return;
+    if (state.playerOsdVisible) {
+      hidePlayerCardOsd();
+    } else {
+      showPlayerCardOsd(true, true);
+    }
+  });
   playerInstance = new DualStreamPlayer(videoEl, {
     onStatus: (status, detail) => {
       const prev = state.playerStatus;
@@ -402,7 +413,7 @@ function buildShellIfNeeded(): void {
       state.playerMessage = detail || '';
       updatePlayerStatusCard();
       if (state.playerOpen && (status === 'paused' || (prev === 'paused' && status === 'playing'))) {
-        showPlayerCardOsd(status !== 'paused');
+        showPlayerCardOsd(status !== 'paused', state.playerCenterFocused);
       }
     },
     onTracks: (qualities, audioTracks) => {
@@ -411,11 +422,11 @@ function buildShellIfNeeded(): void {
       if (state.playerChannel && audioTracks.length > 1) {
         recordDiscoveredAudioTracks(state.playerChannel.id, audioTracks);
       }
-      if (state.playerRightDrawerOpen) renderPlayerRightDrawer();
+      if (state.playerRightDrawerOpen) renderPlayerRightDrawer(false);
     },
     onEngineInfo: (info) => {
       state.playerEngineLabel = info;
-      if (state.playerRightDrawerOpen) renderPlayerRightDrawer();
+      if (state.playerRightDrawerOpen) renderPlayerRightDrawer(false);
     },
   });
   playerInstance.setPreferredQuality(state.settings.quality);
@@ -984,7 +995,7 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.2.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.3.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -1583,10 +1594,13 @@ async function closePlayer(): Promise<void> {
   state.playerLeftDrawerOpen = false;
   state.playerRightDrawerOpen = false;
   state.playerOsdVisible = false;
+  state.playerCenterFocused = false;
   if (osdTimer !== null) {
     window.clearTimeout(osdTimer);
     osdTimer = null;
   }
+  document.getElementById('player-center-osd')?.classList.add('is-hidden');
+  document.getElementById('player-card-osd')?.classList.add('is-hidden');
   await playerInstance?.stop();
   document.getElementById('player-layer')?.classList.add('is-hidden');
   renderApp(true);
@@ -1600,7 +1614,100 @@ function zapChannel(delta: number): void {
   void openPlayer(target, state.playerPlaylist);
 }
 
-function showPlayerCardOsd(autoHide = true): void {
+function resetOsdAutoHide(autoHide = true): void {
+  if (osdTimer !== null) {
+    window.clearTimeout(osdTimer);
+    osdTimer = null;
+  }
+  const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+  if (autoHide && !isPaused) {
+    osdTimer = window.setTimeout(() => {
+      hidePlayerCardOsd();
+    }, 5000);
+  }
+}
+
+function performSeek(deltaSeconds: number): void {
+  if (!playerInstance) return;
+  const res = playerInstance.seekRelative(deltaSeconds);
+  showToast(res.message);
+  if (state.playerOsdVisible) {
+    resetOsdAutoHide(true);
+    const centerEl = document.getElementById('player-center-osd');
+    if (centerEl && state.playerCenterFocused) {
+      const targetId = deltaSeconds < 0 ? 'center-btn-rewind' : 'center-btn-forward';
+      const targetBtn = document.getElementById(targetId);
+      if (targetBtn) focusElement(targetBtn, false);
+    }
+  } else {
+    showPlayerCardOsd(true, false);
+  }
+}
+
+function renderCenterPlayerOsd(isPaused: boolean, focusCenter: boolean): void {
+  const centerEl = document.getElementById('player-center-osd');
+  if (!centerEl) return;
+
+  if (state.playerStatus === 'loading' || state.playerStatus === 'error') {
+    centerEl.classList.add('is-hidden');
+    return;
+  }
+
+  const prevFocusId = (document.activeElement as HTMLElement | null)?.id;
+  const seekInfo = playerInstance?.getSeekInfo() || { canRewind: false, canForward: false, behindLiveSec: 0 };
+
+  centerEl.innerHTML = `
+    <button id="center-btn-rewind" class="center-ctrl-btn ${seekInfo.canRewind ? '' : 'is-muted'}"
+      data-focusable="true" data-focus-group="center-osd" aria-label="Rewind 10 seconds" title="Rewind 10s">
+      ${ICONS.rewind}
+      <span>-10s</span>
+    </button>
+    <button id="center-btn-playpause" class="center-ctrl-btn is-primary"
+      data-focusable="true" data-focus-group="center-osd" aria-label="${isPaused ? 'Play' : 'Pause'}" title="${isPaused ? 'Play' : 'Pause'}">
+      ${isPaused ? ICONS.play : ICONS.pause}
+      <span>${isPaused ? 'Play' : 'Pause'}</span>
+    </button>
+    <button id="center-btn-forward" class="center-ctrl-btn ${seekInfo.canForward ? '' : 'is-muted'}"
+      data-focusable="true" data-focus-group="center-osd" aria-label="Forward 10 seconds" title="Forward 10s">
+      ${ICONS.forward}
+      <span>+10s</span>
+    </button>
+  `;
+
+  document.getElementById('center-btn-rewind')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    state.playerCenterFocused = true;
+    performSeek(-10);
+  });
+
+  document.getElementById('center-btn-playpause')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    state.playerCenterFocused = true;
+    playerInstance?.togglePlayPause();
+    window.setTimeout(() => {
+      showPlayerCardOsd(!playerInstance?.isPaused(), true);
+    }, 60);
+  });
+
+  document.getElementById('center-btn-forward')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    state.playerCenterFocused = true;
+    performSeek(10);
+  });
+
+  centerEl.classList.remove('is-hidden');
+
+  if (focusCenter) {
+    state.playerCenterFocused = true;
+    const keepId =
+      prevFocusId === 'center-btn-rewind' || prevFocusId === 'center-btn-forward'
+        ? prevFocusId
+        : 'center-btn-playpause';
+    focusElement(document.getElementById(keepId), false);
+  }
+}
+
+function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
   const ch = state.playerChannel;
   if (!ch) return;
   const osd = document.getElementById('player-card-osd');
@@ -1654,7 +1761,7 @@ function showPlayerCardOsd(autoHide = true): void {
         </button>
       </div>
       <div class="osd-hints">
-        <div><span class="kbd">↑</span> <span class="kbd">↓</span> Zap &nbsp; <span class="kbd">Space</span> Play/Pause</div>
+        <div><span class="kbd">OK</span> Controls &nbsp; <span class="kbd">↑</span> <span class="kbd">↓</span> Zap</div>
         <div><span class="kbd">←</span> Channels &nbsp; <span class="kbd">→</span> Options &nbsp; <span class="kbd">Back</span> Exit</div>
       </div>
     </div>
@@ -1664,41 +1771,47 @@ function showPlayerCardOsd(autoHide = true): void {
     ev.stopPropagation();
     playerInstance?.togglePlayPause();
     window.setTimeout(() => {
-      showPlayerCardOsd(!playerInstance?.isPaused());
+      showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
     }, 60);
   });
 
   document.getElementById('osd-btn-fav')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     toggleFavorite(ch.id);
-    showPlayerCardOsd(!isPaused);
+    showPlayerCardOsd(!isPaused, state.playerCenterFocused);
   });
 
   osd.classList.remove('is-hidden');
   state.playerOsdVisible = true;
-  if (osdTimer !== null) window.clearTimeout(osdTimer);
-  if (autoHide && !isPaused) {
-    osdTimer = window.setTimeout(() => {
-      osd.classList.add('is-hidden');
-      state.playerOsdVisible = false;
-    }, 5000);
+  if (!state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {
+    renderCenterPlayerOsd(isPaused, focusCenter);
   }
+  resetOsdAutoHide(autoHide);
 }
 
 function hidePlayerCardOsd(): void {
   document.getElementById('player-card-osd')?.classList.add('is-hidden');
+  document.getElementById('player-center-osd')?.classList.add('is-hidden');
   state.playerOsdVisible = false;
+  state.playerCenterFocused = false;
+  if (osdTimer !== null) {
+    window.clearTimeout(osdTimer);
+    osdTimer = null;
+  }
 }
 
 function updatePlayerStatusCard(): void {
   const el = document.getElementById('player-status');
   if (!el) return;
+  const centerEl = document.getElementById('player-center-osd');
 
   if (state.playerStatus === 'loading') {
     el.style.display = 'block';
+    centerEl?.classList.add('is-hidden');
     el.innerHTML = `<div class="spinner"></div><h3>${escapeHtml(state.playerChannel?.name || 'Loading')}</h3><p>${escapeHtml(state.playerMessage || 'Buffering…')}</p>`;
   } else if (state.playerStatus === 'error') {
     el.style.display = 'block';
+    centerEl?.classList.add('is-hidden');
     el.innerHTML = `<h3>Couldn’t play ${escapeHtml(state.playerChannel?.name || 'channel')}</h3><p>${escapeHtml(state.playerMessage)}</p><p style="margin-top:0.6rem;font-size:0.74rem;color:var(--text-muted)">Press ↑/↓ to switch channels, or Back to exit.</p>`;
   } else {
     el.style.display = 'none';
@@ -1708,7 +1821,9 @@ function updatePlayerStatusCard(): void {
 function openPlayerLeftDrawer(): void {
   state.playerLeftDrawerOpen = true;
   state.playerRightDrawerOpen = false;
+  state.playerCenterFocused = false;
   document.getElementById('player-drawer-right')?.classList.add('is-hidden');
+  document.getElementById('player-center-osd')?.classList.add('is-hidden');
   state.playerDrawerCategory = state.selectedCategory || 'All';
   renderPlayerLeftDrawer();
 }
@@ -1773,14 +1888,29 @@ function renderPlayerLeftDrawer(): void {
 function openPlayerRightDrawer(): void {
   state.playerRightDrawerOpen = true;
   state.playerLeftDrawerOpen = false;
+  state.playerCenterFocused = false;
   document.getElementById('player-drawer-left')?.classList.add('is-hidden');
-  renderPlayerRightDrawer();
+  document.getElementById('player-center-osd')?.classList.add('is-hidden');
+  renderPlayerRightDrawer(true);
 }
 
-function renderPlayerRightDrawer(): void {
+function getDrawerFocusSelector(el: HTMLElement | null): string | null {
+  if (!el) return null;
+  if (el.id) return `#${el.id}`;
+  if (el.dataset.optQuality !== undefined) return `[data-opt-quality="${CSS.escape(el.dataset.optQuality)}"]`;
+  if (el.dataset.optAudio !== undefined) return `[data-opt-audio="${CSS.escape(el.dataset.optAudio)}"]`;
+  if (el.dataset.optAspect !== undefined) return `[data-opt-aspect="${CSS.escape(el.dataset.optAspect)}"]`;
+  if (el.dataset.optSleep !== undefined) return `[data-opt-sleep="${CSS.escape(el.dataset.optSleep)}"]`;
+  return null;
+}
+
+function renderPlayerRightDrawer(focusFirst = true): void {
   const el = document.getElementById('player-drawer-right');
   const ch = state.playerChannel;
   if (!el || !ch) return;
+
+  const activeInDrawer = el.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+  const savedSelector = !focusFirst ? getDrawerFocusSelector(activeInDrawer) : null;
 
   const isFav = state.favorites.includes(ch.id);
   const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
@@ -1862,8 +1992,8 @@ function renderPlayerRightDrawer(): void {
   document.getElementById('opt-toggle-playpause')?.addEventListener('click', () => {
     playerInstance?.togglePlayPause();
     window.setTimeout(() => {
-      renderPlayerRightDrawer();
-      showPlayerCardOsd(!playerInstance?.isPaused());
+      renderPlayerRightDrawer(false);
+      showPlayerCardOsd(!playerInstance?.isPaused(), false);
     }, 60);
   });
 
@@ -1890,7 +2020,7 @@ function renderPlayerRightDrawer(): void {
     btn.addEventListener('click', () => {
       updateSetting('aspectMode', btn.dataset.optAspect as AspectMode);
       applyVideoAspect();
-      renderPlayerRightDrawer();
+      renderPlayerRightDrawer(false);
     });
   });
   el.querySelectorAll<HTMLElement>('[data-opt-sleep]').forEach((btn) => {
@@ -1898,12 +2028,12 @@ function renderPlayerRightDrawer(): void {
       const m = Number(btn.dataset.optSleep);
       updateSetting('sleepMinutes', m);
       showToast(m > 0 ? `Sleep timer: ${m} min` : 'Sleep timer off');
-      renderPlayerRightDrawer();
+      renderPlayerRightDrawer(false);
     });
   });
   document.getElementById('opt-toggle-fav')?.addEventListener('click', () => {
     toggleFavorite(ch.id);
-    renderPlayerRightDrawer();
+    renderPlayerRightDrawer(false);
   });
   document.getElementById('opt-hide-channel')?.addEventListener('click', () => {
     const oldIdx = state.playerPlaylist.findIndex((c) => c.id === ch.id);
@@ -1920,7 +2050,11 @@ function renderPlayerRightDrawer(): void {
     }
   });
 
-  focusElement(el.querySelector<HTMLElement>('[data-focusable="true"]'));
+  if (focusFirst) {
+    focusElement(el.querySelector<HTMLElement>('[data-focusable="true"]'));
+  } else if (savedSelector) {
+    focusElement(el.querySelector<HTMLElement>(savedSelector) || el.querySelector<HTMLElement>('[data-focusable="true"]'), false);
+  }
 }
 
 function handleDigitJump(digit: string): void {
@@ -1975,13 +2109,43 @@ function bindGlobalKeys(): void {
     if (state.playerOpen) {
       if (state.playerLeftDrawerOpen) {
         const scope = document.getElementById('player-drawer-left')!;
-        if (action === 'back' || action === 'right') {
+        if (action === 'back') {
           e.preventDefault();
           state.playerLeftDrawerOpen = false;
           scope.classList.add('is-hidden');
           return;
         }
-        if (action === 'up' || action === 'down' || action === 'left') {
+        if (action === 'right') {
+          e.preventDefault();
+          const cur = getActiveFocusable(scope);
+          if (cur?.dataset.focusGroup === 'drawer-cats') {
+            const target =
+              scope.querySelector<HTMLElement>(`[data-drawer-ch="${state.playerChannel?.id}"]`) ||
+              scope.querySelector<HTMLElement>('[data-drawer-ch]');
+            if (target) {
+              focusElement(target);
+              return;
+            }
+          }
+          state.playerLeftDrawerOpen = false;
+          scope.classList.add('is-hidden');
+          return;
+        }
+        if (action === 'left') {
+          e.preventDefault();
+          const cur = getActiveFocusable(scope);
+          if (cur?.dataset.focusGroup === 'drawer-list') {
+            const target =
+              scope.querySelector<HTMLElement>('.cat-pill.is-selected') ||
+              scope.querySelector<HTMLElement>('[data-drawer-cat]');
+            if (target) {
+              focusElement(target);
+              return;
+            }
+          }
+          return;
+        }
+        if (action === 'up' || action === 'down') {
           e.preventDefault();
           moveFocus(action, scope);
           return;
@@ -1991,13 +2155,37 @@ function bindGlobalKeys(): void {
 
       if (state.playerRightDrawerOpen) {
         const scope = document.getElementById('player-drawer-right')!;
-        if (action === 'back' || action === 'left') {
+        if (action === 'back') {
           e.preventDefault();
           state.playerRightDrawerOpen = false;
           scope.classList.add('is-hidden');
           return;
         }
-        if (action === 'up' || action === 'down' || action === 'right') {
+        if (action === 'left' || action === 'right') {
+          e.preventDefault();
+          const cur = getActiveFocusable(scope);
+          const group = cur?.closest('.pill-group');
+          if (cur && group) {
+            const curRect = cur.getBoundingClientRect();
+            const sibling = (
+              action === 'left' ? cur.previousElementSibling : cur.nextElementSibling
+            ) as HTMLElement | null;
+            if (
+              sibling &&
+              sibling.dataset.focusable === 'true' &&
+              Math.abs(sibling.getBoundingClientRect().top - curRect.top) < 12
+            ) {
+              focusElement(sibling);
+              return;
+            }
+          }
+          if (action === 'left') {
+            state.playerRightDrawerOpen = false;
+            scope.classList.add('is-hidden');
+          }
+          return;
+        }
+        if (action === 'up' || action === 'down') {
           e.preventDefault();
           moveFocus(action, scope);
           return;
@@ -2014,6 +2202,16 @@ function bindGlobalKeys(): void {
         }
         return;
       }
+      if (action === 'rewind') {
+        e.preventDefault();
+        performSeek(-10);
+        return;
+      }
+      if (action === 'fast_forward') {
+        e.preventDefault();
+        performSeek(10);
+        return;
+      }
       if (action === 'up' || action === 'ch_up') {
         e.preventDefault();
         zapChannel(-1);
@@ -2024,26 +2222,48 @@ function bindGlobalKeys(): void {
         zapChannel(1);
         return;
       }
-      if (action === 'left') {
+      if (action === 'left' || action === 'right') {
         e.preventDefault();
-        openPlayerLeftDrawer();
-        return;
-      }
-      if (action === 'right') {
-        e.preventDefault();
-        openPlayerRightDrawer();
+        if (state.playerOsdVisible && state.playerCenterFocused) {
+          const centerEl = document.getElementById('player-center-osd');
+          if (centerEl) {
+            moveFocus(action, centerEl);
+            resetOsdAutoHide(true);
+            return;
+          }
+        }
+        if (action === 'left') {
+          openPlayerLeftDrawer();
+        } else {
+          openPlayerRightDrawer();
+        }
         return;
       }
       if (action === 'ok' || action === 'info') {
         const osdEl = document.getElementById('player-card-osd');
-        if (action === 'ok' && state.playerOsdVisible && osdEl && active instanceof HTMLElement && osdEl.contains(active) && active.dataset.focusGroup === 'osd') {
+        const centerEl = document.getElementById('player-center-osd');
+        const onOsdBtn =
+          action === 'ok' &&
+          state.playerOsdVisible &&
+          active instanceof HTMLElement &&
+          ((osdEl?.contains(active) && active.dataset.focusGroup === 'osd') ||
+            (centerEl?.contains(active) && active.dataset.focusGroup === 'center-osd'));
+        if (onOsdBtn) {
           return;
         }
         e.preventDefault();
         if (state.playerOsdVisible) {
-          hidePlayerCardOsd();
+          if (action === 'ok' && !state.playerCenterFocused) {
+            renderCenterPlayerOsd(
+              state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused()),
+              true,
+            );
+            resetOsdAutoHide(true);
+          } else {
+            hidePlayerCardOsd();
+          }
         } else {
-          showPlayerCardOsd();
+          showPlayerCardOsd(true, action === 'ok');
         }
         return;
       }
@@ -2051,7 +2271,7 @@ function bindGlobalKeys(): void {
         e.preventDefault();
         playerInstance?.togglePlayPause();
         window.setTimeout(() => {
-          showPlayerCardOsd(!playerInstance?.isPaused());
+          showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
         }, 60);
         return;
       }

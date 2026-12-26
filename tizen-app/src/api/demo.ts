@@ -33,6 +33,8 @@ export function buildDemoChannels(): Channel[] {
     { id: 618, name: 'National Geographic HD', categoryId: 10, category: 'Infotainment', languageId: 1, language: 'Hindi', audioLanguages: ['Hindi', 'English', 'Tamil', 'Telugu', 'Bengali'], isHd: true, isDrmHint: true },
     { id: 702, name: 'MTV Beats HD', categoryId: 13, category: 'Music', languageId: 1, language: 'Hindi', isHd: true },
     { id: 810, name: 'Nick HD+', categoryId: 7, category: 'Kids', languageId: 1, language: 'Hindi', audioLanguages: ['Hindi', 'English', 'Tamil', 'Telugu', 'Kannada', 'Malayalam'], isHd: true },
+    { id: 812, name: 'Disney Channel', categoryId: 7, category: 'Kids', languageId: 1, language: 'Hindi', isHd: false, isDrmHint: true },
+    { id: 814, name: 'Hungama TV', categoryId: 7, category: 'Kids', languageId: 1, language: 'Hindi', isHd: false },
     { id: 912, name: 'Sun TV HD', categoryId: 5, category: 'Entertainment', languageId: 8, language: 'Tamil', isHd: true, isPremium: true },
     { id: 924, name: 'Star Maa HD', categoryId: 5, category: 'Entertainment', languageId: 11, language: 'Telugu', isHd: true, isDrmHint: true },
   ];
