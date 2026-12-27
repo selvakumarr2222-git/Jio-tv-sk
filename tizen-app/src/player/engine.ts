@@ -60,7 +60,15 @@ interface ShakaPlayerInstance {
     active?: boolean;
   }>;
   selectVariantTrack: (track: unknown, clearBuffer?: boolean) => void;
-  selectAudioLanguage: (lang: string) => void;
+  getAudioTracks?: () => Array<{
+    id?: number;
+    language?: string;
+    label?: string | null;
+    active?: boolean;
+    primary?: boolean;
+  }>;
+  selectAudioTrack?: (audioTrack: unknown, safeMargin?: number) => void;
+  selectAudioLanguage?: (lang: string) => void;
   addEventListener: (name: string, fn: (ev: { detail?: { code?: number; message?: string } }) => void) => void;
 }
 
@@ -418,13 +426,36 @@ export class DualStreamPlayer {
           bandwidth: v.bandwidth || 0,
         });
       }
-      const lang = v.language || 'und';
-      if (!seenLangs.has(lang)) {
-        seenLangs.set(lang, {
-          id: lang,
-          label: v.label || lang.toUpperCase(),
-          language: lang,
-        });
+    }
+
+    const shakaAudio = this.shaka.getAudioTracks?.() || [];
+    if (shakaAudio.length > 0) {
+      for (const a of shakaAudio) {
+        const lang = a.language || 'und';
+        const norm = normalizeLanguageName(lang) || normalizeLanguageName(a.label || '');
+        const trackId = lang !== 'und' ? lang : norm || a.label || String(a.id ?? lang);
+        const key = (norm || trackId).toLowerCase();
+        if (!seenLangs.has(key)) {
+          seenLangs.set(key, {
+            id: trackId,
+            label: norm || a.label || lang.toUpperCase(),
+            language: lang,
+          });
+        }
+      }
+    } else {
+      for (const v of variants) {
+        const lang = v.language || 'und';
+        const norm = normalizeLanguageName(lang) || normalizeLanguageName(v.label || '');
+        const trackId = lang !== 'und' ? lang : norm || v.label || String(v.id ?? lang);
+        const key = (norm || trackId).toLowerCase();
+        if (!seenLangs.has(key)) {
+          seenLangs.set(key, {
+            id: trackId,
+            label: norm || v.label || lang.toUpperCase(),
+            language: lang,
+          });
+        }
       }
     }
 
@@ -474,11 +505,46 @@ export class DualStreamPlayer {
   }
 
   public selectAudioTrack(id: string): void {
-    if (this.activeKind === 'hls' && this.hls) {
-      const idx = Number(id);
-      if (Number.isFinite(idx)) this.hls.audioTrack = idx;
-    } else if (this.activeKind === 'dash' && this.shaka) {
-      this.shaka.selectAudioLanguage(id);
+    try {
+      if (this.activeKind === 'hls' && this.hls) {
+        const idx = Number(id);
+        if (Number.isFinite(idx)) this.hls.audioTrack = idx;
+      } else if (this.activeKind === 'dash' && this.shaka) {
+        const targetNorm = normalizeLanguageName(id);
+        const matchesLang = (lang?: string | null, label?: string | null): boolean => {
+          if (lang && lang.toLowerCase() === id.toLowerCase()) return true;
+          if (!targetNorm) return false;
+          return (
+            normalizeLanguageName(lang || '') === targetNorm ||
+            normalizeLanguageName(label || '') === targetNorm
+          );
+        };
+
+        if (
+          typeof this.shaka.getAudioTracks === 'function' &&
+          typeof this.shaka.selectAudioTrack === 'function'
+        ) {
+          const tracks = this.shaka.getAudioTracks();
+          const match = tracks.find((t) => String(t.id ?? '') === id || matchesLang(t.language, t.label));
+          if (match) {
+            this.shaka.selectAudioTrack(match);
+            return;
+          }
+        }
+
+        if (typeof this.shaka.selectAudioLanguage === 'function') {
+          this.shaka.selectAudioLanguage(id);
+          return;
+        }
+
+        const variants = this.shaka.getVariantTracks();
+        const variantMatch = variants.find((v) => matchesLang(v.language, v.label));
+        if (variantMatch) {
+          this.shaka.selectVariantTrack(variantMatch, true);
+        }
+      }
+    } catch (err) {
+      logDiag('warn', 'AUDIO', `Audio switch failed (${id}): ${(err as Error).message}`);
     }
   }
 

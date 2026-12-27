@@ -995,7 +995,7 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.3.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.3.1 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
