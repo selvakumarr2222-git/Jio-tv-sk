@@ -447,10 +447,7 @@ class MainActivity : ComponentActivity() {
                         activeLanguageFilter = preferences.appLanguage,
                         onDigit = { digit -> viewModel.onDialerDigit(digit, fromTvRemote = false) },
                         onBackspace = { viewModel.onDialerBackspace(fromTvRemote = false) },
-                        onClear = {
-                            viewModel.dismissDialer()
-                            viewModel.openTouchDialpad()
-                        },
+                        onClear = viewModel::clearDialerDigits,
                         onConfirm = viewModel::confirmDialer,
                         onSelectChannel = { channel ->
                             viewModel.dismissDialer()
@@ -520,7 +517,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (viewModel.handleKeyEvent(event.keyCode, event.action)) {
+        if (viewModel.handleKeyEvent(event.keyCode, event.action, event.repeatCount)) {
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -529,13 +526,15 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (!detectTelevisionMode() &&
+            !isFinishing &&
             viewModel.currentScreen.value == AppScreen.PLAYER &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
         ) {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
                 .build()
-            enterPictureInPictureMode(params)
+            runCatching { enterPictureInPictureMode(params) }
         }
     }
 
