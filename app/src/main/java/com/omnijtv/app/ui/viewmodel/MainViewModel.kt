@@ -953,6 +953,10 @@ class MainViewModel(
                 true
             }
         }
+        if (handled && action == KeyEvent.ACTION_DOWN) {
+            consumedKeyCodes.add(keyCode)
+        }
+        return handled
     }
 
     // endregion
