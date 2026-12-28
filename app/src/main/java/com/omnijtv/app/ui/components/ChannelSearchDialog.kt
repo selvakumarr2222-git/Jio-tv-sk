@@ -207,10 +207,13 @@ fun ChannelSearchDialog(
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = scaledSp(20f)
                     )
-                    IconButton(onClick = {
-                        keyboardController?.hide()
-                        onDismiss()
-                    }) {
+                    IconButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            onDismiss()
+                        },
+                        modifier = Modifier.tvFocusRing()
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close search",
@@ -432,7 +435,9 @@ fun ChannelSearchDialog(
                                     }
                                     IconButton(
                                         onClick = { onToggleMyList(channel) },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .tvFocusRing()
                                     ) {
                                         Icon(
                                             imageVector = if (inMyList) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
@@ -459,6 +464,7 @@ fun ChannelSearchDialog(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(50),
+                        modifier = Modifier.tvFocusRing(),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
                         Text("Close", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)

@@ -303,6 +303,7 @@ fun TouchNumberDialpadDialog(
                                 OutlinedButton(
                                     onClick = { onSelectChannel(suggestion) },
                                     shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(12.dp)),
                                     border = BorderStroke(1.dp, OmniColors.SecondaryCyan),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
@@ -346,7 +347,8 @@ fun TouchNumberDialpadDialog(
                             onClick = onClear,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(60.dp),
+                                .height(60.dp)
+                                .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.5.dp, OmniColors.BorderSubtle)
                         ) {
@@ -366,7 +368,8 @@ fun TouchNumberDialpadDialog(
                             onClick = onBackspace,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(60.dp),
+                                .height(60.dp)
+                                .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.5.dp, OmniColors.BorderSubtle)
                         ) {
@@ -383,7 +386,8 @@ fun TouchNumberDialpadDialog(
                         enabled = state.digits.isNotEmpty(),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp),
+                            .height(58.dp)
+                            .tvFocusRing(borderColor = Color.White),
                         shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = OmniColors.PrimaryGold,
@@ -418,7 +422,9 @@ private fun DialpadKeyButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(60.dp),
+        modifier = modifier
+            .height(60.dp)
+            .tvFocusRing(shape = RoundedCornerShape(14.dp)),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = OmniColors.SurfaceElevated,

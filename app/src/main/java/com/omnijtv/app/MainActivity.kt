@@ -124,7 +124,6 @@ class MainActivity : ComponentActivity() {
             val quickToastMessage by viewModel.quickToastMessage.collectAsStateWithLifecycle()
             val isPlayerModalOpen by viewModel.isPlayerModalOpen.collectAsStateWithLifecycle()
             val embeddedServerState by EmbeddedJioTvGoService.state.collectAsStateWithLifecycle()
-            val embeddedServerLog by EmbeddedJioTvGoService.logTail.collectAsStateWithLifecycle()
             val classicListState = rememberLazyListState()
             val omniGridState = rememberLazyGridState()
             val guideListState = rememberLazyListState()
@@ -320,6 +319,7 @@ class MainActivity : ComponentActivity() {
                                         com.omnijtv.app.core.model.ChannelWithEpg(it)
                                     }
                                 },
+                                masterChannels = homeState.allChannels,
                                 playbackState = playbackState,
                                 preferences = preferences,
                                 crossLanguageBadge = crossLanguageBadge,
@@ -365,7 +365,6 @@ class MainActivity : ComponentActivity() {
                                     isSourceBusy = isSourceBusy,
                                     isEpgSyncing = isEpgSyncing,
                                     embeddedServerState = embeddedServerState,
-                                    embeddedServerLog = embeddedServerLog,
                                     onStartEmbeddedServer = { EmbeddedJioTvGoService.start(this@MainActivity) },
                                     onStopEmbeddedServer = { EmbeddedJioTvGoService.stop(this@MainActivity) },
                                     onDismissStatus = viewModel::clearStatusMessage,

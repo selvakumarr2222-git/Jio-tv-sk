@@ -1,5 +1,6 @@
 package com.omnijtv.app.data.remote
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -91,13 +92,14 @@ object JioTvGoClient {
     suspend fun fetchUrlText(rawUrl: String): ApiResult<String> = withContext(Dispatchers.IO) {
         val normalized = normalizeServerUrl(rawUrl)
         if (normalized.isEmpty()) return@withContext ApiResult.Error("Please enter a valid M3U playlist URL.")
+        val isLocal = normalized.contains("127.0.0.1") || normalized.contains("localhost")
 
         var connection: HttpURLConnection? = null
         try {
             connection = (URL(normalized).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 20_000
+                connectTimeout = if (isLocal) 3_000 else 10_000
+                readTimeout = if (isLocal) 12_000 else 20_000
                 instanceFollowRedirects = true
                 setRequestProperty("Accept", "*/*")
             }
@@ -109,6 +111,8 @@ object JioTvGoClient {
             } else {
                 ApiResult.Error("Server returned HTTP $code. ${body.take(160)}")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ApiResult.Error(e.message ?: "Could not connect to $normalized")
         } finally {
@@ -117,12 +121,13 @@ object JioTvGoClient {
     }
 
     private fun executePost(endpoint: String, jsonBody: String): ApiResult<String> {
+        val isLocal = endpoint.contains("127.0.0.1") || endpoint.contains("localhost")
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 12_000
+                connectTimeout = if (isLocal) 3_000 else 12_000
                 readTimeout = 25_000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
@@ -139,6 +144,8 @@ object JioTvGoClient {
             } else {
                 ApiResult.Error("HTTP $code: ${body.take(180).ifBlank { "Request rejected by server" }}")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ApiResult.Error(
                 "Could not reach JioTV Go server (${e.javaClass.simpleName}: ${e.message ?: "check URL & Wi-Fi"})."

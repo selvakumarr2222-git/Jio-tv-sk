@@ -204,8 +204,13 @@ class OmniPlayerManager(private val context: Context) {
     }
 
     fun updatePreferences(preferences: UserPreferences) {
-        val needsRebuild = (preferences.bufferProfile != currentPreferences.bufferProfile) ||
-            (preferences.preferHardwareDecoding != currentPreferences.preferHardwareDecoding)
+        val prev = currentPreferences
+        val needsRebuild = (preferences.bufferProfile != prev.bufferProfile) ||
+            (preferences.preferHardwareDecoding != prev.preferHardwareDecoding)
+        val trackPrefsChanged = (preferences.defaultQuality != prev.defaultQuality) ||
+            (preferences.audioPriorityOrder != prev.audioPriorityOrder)
+        val audioFxChanged = (preferences.voiceEnhancementEnabled != prev.voiceEnhancementEnabled) ||
+            (preferences.volumeLevellingEnabled != prev.volumeLevellingEnabled)
 
         currentPreferences = preferences
         val player = exoPlayer ?: return
@@ -221,16 +226,20 @@ class OmniPlayerManager(private val context: Context) {
             return
         }
 
-        val effectiveQuality = _playbackState.value.activeQualityOverride ?: preferences.defaultQuality
-        player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
-            base = player.trackSelectionParameters,
-            quality = effectiveQuality,
-            audioPriorityOrder = preferences.audioPriorityOrder
-        )
-        audioEnhancer.updateSettings(
-            voiceBoost = preferences.voiceEnhancementEnabled,
-            volumeLevelling = preferences.volumeLevellingEnabled
-        )
+        if (trackPrefsChanged) {
+            val effectiveQuality = _playbackState.value.activeQualityOverride ?: preferences.defaultQuality
+            player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
+                base = player.trackSelectionParameters,
+                quality = effectiveQuality,
+                audioPriorityOrder = preferences.audioPriorityOrder
+            )
+        }
+        if (audioFxChanged) {
+            audioEnhancer.updateSettings(
+                voiceBoost = preferences.voiceEnhancementEnabled,
+                volumeLevelling = preferences.volumeLevellingEnabled
+            )
+        }
     }
 
     fun playChannel(channel: Channel, preferences: UserPreferences) {
@@ -566,7 +575,7 @@ class OmniPlayerManager(private val context: Context) {
                     "Trying Widevine L3 mode..."
                 }
                 channel != null && isMpdChannel && !useHlsFallback &&
-                    (isHttpServerFailure || isDrmError || attempt >= 1) &&
+                    (isHttpServerFailure || isDrmError || attempt >= 2) &&
                     buildHlsFallbackUrl(channel.streamUrl) != null -> {
                     useHlsFallback = true
                     "Trying HLS fallback..."

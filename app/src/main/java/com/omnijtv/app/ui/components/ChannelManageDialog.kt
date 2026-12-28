@@ -368,6 +368,7 @@ private fun MainManageView(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(OmniColors.SurfaceElevated)
+                    .tvFocusRing()
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -419,6 +420,7 @@ private fun MainManageView(
                         Button(
                             onClick = onOpenEditNumber,
                             shape = RoundedCornerShape(50),
+                            modifier = Modifier.tvFocusRing(borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold
@@ -444,7 +446,9 @@ private fun MainManageView(
                     if (isCustomNumber) {
                         OutlinedButton(
                             onClick = onResetChannelNumber,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusRing(shape = RoundedCornerShape(12.dp)),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
@@ -472,7 +476,8 @@ private fun MainManageView(
             onClick = onToggleMyList,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .height(48.dp)
+                .tvFocusRing(shape = RoundedCornerShape(16.dp)),
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(
                 1.5.dp,
@@ -487,12 +492,13 @@ private fun MainManageView(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (isInMyList) "Saved in My List (Tap to Remove)" else "Add to My List (Custom Category)",
+                text = if (isInMyList) "Saved in My List" else "Add to My List",
                 color = if (isInMyList) OmniColors.PrimaryGold else OmniColors.TextPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = scaledSp(13.5f),
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -559,7 +565,8 @@ private fun MainManageView(
                         onClick = onOpenJumpPosition,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
+                            .height(44.dp)
+                            .tvFocusRing(shape = RoundedCornerShape(12.dp)),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, OmniColors.PrimaryGold.copy(alpha = 0.55f))
                     ) {
@@ -591,7 +598,9 @@ private fun MainManageView(
             shape = RoundedCornerShape(16.dp),
             color = OmniColors.DangerRed.copy(alpha = 0.12f),
             border = BorderStroke(1.dp, OmniColors.DangerRed.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocusRing(shape = RoundedCornerShape(16.dp), borderColor = OmniColors.DangerRed)
         ) {
             Row(
                 modifier = Modifier
@@ -641,7 +650,9 @@ private fun CompactMoveButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(44.dp),
+        modifier = modifier
+            .height(44.dp)
+            .tvFocusRing(shape = RoundedCornerShape(12.dp)),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
             1.dp,
@@ -789,7 +800,9 @@ private fun BuiltInKeypadView(
                     ) {
                         Button(
                             onClick = { onSwapWithConflict(conflictChannel) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusRing(borderColor = Color.White),
                             shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
@@ -813,7 +826,9 @@ private fun BuiltInKeypadView(
                         }
                         OutlinedButton(
                             onClick = { onUseFreeNumber(suggestedFreeNumber) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusRing(),
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
                         ) {
@@ -822,7 +837,8 @@ private fun BuiltInKeypadView(
                                 color = OmniColors.PrimaryGold,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -859,7 +875,8 @@ private fun BuiltInKeypadView(
                 onClick = onClear,
                 modifier = Modifier
                     .weight(1f)
-                    .height(50.dp),
+                    .height(50.dp)
+                    .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
             ) {
@@ -882,7 +899,8 @@ private fun BuiltInKeypadView(
                 onClick = onBackspace,
                 modifier = Modifier
                     .weight(1f)
-                    .height(50.dp),
+                    .height(50.dp)
+                    .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
             ) {
@@ -901,7 +919,8 @@ private fun BuiltInKeypadView(
             enabled = digits.isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp),
+                .height(50.dp)
+                .tvFocusRing(borderColor = Color.White),
             shape = RoundedCornerShape(50),
             colors = ButtonDefaults.buttonColors(
                 containerColor = OmniColors.PrimaryGold,

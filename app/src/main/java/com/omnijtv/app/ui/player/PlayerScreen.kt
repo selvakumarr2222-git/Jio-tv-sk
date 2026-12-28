@@ -120,6 +120,7 @@ import com.omnijtv.app.ui.components.EpgProgramSummary
 import com.omnijtv.app.ui.components.FocusableCard
 import com.omnijtv.app.ui.components.ManageSheetMode
 import com.omnijtv.app.ui.components.QualityBadgePill
+import com.omnijtv.app.ui.components.tvFocusRing
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -143,6 +144,7 @@ fun PlayerScreen(
     exoPlayer: ExoPlayer,
     activeChannelWithEpg: ChannelWithEpg?,
     allChannels: List<ChannelWithEpg>,
+    masterChannels: List<Channel> = emptyList(),
     playbackState: PlaybackUiState,
     preferences: UserPreferences,
     crossLanguageBadge: AppLanguage?,
@@ -205,10 +207,21 @@ fun PlayerScreen(
 
     var dragAccumulator by remember { mutableStateOf(0f) }
     val playPauseFocus = remember { FocusRequester() }
+    val retryFocus = remember { FocusRequester() }
 
     LaunchedEffect(hudVisible, quickChannelDrawerOpen, activeDrawer) {
         if (hudVisible && !quickChannelDrawerOpen && activeDrawer == PlayerDrawerPanel.NONE && isLandscape) {
+            withFrameNanos { }
+            withFrameNanos { }
             runCatching { playPauseFocus.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(playbackState.errorMessage != null, quickChannelDrawerOpen, activeDrawer) {
+        if (playbackState.errorMessage != null && !quickChannelDrawerOpen && activeDrawer == PlayerDrawerPanel.NONE && !editNumberDialogOpen) {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { retryFocus.requestFocus() }
         }
     }
 
@@ -278,7 +291,7 @@ fun PlayerScreen(
             }
         }
 
-        // Friendly Error / Reconnect Card
+        // Friendly Error / Reconnect Card (focusable on TV remote)
         if (playbackState.errorMessage != null) {
             Surface(
                 modifier = Modifier
@@ -304,6 +317,9 @@ fun PlayerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = onRetry,
+                            modifier = Modifier
+                                .focusRequester(retryFocus)
+                                .tvFocusRing(borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold
@@ -315,6 +331,7 @@ fun PlayerScreen(
                         }
                         OutlinedButton(
                             onClick = { onStepChannel(1) },
+                            modifier = Modifier.tvFocusRing(),
                             border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
                         ) {
                             Text("Next Channel", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
@@ -442,7 +459,9 @@ fun PlayerScreen(
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(40.dp)
+                            modifier = Modifier
+                                .height(40.dp)
+                                .tvFocusRing(onFocusedChanged = { if (it) onKeepHudAlive() })
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Guide", modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(5.dp))
@@ -1288,7 +1307,7 @@ fun PlayerScreen(
         if (editNumberDialogOpen && channel != null) {
             ChannelManageDialog(
                 channel = channel,
-                allChannels = allChannels.map { it.channel },
+                allChannels = masterChannels.ifEmpty { allChannels.map { it.channel } },
                 isCustomNumber = preferences.customChannelNumbers.containsKey(channel.id),
                 isInMyList = channel.id in preferences.customCategoryChannelIds,
                 currentPosition = 1,
@@ -1352,14 +1371,11 @@ private fun TvFocusCircleButton(
             }
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else {
-                    false
-                }
+                val isCenter = ev.key == Key.DirectionCenter ||
+                    ev.key == Key.Enter ||
+                    ev.key == Key.NumPadEnter
+                // Swallow key repeats and let clickable handle single press-and-release cleanly
+                isCenter && ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount > 0
             }
             .clickable(onClick = onClick)
     ) {

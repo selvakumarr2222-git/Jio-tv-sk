@@ -27,10 +27,14 @@ class ChannelRepository(
     fun observeAllChannels(): Flow<List<Channel>> =
         channelDao.observeAllChannels().map { list -> list.map { it.toDomain() } }
 
-    fun observeAllEpg(): Flow<Map<String, List<EpgProgram>>> =
-        epgDao.observeAllEpg().map { list ->
+    fun observeAllEpg(): Flow<Map<String, List<EpgProgram>>> {
+        val now = System.currentTimeMillis()
+        val minEndMs = now - 2 * 60 * 60 * 1000L
+        val maxStartMs = now + 36 * 60 * 60 * 1000L
+        return epgDao.observeEpgWindow(minEndMs, maxStartMs).map { list ->
             list.map { it.toDomain() }.groupBy { it.channelId }
         }
+    }
 
     /**
      * Populates Room on first run or refreshes EPG windows if stale while keeping startup instant.
@@ -46,8 +50,7 @@ class ChannelRepository(
 
     suspend fun replaceAllEpg(programs: List<EpgProgram>) = withContext(Dispatchers.IO) {
         if (programs.isNotEmpty()) {
-            epgDao.clearAll()
-            epgDao.upsertAll(programs.map { EpgEntity.fromDomain(it) })
+            epgDao.replaceAllEpg(programs.map { EpgEntity.fromDomain(it) })
         }
     }
 
@@ -79,8 +82,7 @@ class ChannelRepository(
             existingFavorites = favorites
         )
         if (parsed.isNotEmpty()) {
-            channelDao.clearPrimaryChannels()
-            channelDao.upsertAll(parsed.map { ChannelEntity.fromDomain(it) })
+            channelDao.replacePrimaryChannels(parsed.map { ChannelEntity.fromDomain(it) })
         }
         parsed.size
     }
@@ -115,8 +117,7 @@ class ChannelRepository(
             cleanDisplayNames = true
         )
         if (parsed.isNotEmpty()) {
-            channelDao.clearIptvOrgChannels()
-            channelDao.upsertAll(parsed.map { ChannelEntity.fromDomain(it) })
+            channelDao.replaceIptvOrgChannels(parsed.map { ChannelEntity.fromDomain(it) })
         }
         parsed.size
     }
@@ -128,14 +129,13 @@ class ChannelRepository(
     suspend fun resetToBundledCatalog(keepIptvOrg: Boolean = true) = withContext(Dispatchers.IO) {
         val favorites = channelDao.getFavoriteIds().toSet()
         val seedChannels = seedDataLoader.loadSeedChannels(mapper, favorites)
+        val entities = seedChannels.map { ChannelEntity.fromDomain(it) }
         if (keepIptvOrg) {
-            channelDao.clearPrimaryChannels()
+            channelDao.replacePrimaryChannels(entities)
         } else {
-            channelDao.clearAll()
+            channelDao.replaceAllChannels(entities)
         }
-        channelDao.upsertAll(seedChannels.map { ChannelEntity.fromDomain(it) })
         val seedEpg = seedDataLoader.loadSeedEpg()
-        epgDao.clearAll()
-        epgDao.upsertAll(seedEpg.map { EpgEntity.fromDomain(it) })
+        epgDao.replaceAllEpg(seedEpg.map { EpgEntity.fromDomain(it) })
     }
 }

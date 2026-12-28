@@ -63,6 +63,7 @@ import com.omnijtv.app.ui.components.AppNavigationDock
 import com.omnijtv.app.ui.components.AppNavigationRail
 import com.omnijtv.app.ui.components.ChannelManageDialog
 import com.omnijtv.app.ui.components.DockTab
+import com.omnijtv.app.ui.components.tvFocusRing
 import com.omnijtv.app.ui.theme.LocalIsTablet
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -155,7 +156,10 @@ fun HomeScreen(
                                     fontSize = scaledSp(21f)
                                 )
                                 if (activeTab == DockTab.LIVE_TV) {
-                                    IconButton(onClick = onToggleUiMode) {
+                                    IconButton(
+                                        onClick = onToggleUiMode,
+                                        modifier = Modifier.tvFocusRing()
+                                    ) {
                                         Icon(
                                             imageVector = if (preferences.uiMode == UiMode.OMNI) {
                                                 Icons.Rounded.ViewList
@@ -209,6 +213,7 @@ fun HomeScreen(
                                                 selected = selected,
                                                 onClick = { onSelectCategory(category) },
                                                 shape = RoundedCornerShape(50),
+                                                modifier = Modifier.tvFocusRing(),
                                                 label = {
                                                     Text(
                                                         text = "${category.label} ($count)",
@@ -232,7 +237,10 @@ fun HomeScreen(
                                 Spacer(Modifier.weight(1f))
                             }
                             if (!isCompactPhone && activeTab == DockTab.LIVE_TV) {
-                                IconButton(onClick = onToggleUiMode) {
+                                IconButton(
+                                    onClick = onToggleUiMode,
+                                    modifier = Modifier.tvFocusRing()
+                                ) {
                                     Icon(
                                         imageVector = if (preferences.uiMode == UiMode.OMNI) {
                                             Icons.Rounded.ViewList
@@ -274,6 +282,7 @@ fun HomeScreen(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tvFocusRing(shape = RoundedCornerShape(12.dp), borderColor = accentColor)
                                     .clickable(
                                         onClick = if (embeddedServerState is EmbeddedServerState.Error) {
                                             onOpenSettings
@@ -365,6 +374,7 @@ fun HomeScreen(
                                         Button(
                                             onClick = { onChangeLanguage(AppLanguage.ALL) },
                                             shape = RoundedCornerShape(50),
+                                            modifier = Modifier.tvFocusRing(),
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = OmniColors.PrimaryGold,
                                                 contentColor = OmniColors.OnPrimaryGold
@@ -456,7 +466,9 @@ private fun LanguageDropdownPill(
             shape = RoundedCornerShape(50),
             border = BorderStroke(1.dp, OmniColors.PrimaryGold.copy(alpha = 0.65f)),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-            modifier = Modifier.height(38.dp)
+            modifier = Modifier
+                .height(38.dp)
+                .tvFocusRing()
         ) {
             Icon(
                 imageVector = Icons.Rounded.Language,

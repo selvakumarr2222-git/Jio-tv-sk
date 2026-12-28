@@ -2,6 +2,7 @@ package com.omnijtv.app.data.remote
 
 import android.util.Xml
 import com.omnijtv.app.core.model.EpgProgram
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -27,8 +28,16 @@ object EpgSyncManager {
      * or `/live/mpd/143`) so even aliased channels (`jtv_sun_tv_hd`) resolve accurate EPG.
      */
     fun extractJioChannelId(channelId: String, streamUrl: String = ""): String {
+        if (channelId.startsWith("iptvorg_")) return ""
         val fromUrl = liveIdRegex.find(streamUrl)?.groupValues?.getOrNull(1)
         if (!fromUrl.isNullOrBlank()) return fromUrl
+        if (streamUrl.isNotBlank() &&
+            !streamUrl.contains("127.0.0.1") &&
+            !streamUrl.contains("localhost") &&
+            !streamUrl.contains("/live/", ignoreCase = true)
+        ) {
+            return ""
+        }
         return channelId.filter { it.isDigit() }
     }
 
@@ -39,12 +48,13 @@ object EpgSyncManager {
     ): ApiResult<List<EpgProgram>> = withContext(Dispatchers.IO) {
         val base = JioTvGoClient.normalizeServerUrl(serverUrl)
         if (base.isEmpty()) return@withContext ApiResult.Error("Server URL not configured.")
+        val isLocal = base.contains("127.0.0.1") || base.contains("localhost")
 
         var conn: HttpURLConnection? = null
         try {
             conn = (URL("$base/epg.xml.gz").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 10_000
+                connectTimeout = if (isLocal) 3_000 else 10_000
                 readTimeout = 30_000
                 instanceFollowRedirects = true
             }
@@ -58,6 +68,8 @@ object EpgSyncManager {
                 }
             }
             ApiResult.Success(programs)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ApiResult.Error("EPG sync failed: ${e.message ?: e.javaClass.simpleName}")
         } finally {
@@ -203,7 +215,12 @@ object EpgSyncManager {
         noTz: SimpleDateFormat
     ): Long {
         if (raw.isBlank()) return 0L
-        return runCatching { withTz.parse(raw)?.time ?: 0L }
-            .getOrElse { runCatching { noTz.parse(raw.take(14))?.time ?: 0L }.getOrDefault(0L) }
+        val trimmed = raw.trim()
+        // Check length/space so timestamps without timezone don't throw tens of thousands of ParseExceptions
+        return if (trimmed.length >= 19 && trimmed[14] == ' ') {
+            runCatching { withTz.parse(trimmed)?.time ?: 0L }.getOrDefault(0L)
+        } else {
+            runCatching { noTz.parse(trimmed.take(14))?.time ?: 0L }.getOrDefault(0L)
+        }
     }
 }

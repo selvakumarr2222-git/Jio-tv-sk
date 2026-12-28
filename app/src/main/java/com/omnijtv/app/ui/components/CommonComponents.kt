@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
@@ -42,6 +43,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +62,39 @@ import com.omnijtv.app.ui.theme.scaledSp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/**
+ * Adds a high-contrast TV remote focus border + subtle scale to standard Material buttons,
+ * chips, and icon buttons without interfering with click/key handling.
+ */
+@Composable
+fun Modifier.tvFocusRing(
+    shape: Shape = RoundedCornerShape(50),
+    borderColor: Color = OmniColors.PrimaryGold,
+    borderWidth: Dp = 2.5.dp,
+    focusedScale: Float = 1.04f,
+    onFocusedChanged: ((Boolean) -> Unit)? = null
+): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) focusedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+        label = "tvFocusRingScale"
+    )
+    return this
+        .zIndex(if (focused) 2f else 0f)
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .onFocusChanged {
+            focused = it.isFocused
+            onFocusedChanged?.invoke(it.isFocused)
+        }
+        .then(
+            if (focused) Modifier.border(borderWidth, borderColor, shape) else Modifier
+        )
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -113,28 +148,31 @@ fun FocusableCard(
                 val isCenter = ev.key == Key.DirectionCenter ||
                     ev.key == Key.Enter ||
                     ev.key == Key.NumPadEnter
-                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Menu && onLongClick != null) {
-                    onLongClick()
-                    true
-                } else if (isCenter && onLongClick != null) {
-                    val repeat = ev.nativeKeyEvent.repeatCount
-                    if (ev.type == KeyEventType.KeyDown && repeat >= 2 && !longPressConsumed) {
-                        longPressConsumed = true
-                        onLongClick()
+                val repeat = ev.nativeKeyEvent.repeatCount
+                when {
+                    ev.type == KeyEventType.KeyDown && ev.key == Key.Menu && onLongClick != null -> {
+                        if (repeat == 0) onLongClick()
                         true
-                    } else if (ev.type == KeyEventType.KeyUp && longPressConsumed) {
-                        longPressConsumed = false
-                        true
-                    } else if (ev.type == KeyEventType.KeyDown && repeat > 0) {
-                        true
-                    } else {
-                        false
                     }
-                } else if (ev.type == KeyEventType.KeyDown && isCenter && onLongClick == null) {
-                    onClick()
-                    true
-                } else {
-                    false
+                    isCenter && onLongClick != null -> {
+                        if (ev.type == KeyEventType.KeyDown && repeat >= 2 && !longPressConsumed) {
+                            longPressConsumed = true
+                            onLongClick()
+                            true
+                        } else if (ev.type == KeyEventType.KeyUp && longPressConsumed) {
+                            longPressConsumed = false
+                            true
+                        } else if (ev.type == KeyEventType.KeyDown && repeat > 0) {
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    // When onLongClick == null, swallow repeated KeyDown events and let
+                    // combinedClickable handle the single clean press-and-release click
+                    // (prevents double-digit / repeat entry on TV remotes).
+                    isCenter && ev.type == KeyEventType.KeyDown && repeat > 0 -> true
+                    else -> false
                 }
             }
             .combinedClickable(
@@ -156,6 +194,10 @@ fun ChannelLogoBox(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val decodePx = remember(size, density.density) {
+        with(density) { size.roundToPx() }.coerceIn(96, 320)
+    }
     val initials = remember(channel.name) {
         channel.name
             .split(" ")
@@ -176,10 +218,10 @@ fun ChannelLogoBox(
         contentAlignment = Alignment.Center
     ) {
         if (channel.logoUrl.isNotBlank()) {
-            val request = remember(channel.logoUrl) {
+            val request = remember(channel.logoUrl, decodePx) {
                 ImageRequest.Builder(context)
                     .data(channel.logoUrl)
-                    .size(144)
+                    .size(decodePx)
                     .crossfade(false)
                     .build()
             }

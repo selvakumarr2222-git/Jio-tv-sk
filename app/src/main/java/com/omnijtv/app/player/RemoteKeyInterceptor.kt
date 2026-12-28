@@ -37,12 +37,27 @@ object RemoteKeyInterceptor {
         isPlayerFullscreen: Boolean,
         hasActiveDialerDigits: Boolean,
         isTextInputFocused: Boolean = false,
-        isPlayerHudVisible: Boolean = false
+        isPlayerHudVisible: Boolean = false,
+        repeatCount: Int = 0
     ): RemoteAction {
         if (action != KeyEvent.ACTION_DOWN) return RemoteAction.None
 
         // Never intercept digits/keys while the user is typing into a text field (phone number, OTP, search, URL)
         if (isTextInputFocused) return RemoteAction.None
+
+        val isRepeat = repeatCount > 0
+
+        // Allow seeking to repeat while holding RW/FF
+        if (isPlayerFullscreen && keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
+            return RemoteAction.SeekBy(-10_000L)
+        }
+        if (isPlayerFullscreen && keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+            return RemoteAction.SeekBy(10_000L)
+        }
+
+        // Suppress hardware key repeats for digits, channel steps, and toggle actions so a single
+        // slightly-long remote press never enters double digits or toggles twice.
+        if (isRepeat) return RemoteAction.None
 
         // 1. Global numeric input (works both while browsing and during fullscreen playback)
         val digit = keyCodeToDigit(keyCode)
@@ -70,12 +85,6 @@ object RemoteKeyInterceptor {
         }
         if (keyCode == KeyEvent.KEYCODE_VOICE_ASSIST) {
             return RemoteAction.OpenVoiceSearch
-        }
-        if (isPlayerFullscreen && keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
-            return RemoteAction.SeekBy(-10_000L)
-        }
-        if (isPlayerFullscreen && keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
-            return RemoteAction.SeekBy(10_000L)
         }
         if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_PAGE_UP) {
             if (dpadMode == RemoteDpadMode.CHANNEL_BUTTONS_ONLY || dpadMode == RemoteDpadMode.BOTH) {

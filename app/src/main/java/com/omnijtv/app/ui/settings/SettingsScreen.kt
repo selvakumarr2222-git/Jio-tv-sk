@@ -71,9 +71,11 @@ import com.omnijtv.app.core.model.VideoQuality
 import com.omnijtv.app.player.AudioFxStatus
 import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.server.EmbeddedServerState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.omnijtv.app.ui.components.ChannelLogoBox
 import com.omnijtv.app.ui.components.ChannelNumberPill
 import com.omnijtv.app.ui.components.FocusableCard
+import com.omnijtv.app.ui.components.tvFocusRing
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
@@ -91,7 +93,7 @@ fun SettingsScreen(
     isSourceBusy: Boolean,
     isEpgSyncing: Boolean = false,
     embeddedServerState: EmbeddedServerState,
-    embeddedServerLog: String,
+    embeddedServerLog: String? = null,
     onStartEmbeddedServer: () -> Unit,
     onStopEmbeddedServer: () -> Unit,
     onDismissStatus: () -> Unit,
@@ -167,7 +169,10 @@ fun SettingsScreen(
                     .padding(horizontal = if (isTv) 32.dp else 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.tvFocusRing()
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
@@ -217,7 +222,9 @@ fun SettingsScreen(
                         onClick = onDismissStatus,
                         shape = RoundedCornerShape(50),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier
+                            .height(34.dp)
+                            .tvFocusRing()
                     ) {
                         Text("OK", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold)
                     }
@@ -291,7 +298,9 @@ fun SettingsScreen(
                                 },
                                 shape = RoundedCornerShape(50),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(34.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .tvFocusRing(),
                                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                             ) {
                                 Text(
@@ -306,7 +315,9 @@ fun SettingsScreen(
                                     onClick = onStopEmbeddedServer,
                                     shape = RoundedCornerShape(50),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(34.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .tvFocusRing(borderColor = OmniColors.DangerRed),
                                     border = BorderStroke(1.dp, OmniColors.DangerRed.copy(alpha = 0.7f))
                                 ) {
                                     Text("Stop", color = OmniColors.DangerRed, fontSize = scaledSp(12f))
@@ -315,14 +326,18 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (embeddedServerState is EmbeddedServerState.Error && embeddedServerLog.isNotBlank()) {
-                        Text(
-                            text = embeddedServerLog.lines().lastOrNull { it.isNotBlank() }.orEmpty(),
-                            color = OmniColors.DangerRed,
-                            fontSize = scaledSp(11.5f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (embeddedServerState is EmbeddedServerState.Error) {
+                        val liveLog by EmbeddedJioTvGoService.logTail.collectAsStateWithLifecycle()
+                        val effectiveLog = embeddedServerLog ?: liveLog
+                        if (effectiveLog.isNotBlank()) {
+                            Text(
+                                text = effectiveLog.lines().lastOrNull { it.isNotBlank() }.orEmpty(),
+                                color = OmniColors.DangerRed,
+                                fontSize = scaledSp(11.5f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     FlowRow(
@@ -610,7 +625,9 @@ fun SettingsScreen(
                                 onClick = { onSetMaxRetryCount(preferences.maxRetryCount - 1) },
                                 shape = RoundedCornerShape(50),
                                 contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .tvFocusRing(),
                                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                             ) {
                                 Text("−", fontWeight = FontWeight.ExtraBold, color = OmniColors.TextPrimary)
@@ -625,7 +642,9 @@ fun SettingsScreen(
                                 onClick = { onSetMaxRetryCount(preferences.maxRetryCount + 1) },
                                 shape = RoundedCornerShape(50),
                                 contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .tvFocusRing(),
                                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                             ) {
                                 Text("+", fontWeight = FontWeight.ExtraBold, color = OmniColors.TextPrimary)
@@ -716,7 +735,9 @@ fun SettingsScreen(
                                 contentColor = OmniColors.OnPrimaryGold
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier.height(36.dp)
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing(borderColor = Color.White)
                         ) {
                             Text("Remove Channels", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
                         }
@@ -724,6 +745,7 @@ fun SettingsScreen(
                             onClick = onSyncIptvOrgTamil,
                             enabled = !isSourceBusy,
                             shape = RoundedCornerShape(50),
+                            modifier = Modifier.tvFocusRing(),
                             border = BorderStroke(1.dp, OmniColors.PrimaryGold)
                         ) {
                             Text("Update IPTV-org Tamil", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
@@ -731,6 +753,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { showM3uDialog = true },
                             shape = RoundedCornerShape(50),
+                            modifier = Modifier.tvFocusRing(),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
                             Text("Paste M3U", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
@@ -738,6 +761,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = onResetCatalog,
                             shape = RoundedCornerShape(50),
+                            modifier = Modifier.tvFocusRing(),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
                             Text("Restore Demo", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
@@ -746,6 +770,7 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = onResetCustomOrder,
                                 shape = RoundedCornerShape(50),
+                                modifier = Modifier.tvFocusRing(),
                                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                             ) {
                                 Text("Reset Order", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
@@ -755,6 +780,7 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = onResetAllCustomNumbers,
                                 shape = RoundedCornerShape(50),
+                                modifier = Modifier.tvFocusRing(),
                                 border = BorderStroke(1.dp, OmniColors.PrimaryGold)
                             ) {
                                 Text(
@@ -784,7 +810,9 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(50),
                                 border = BorderStroke(1.dp, OmniColors.PrimaryGold),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(32.dp)
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .tvFocusRing()
                             ) {
                                 Text("Restore All", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12f))
                             }
@@ -810,7 +838,9 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(50),
                                 border = BorderStroke(1.dp, OmniColors.BorderSubtle),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(32.dp)
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .tvFocusRing()
                             ) {
                                 Text("Restore", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12f))
                             }
@@ -833,7 +863,9 @@ fun SettingsScreen(
                                 contentColor = OmniColors.OnPrimaryGold
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier.height(36.dp)
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing(borderColor = Color.White)
                         ) {
                             Text("Save File", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
                         }
@@ -842,7 +874,9 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, OmniColors.PrimaryGold),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp)
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing()
                         ) {
                             Text("Share", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
                         }
@@ -851,7 +885,9 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp)
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing()
                         ) {
                             Text("Import File", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
                         }
@@ -860,7 +896,9 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp)
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing()
                         ) {
                             Text("Paste JSON", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
                         }
@@ -1228,7 +1266,7 @@ private fun CompactToggleRow(
             Spacer(Modifier.width(10.dp))
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = null,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = OmniColors.OnPrimaryGold,
                     checkedTrackColor = OmniColors.PrimaryGold

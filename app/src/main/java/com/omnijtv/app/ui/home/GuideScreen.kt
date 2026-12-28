@@ -3,6 +3,7 @@ package com.omnijtv.app.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,12 +41,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +63,7 @@ import com.omnijtv.app.ui.components.ChannelLogoBox
 import com.omnijtv.app.ui.components.ChannelNumberPill
 import com.omnijtv.app.ui.components.FocusableCard
 import com.omnijtv.app.ui.components.QualityBadgePill
+import com.omnijtv.app.ui.components.tvFocusRing
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledDp
@@ -92,6 +96,14 @@ fun GuideScreen(
     val isTv = LocalIsTv.current
     val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     var fullScheduleChannelId by remember { mutableStateOf<String?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     val selectedFullScheduleItem = remember(fullScheduleChannelId, channels) {
         fullScheduleChannelId?.let { id -> channels.firstOrNull { it.channel.id == id } }
@@ -137,6 +149,7 @@ fun GuideScreen(
                 onClick = onRefreshEpg,
                 enabled = !isEpgSyncing,
                 shape = RoundedCornerShape(50),
+                modifier = Modifier.tvFocusRing(borderColor = Color.White),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = OmniColors.PrimaryGold,
                     contentColor = OmniColors.OnPrimaryGold
@@ -196,7 +209,6 @@ fun GuideScreen(
                 items(channels, key = { it.channel.id }) { item ->
                     val channel = item.channel
                     val isActive = channel.id == activeChannelId
-                    val nowMs = System.currentTimeMillis()
                     val upcomingList = remember(item.dayPrograms, nowMs) {
                         item.dayPrograms
                             .filter { it.startTimeMs > nowMs }
@@ -280,7 +292,9 @@ fun GuideScreen(
                                             shape = RoundedCornerShape(50),
                                             border = BorderStroke(1.dp, OmniColors.PrimaryGold.copy(alpha = 0.7f)),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            modifier = Modifier.height(32.dp)
+                                            modifier = Modifier
+                                                .height(32.dp)
+                                                .tvFocusRing()
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Schedule,
@@ -524,7 +538,10 @@ private fun FullDayGuideDialog(
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusRing()
+                    ) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = OmniColors.TextPrimary)
                     }
                 }
@@ -549,7 +566,9 @@ private fun FullDayGuideDialog(
                                     contentColor = if (selected) OmniColors.OnPrimaryGold else OmniColors.TextPrimary
                                 ),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                modifier = Modifier.height(38.dp)
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .tvFocusRing(borderColor = if (selected) Color.White else OmniColors.PrimaryGold)
                             ) {
                                 Text(label, fontWeight = FontWeight.Bold, fontSize = scaledSp(13f))
                             }
@@ -563,7 +582,9 @@ private fun FullDayGuideDialog(
                             contentColor = OmniColors.OnPrimaryGold
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.height(38.dp)
+                        modifier = Modifier
+                            .height(38.dp)
+                            .tvFocusRing(borderColor = Color.White)
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
@@ -610,7 +631,10 @@ private fun FullDayGuideDialog(
                                     if (isLive) 1.5.dp else 1.dp,
                                     if (isLive) OmniColors.PrimaryGold else OmniColors.BorderSubtle
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusRing(shape = RoundedCornerShape(14.dp), focusedScale = 1.015f)
+                                    .focusable()
                             ) {
                                 Column(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

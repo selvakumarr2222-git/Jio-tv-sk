@@ -234,6 +234,13 @@ class PreferencesRepository(private val context: Context) {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
 
+    suspend fun setLastAndPreviousChannelNumbers(last: Int, previous: Int?) = update {
+        it[Keys.LAST_CHANNEL_NUMBER] = last
+        if (previous != null) {
+            it[Keys.PREVIOUS_CHANNEL_NUMBER] = previous
+        }
+    }
+
     suspend fun applyBackup(payload: SettingsBackupPayload) {
         update { prefs ->
             prefs[Keys.APP_LANGUAGE] = payload.appLanguage.name

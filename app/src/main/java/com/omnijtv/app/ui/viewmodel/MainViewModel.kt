@@ -46,6 +46,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 enum class AppScreen {
     ONBOARDING,
@@ -154,13 +156,34 @@ class MainViewModel(
         )
     }.distinctUntilChanged()
 
+    private val categoryCountsFlow: StateFlow<Map<ChannelCategory, Int>> = combine(
+        allChannelsFlow,
+        filterConfigFlow
+    ) { allChannels, filterCfg ->
+        ChannelIndexEngine.computeCategoryCounts(
+            allChannels = allChannels,
+            languageFilter = filterCfg.appLanguage,
+            freeToAirOnly = filterCfg.freeToAirOnly,
+            groupLanguagesTogether = filterCfg.groupLanguagesTogether,
+            includeMultiAudio = filterCfg.includeMultiAudioInFilter,
+            hiddenChannelIds = filterCfg.hiddenChannelIds,
+            customCategoryChannelIds = filterCfg.customCategoryChannelIds
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyMap()
+        )
+
     val homeUiState: StateFlow<HomeUiState> = combine(
         allChannelsFlow,
         channelRepository.observeAllEpg(),
         filterConfigFlow,
-        selectedCategory,
-        searchQuery
-    ) { allChannels, epgMap, filterCfg, category, query ->
+        categoryCountsFlow,
+        combine(selectedCategory, searchQuery) { c, q -> c to q }
+    ) { allChannels, epgMap, filterCfg, counts, (category, query) ->
         val displayed = ChannelIndexEngine.filterChannels(
             allChannels = allChannels,
             epgByChannel = epgMap,
@@ -172,15 +195,6 @@ class MainViewModel(
             includeMultiAudio = filterCfg.includeMultiAudioInFilter,
             hiddenChannelIds = filterCfg.hiddenChannelIds,
             customChannelOrder = filterCfg.customChannelOrder,
-            customCategoryChannelIds = filterCfg.customCategoryChannelIds
-        )
-        val counts = ChannelIndexEngine.computeCategoryCounts(
-            allChannels = allChannels,
-            languageFilter = filterCfg.appLanguage,
-            freeToAirOnly = filterCfg.freeToAirOnly,
-            groupLanguagesTogether = filterCfg.groupLanguagesTogether,
-            includeMultiAudio = filterCfg.includeMultiAudioInFilter,
-            hiddenChannelIds = filterCfg.hiddenChannelIds,
             customCategoryChannelIds = filterCfg.customCategoryChannelIds
         )
         HomeUiState(
@@ -281,15 +295,18 @@ class MainViewModel(
 
     private val _isTextInputFocused = MutableStateFlow(false)
 
-    // Dedupes per-channel EPG fetches for 20 minutes so scrolling Guide stays snappy
+    // Dedupes per-channel EPG fetches for 20 minutes and caps concurrency so scrolling stays snappy
     private val channelEpgFetchTimestamps = mutableMapOf<String, Long>()
     private val inFlightChannelEpg = mutableSetOf<String>()
+    private val epgFetchSemaphore = Semaphore(4)
+    private var lastAutoRecoveryAttemptMs = 0L
 
     private var dialerTimeoutJob: Job? = null
     private var hudAutoHideJob: Job? = null
     private var infoBannerAutoHideJob: Job? = null
     private var didAttemptStartupAutoPlay = false
     private var didAttemptStartupEpgSync = false
+    private val consumedKeyCodes = mutableSetOf<Int>()
 
     init {
         viewModelScope.launch {
@@ -343,22 +360,30 @@ class MainViewModel(
 
         // Auto-recover channel list whenever the built-in server becomes Running and user is already
         // logged in but Room still only holds the small bundled demo catalog.
+        // Uses in-memory count + distinctUntilChanged + cooldown to avoid SQLite churn on every zap.
         viewModelScope.launch {
-            combine(EmbeddedJioTvGoService.state, preferences, allChannelsFlow) { server, prefs, _ ->
-                Pair(server, prefs)
-            }.collect { (server, prefs) ->
-                val primaryCount = channelRepository.countPrimaryChannels()
-                if (prefs.channelSourceType == ChannelSourceType.JIOTV_GO && primaryCount > 30) {
+            combine(
+                EmbeddedJioTvGoService.state.map { it is EmbeddedServerState.Running }.distinctUntilChanged(),
+                preferences.map { Triple(it.isJioLoggedIn, it.channelSourceType, it.jiotvGoServerUrl) }.distinctUntilChanged(),
+                allChannelsFlow.map { list -> list.count { !it.id.startsWith("iptvorg_") } }.distinctUntilChanged()
+            ) { serverRunning, prefInfo, primaryCount ->
+                Triple(serverRunning, prefInfo, primaryCount)
+            }.collect { (serverRunning, prefInfo, primaryCount) ->
+                val (isJioLoggedIn, sourceType, serverUrl) = prefInfo
+                if (sourceType == ChannelSourceType.JIOTV_GO && primaryCount > 30) {
                     _syncedChannelCount.value = primaryCount
                     _jioChannelsLoaded.value = true
                 }
-                if (server is EmbeddedServerState.Running &&
-                    prefs.isJioLoggedIn &&
+                val now = System.currentTimeMillis()
+                if (serverRunning &&
+                    isJioLoggedIn &&
                     primaryCount <= 30 &&
-                    !_isSourceBusy.value
+                    !_isSourceBusy.value &&
+                    (now - lastAutoRecoveryAttemptMs) >= 30_000L
                 ) {
+                    lastAutoRecoveryAttemptMs = now
                     syncJioTvGoPlaylist(
-                        prefs.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
+                        serverUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
                     )
                 }
             }
@@ -405,9 +430,13 @@ class MainViewModel(
     }
 
     fun navigateTo(screen: AppScreen) {
+        val previousScreen = _currentScreen.value
         _currentScreen.value = screen
         if (screen == AppScreen.HOME || screen == AppScreen.GUIDE) {
             _quickChannelDrawerOpen.value = false
+        }
+        if (screen == AppScreen.HOME && (previousScreen == AppScreen.SETTINGS || previousScreen == AppScreen.PLAYER)) {
+            _homeFocusRestoreTrigger.update { it + 1 }
         }
         if (screen == AppScreen.GUIDE && preferences.value.channelSourceType == ChannelSourceType.JIOTV_GO) {
             if (homeUiState.value.displayedChannels.none { it.currentProgram != null }) {
@@ -479,6 +508,7 @@ class MainViewModel(
 
     fun requestChannelEpg(channel: Channel, dayOffset: Int = 0) {
         if (preferences.value.channelSourceType != ChannelSourceType.JIOTV_GO) return
+        if (channel.id.startsWith("iptvorg_")) return
         val safeOffset = dayOffset.coerceIn(0, 7)
         val cacheKey = "${channel.id}_d$safeOffset"
         val now = System.currentTimeMillis()
@@ -489,25 +519,27 @@ class MainViewModel(
         val serverUrl = preferences.value.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
         viewModelScope.launch {
             try {
-                when (
-                    val res = EpgSyncManager.fetchChannelJsonEpg(
-                        serverUrl = serverUrl,
-                        channelId = channel.id,
-                        streamUrl = channel.streamUrl,
-                        dayOffset = safeOffset
-                    )
-                ) {
-                    is ApiResult.Success -> {
-                        if (res.data.isNotEmpty()) {
-                            channelRepository.upsertChannelEpg(res.data)
-                            channelEpgFetchTimestamps[cacheKey] = System.currentTimeMillis()
-                        } else {
-                            // Backoff 5 min for channels that have no published schedule
-                            channelEpgFetchTimestamps[cacheKey] = System.currentTimeMillis() - 15 * 60 * 1000L
+                epgFetchSemaphore.withPermit {
+                    when (
+                        val res = EpgSyncManager.fetchChannelJsonEpg(
+                            serverUrl = serverUrl,
+                            channelId = channel.id,
+                            streamUrl = channel.streamUrl,
+                            dayOffset = safeOffset
+                        )
+                    ) {
+                        is ApiResult.Success -> {
+                            if (res.data.isNotEmpty()) {
+                                channelRepository.upsertChannelEpg(res.data)
+                                channelEpgFetchTimestamps[cacheKey] = System.currentTimeMillis()
+                            } else {
+                                // Backoff 5 min for channels that have no published schedule
+                                channelEpgFetchTimestamps[cacheKey] = System.currentTimeMillis() - 15 * 60 * 1000L
+                            }
                         }
-                    }
-                    is ApiResult.Error -> {
-                        channelEpgFetchTimestamps[cacheKey] = System.currentTimeMillis() - 18 * 60 * 1000L
+                        is ApiResult.Error -> {
+                            channelEpgFetchTimestamps[cacheKey] = System.currentTimeMillis() - 18 * 60 * 1000L
+                        }
                     }
                 }
             } finally {
@@ -597,11 +629,11 @@ class MainViewModel(
     fun tuneToChannel(channel: Channel, openPlayer: Boolean = true) {
         val prefs = preferences.value
         val outgoing = _activeChannel.value
-        if (outgoing != null && outgoing.id != channel.id) {
+        val outgoingNumber = if (outgoing != null && outgoing.id != channel.id) {
             _previousChannel.value = outgoing
-            viewModelScope.launch {
-                preferencesRepository.setPreviousWatchedChannelNumber(outgoing.channelNumber)
-            }
+            outgoing.channelNumber
+        } else {
+            null
         }
         _activeChannel.value = channel
         _crossLanguageBadge.value = if (
@@ -628,7 +660,10 @@ class MainViewModel(
         }
 
         viewModelScope.launch {
-            preferencesRepository.setLastWatchedChannelNumber(channel.channelNumber)
+            preferencesRepository.setLastAndPreviousChannelNumbers(
+                last = channel.channelNumber,
+                previous = outgoingNumber
+            )
         }
     }
 
@@ -684,6 +719,18 @@ class MainViewModel(
             isTvOsdVisible = false,
             isTouchDialpadOpen = true
         )
+    }
+
+    fun clearDialerDigits() {
+        dialerTimeoutJob?.cancel()
+        _dialerState.update {
+            it.copy(
+                digits = "",
+                matchedChannel = null,
+                prefixMatches = emptyList(),
+                notFoundMessage = null
+            )
+        }
     }
 
     fun dismissDialer() {
@@ -777,12 +824,21 @@ class MainViewModel(
         tvKeyConsumer = consumer
     }
 
-    fun handleKeyEvent(keyCode: Int, action: Int): Boolean {
-        // Let active TV built-in keypads (Jio login mobile # / OTP) consume remote digits directly
+    fun handleKeyEvent(keyCode: Int, action: Int, repeatCount: Int = 0): Boolean {
+        if (action == KeyEvent.ACTION_UP && consumedKeyCodes.remove(keyCode)) {
+            return true
+        }
+
+        // Let active TV built-in keypads consume remote digits directly (single press only)
         if (action == KeyEvent.ACTION_DOWN) {
             val consumer = tvKeyConsumer
-            if (consumer != null && consumer(keyCode)) {
-                return true
+            if (consumer != null) {
+                if (repeatCount == 0 && consumer(keyCode)) {
+                    consumedKeyCodes.add(keyCode)
+                    return true
+                } else if (repeatCount > 0 && keyCode in consumedKeyCodes) {
+                    return true
+                }
             }
         }
 
@@ -792,12 +848,14 @@ class MainViewModel(
             screen == AppScreen.SETTINGS ||
             _isSearchDialogOpen.value ||
             _isJioLoginDialogOpen.value ||
+            _dialerState.value.isTouchDialpadOpen ||
             _isTextInputFocused.value
         ) {
             return false
         }
 
         val prefs = preferences.value
+        val hasPlaybackError = screen == AppScreen.PLAYER && playbackState.value.errorMessage != null
         val mapped = RemoteKeyInterceptor.mapKeyEvent(
             keyCode = keyCode,
             action = action,
@@ -806,10 +864,11 @@ class MainViewModel(
             isPlayerFullscreen = screen == AppScreen.PLAYER && !_quickChannelDrawerOpen.value && !_isPlayerModalOpen.value,
             hasActiveDialerDigits = _dialerState.value.digits.isNotEmpty(),
             isTextInputFocused = _isTextInputFocused.value,
-            isPlayerHudVisible = screen == AppScreen.PLAYER && (_playerHudVisible.value || _isPlayerModalOpen.value)
+            isPlayerHudVisible = screen == AppScreen.PLAYER && (_playerHudVisible.value || _isPlayerModalOpen.value || hasPlaybackError),
+            repeatCount = repeatCount
         )
 
-        return when (mapped) {
+        val handled = when (mapped) {
             RemoteAction.None -> false
             is RemoteAction.DigitPressed -> {
                 onDialerDigit(mapped.digit, fromTvRemote = true)
@@ -1065,14 +1124,12 @@ class MainViewModel(
         _statusMessage.value = "Restored all removed channels."
     }
 
-    private fun ensureFullOrderList(): MutableList<String> {
-        val currentVisibleIds = homeUiState.value.displayedChannels.map { it.channel.id }
-        val saved = preferences.value.customChannelOrder
-        val merged = mutableListOf<String>()
-        saved.forEach { if (it !in merged) merged.add(it) }
-        currentVisibleIds.forEach { if (it !in merged) merged.add(it) }
-        allChannelsFlow.value.forEach { if (it.id !in merged) merged.add(it.id) }
-        return merged
+    private fun ensureFullOrderList(): List<String> {
+        val merged = LinkedHashSet<String>()
+        merged.addAll(preferences.value.customChannelOrder)
+        homeUiState.value.displayedChannels.forEach { merged.add(it.channel.id) }
+        allChannelsFlow.value.forEach { merged.add(it.id) }
+        return merged.toList()
     }
 
     fun moveChannelByDelta(channel: Channel, delta: Int) = viewModelScope.launch {
@@ -1086,7 +1143,8 @@ class MainViewModel(
         val moved = mutableVisible.removeAt(visibleIdx)
         mutableVisible.add(targetVisibleIdx, moved)
 
-        val remaining = ensureFullOrderList().filterNot { it in mutableVisible }
+        val visibleSet = mutableVisible.toHashSet()
+        val remaining = ensureFullOrderList().filterNot { it in visibleSet }
         preferencesRepository.setCustomChannelOrder(mutableVisible + remaining)
     }
 
@@ -1102,7 +1160,8 @@ class MainViewModel(
         val moved = mutableVisible.removeAt(currentIdx)
         mutableVisible.add(targetIdx, moved)
 
-        val remaining = ensureFullOrderList().filterNot { it in mutableVisible }
+        val visibleSet = mutableVisible.toHashSet()
+        val remaining = ensureFullOrderList().filterNot { it in visibleSet }
         preferencesRepository.setCustomChannelOrder(mutableVisible + remaining)
         _statusMessage.value = "Moved \"${channel.name}\" to position #${targetIdx + 1}."
     }
@@ -1142,11 +1201,18 @@ class MainViewModel(
         val updated = preferences.value.customChannelNumbers.toMutableMap()
         updated.remove(channelId)
         preferencesRepository.setCustomChannelNumbers(updated)
+        if (_activeChannel.value?.id == channelId) {
+            rawChannelsFlow.value.firstOrNull { it.id == channelId }?.let { _activeChannel.value = it }
+        }
         _statusMessage.value = "Restored default JioTV+ channel number."
     }
 
     fun resetAllCustomChannelNumbers() = viewModelScope.launch {
         preferencesRepository.setCustomChannelNumbers(emptyMap())
+        val activeId = _activeChannel.value?.id
+        if (activeId != null) {
+            rawChannelsFlow.value.firstOrNull { it.id == activeId }?.let { _activeChannel.value = it }
+        }
         _statusMessage.value = "Reset all channels to default JioTV+ numbers."
     }
 
@@ -1163,6 +1229,7 @@ class MainViewModel(
     }
 
     fun sendJioOtp(serverUrl: String, mobileNumber: String) {
+        if (_isSourceBusy.value) return
         viewModelScope.launch {
             _isSourceBusy.value = true
             val effectiveUrl = serverUrl.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
@@ -1208,6 +1275,7 @@ class MainViewModel(
     }
 
     fun verifyJioOtpAndSync(serverUrl: String, mobileNumber: String, otp: String) {
+        if (_isSourceBusy.value) return
         viewModelScope.launch {
             _isSourceBusy.value = true
             _statusMessage.value = "Verifying OTP & loading live channels..."
@@ -1247,6 +1315,7 @@ class MainViewModel(
     }
 
     fun syncJioTvGoPlaylist(serverUrl: String) {
+        if (_isSourceBusy.value) return
         viewModelScope.launch {
             _isSourceBusy.value = true
             val effectiveUrl = serverUrl.trim().ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
@@ -1274,6 +1343,7 @@ class MainViewModel(
     }
 
     fun syncCustomM3uUrl(m3uUrl: String) {
+        if (_isSourceBusy.value) return
         viewModelScope.launch {
             _isSourceBusy.value = true
             val normalizedUrl = JioTvGoClient.normalizeServerUrl(m3uUrl)
@@ -1329,6 +1399,7 @@ class MainViewModel(
     }
 
     fun syncIptvOrgTamilLive() {
+        if (_isSourceBusy.value) return
         viewModelScope.launch {
             _isSourceBusy.value = true
             when (val res = JioTvGoClient.fetchUrlText(IPTV_ORG_TAMIL_M3U_URL)) {

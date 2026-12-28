@@ -37,12 +37,14 @@ object ChannelIndexEngine {
         """\b(tamil|telugu|hindi|english|malayalam|kannada|bengali|marathi|gujarati|punjabi|odia|assamese|bhojpuri|urdu|hd\+|hd|sd|4k|uhd|plus|\+)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val nonAlnumRegex = Regex("[^a-zA-Z0-9 ]")
+    private val whitespaceRegex = Regex("\\s+")
 
     fun normalizeGroupKey(channel: Channel): String {
         val base = channel.name
             .replace(languageTokenRegex, " ")
-            .replace(Regex("[^a-zA-Z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(nonAlnumRegex, " ")
+            .replace(whitespaceRegex, " ")
             .trim()
             .lowercase()
         return base.ifEmpty { channel.name.lowercase().trim() }
@@ -123,11 +125,14 @@ object ChannelIndexEngine {
     )
 
     private fun hasConflictingExplicitLanguage(channelName: String, target: AppLanguage): Boolean {
-        val matches = explicitLanguageRegex.findAll(channelName).toList()
-        if (matches.isEmpty()) return false
-        return matches.none { match ->
-            explicitLanguageMap[match.value.lowercase()] == target
+        var sawAny = false
+        for (match in explicitLanguageRegex.findAll(channelName)) {
+            sawAny = true
+            if (explicitLanguageMap[match.value.lowercase()] == target) {
+                return false
+            }
         }
+        return sawAny
     }
 
     fun matchesLanguage(

@@ -1,5 +1,6 @@
 package com.omnijtv.app.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnijtv.app.core.model.AppLanguage
@@ -47,6 +49,7 @@ import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.server.EmbeddedServerState
 import com.omnijtv.app.ui.components.FocusableCard
 import com.omnijtv.app.ui.components.JioOtpLoginForm
+import com.omnijtv.app.ui.components.tvFocusRing
 import com.omnijtv.app.ui.theme.LocalIsTablet
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -80,6 +83,10 @@ fun OnboardingWizardScreen(
     var selectedLanguage by remember { mutableStateOf(initialLanguage) }
     var selectedQuality by remember { mutableStateOf(initialQuality) }
     var audioPriority by remember { mutableStateOf(initialAudioPriority) }
+
+    BackHandler(enabled = step > 1) {
+        step--
+    }
 
     val isTv = LocalIsTv.current
     val isTablet = LocalIsTablet.current
@@ -297,7 +304,7 @@ fun OnboardingWizardScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
-                        itemsIndexed(VideoQuality.entries) { _, quality ->
+                        itemsIndexed(VideoQuality.entries, key = { _, q -> q.name }) { _, quality ->
                             val selected = quality == selectedQuality
                             FocusableCard(
                                 onClick = { selectedQuality = quality },
@@ -365,6 +372,7 @@ fun OnboardingWizardScreen(
                             OutlinedButton(
                                 onClick = { audioPriority = list },
                                 shape = RoundedCornerShape(50),
+                                modifier = Modifier.tvFocusRing(),
                                 border = BorderStroke(
                                     1.5.dp,
                                     if (audioPriority == list) OmniColors.PrimaryGold else OmniColors.BorderSubtle
@@ -385,7 +393,7 @@ fun OnboardingWizardScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
-                        itemsIndexed(audioPriority) { index, code ->
+                        itemsIndexed(audioPriority, key = { _, code -> code }) { index, code ->
                             val label = if (code == "orig") {
                                 "Original / Default Broadcast Audio"
                             } else {
@@ -420,6 +428,7 @@ fun OnboardingWizardScreen(
                                                 audioPriority = mutable
                                             },
                                             shape = RoundedCornerShape(50),
+                                            modifier = Modifier.tvFocusRing(borderColor = Color.White),
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = OmniColors.PrimaryGold,
                                                 contentColor = OmniColors.OnPrimaryGold
@@ -455,7 +464,9 @@ fun OnboardingWizardScreen(
             if (step > 1) {
                 OutlinedButton(
                     onClick = { step-- },
-                    modifier = Modifier.height(52.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .tvFocusRing(),
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                 ) {
@@ -471,7 +482,9 @@ fun OnboardingWizardScreen(
             } else {
                 OutlinedButton(
                     onClick = { step = 2 },
-                    modifier = Modifier.height(52.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .tvFocusRing(),
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                 ) {
@@ -496,7 +509,9 @@ fun OnboardingWizardScreen(
                     }
                 },
                 enabled = canContinue,
-                modifier = Modifier.height(52.dp),
+                modifier = Modifier
+                    .height(52.dp)
+                    .tvFocusRing(borderColor = Color.White),
                 shape = RoundedCornerShape(50),
                 border = if (!canContinue) BorderStroke(1.dp, OmniColors.BorderSubtle) else null,
                 colors = ButtonDefaults.buttonColors(

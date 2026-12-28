@@ -6,6 +6,9 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -42,6 +45,24 @@ interface ChannelDao {
 
     @Query("DELETE FROM channels")
     suspend fun clearAll()
+
+    @Transaction
+    suspend fun replacePrimaryChannels(channels: List<ChannelEntity>) {
+        clearPrimaryChannels()
+        upsertAll(channels)
+    }
+
+    @Transaction
+    suspend fun replaceIptvOrgChannels(channels: List<ChannelEntity>) {
+        clearIptvOrgChannels()
+        upsertAll(channels)
+    }
+
+    @Transaction
+    suspend fun replaceAllChannels(channels: List<ChannelEntity>) {
+        clearAll()
+        upsertAll(channels)
+    }
 }
 
 @Dao
@@ -49,19 +70,40 @@ interface EpgDao {
     @Query("SELECT * FROM epg_programs ORDER BY startTimeMs ASC")
     fun observeAllEpg(): Flow<List<EpgEntity>>
 
+    @Query(
+        "SELECT * FROM epg_programs WHERE endTimeMs >= :minEndTimeMs AND startTimeMs <= :maxStartTimeMs ORDER BY startTimeMs ASC"
+    )
+    fun observeEpgWindow(minEndTimeMs: Long, maxStartTimeMs: Long): Flow<List<EpgEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(programs: List<EpgEntity>)
 
     @Query("DELETE FROM epg_programs")
     suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAllEpg(programs: List<EpgEntity>) {
+        clearAll()
+        upsertAll(programs)
+    }
 }
 
 @Database(
     entities = [ChannelEntity::class, EpgEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class OmniJtvDatabase : RoomDatabase() {
     abstract fun channelDao(): ChannelDao
     abstract fun epgDao(): EpgDao
+
+    companion object {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_epg_programs_channelId ON epg_programs (channelId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_epg_programs_startTimeMs ON epg_programs (startTimeMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_epg_programs_endTimeMs ON epg_programs (endTimeMs)")
+            }
+        }
+    }
 }
