@@ -58,7 +58,13 @@ export function xhrRequest(opts: XhrRequestOptions): Promise<XhrResponse> {
 
     xhr.onerror = () => {
       logDiag('error', 'XHR', `Network/CORS failure: ${opts.method || 'GET'} ${opts.url}`);
-      reject(new Error(`Network or CORS error calling ${new URL(opts.url).hostname}`));
+      let host = opts.url;
+      try {
+        host = new URL(opts.url).hostname;
+      } catch {
+        // Keep raw URL string when invalid.
+      }
+      reject(new Error(`Network or CORS error calling ${host}`));
     };
 
     xhr.ontimeout = () => {

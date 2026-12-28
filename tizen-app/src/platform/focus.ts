@@ -15,11 +15,18 @@ export function getFocusableElements(root: ParentNode = document): HTMLElement[]
   return out;
 }
 
+export function clearFocusHighlight(): void {
+  const stale = document.querySelectorAll<HTMLElement>('.tv-focused');
+  for (let i = 0; i < stale.length; i += 1) {
+    stale[i].classList.remove('tv-focused');
+  }
+}
+
 export function focusElement(el: HTMLElement | null | undefined, scrollIntoView = true): void {
   if (!el) return;
-  const prev = document.querySelector<HTMLElement>('.tv-focused');
-  if (prev && prev !== el) {
-    prev.classList.remove('tv-focused');
+  const prev = document.querySelectorAll<HTMLElement>('.tv-focused');
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== el) prev[i].classList.remove('tv-focused');
   }
   el.classList.add('tv-focused');
   try {

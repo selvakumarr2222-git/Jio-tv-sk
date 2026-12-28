@@ -121,6 +121,8 @@ export class DualStreamPlayer {
   private shaka: ShakaPlayerInstance | null = null;
   private activeKind: 'hls' | 'dash' | 'native' | 'none' = 'none';
   private preferredQuality: StreamQuality = 'auto';
+  private activeQualityId = 'auto';
+  private activeAudioId = '';
   private currentSource: StreamSource | null = null;
   private waitingTimer: number | null = null;
   private autoAudioApplied = false;
@@ -166,6 +168,14 @@ export class DualStreamPlayer {
     return this.video.paused;
   }
 
+  public getActiveQualityId(): string {
+    return this.activeQualityId;
+  }
+
+  public getActiveAudioId(): string {
+    return this.activeAudioId;
+  }
+
   public setPreferredQuality(q: StreamQuality): void {
     this.preferredQuality = q;
     this.applyQuality(q);
@@ -175,6 +185,8 @@ export class DualStreamPlayer {
     await this.stop();
     this.currentSource = source;
     this.autoAudioApplied = false;
+    this.activeQualityId = this.preferredQuality !== 'auto' ? this.preferredQuality : 'auto';
+    this.activeAudioId = '';
     this.cb.onStatus('loading', source.kind === 'dash' ? 'Opening DASH stream…' : 'Opening HLS stream…');
 
     if (source.kind === 'dash') {
@@ -407,6 +419,10 @@ export class DualStreamPlayer {
     }));
 
     this.maybeApplyPreferredAudio(audioTracks);
+    if (!this.activeAudioId && audioTracks.length > 0) {
+      const idx = this.hls.audioTrack >= 0 ? this.hls.audioTrack : 0;
+      this.activeAudioId = audioTracks[idx]?.id || audioTracks[0].id;
+    }
     this.cb.onTracks(qualities, audioTracks);
   }
 
@@ -465,10 +481,19 @@ export class DualStreamPlayer {
     ];
     const audioTracks = Array.from(seenLangs.values());
     this.maybeApplyPreferredAudio(audioTracks);
+    if (!this.activeAudioId && audioTracks.length > 0) {
+      const activeShaka = shakaAudio.find((a) => a.active);
+      this.activeAudioId = activeShaka
+        ? (activeShaka.language && activeShaka.language !== 'und'
+            ? activeShaka.language
+            : normalizeLanguageName(activeShaka.label || '') || activeShaka.label || String(activeShaka.id ?? ''))
+        : audioTracks[0].id;
+    }
     this.cb.onTracks(qualities, audioTracks);
   }
 
   public applyQuality(id: string): void {
+    this.activeQualityId = id;
     if (this.activeKind === 'hls' && this.hls) {
       if (id === 'auto') {
         this.hls.currentLevel = -1;
@@ -486,6 +511,7 @@ export class DualStreamPlayer {
               ? sorted[sorted.length - 1]
               : sorted[Math.floor(sorted.length / 2)];
         this.hls.currentLevel = pick.idx;
+        this.activeQualityId = String(pick.idx);
         return;
       }
       const levelIdx = Number(id);
@@ -496,10 +522,17 @@ export class DualStreamPlayer {
         return;
       }
       const variants = this.shaka.getVariantTracks();
-      const target = variants.find((v) => String(v.id) === id);
+      let target = variants.find((v) => String(v.id) === id);
+      if (!target && (id === 'high' || id === 'medium' || id === 'low')) {
+        const sorted = [...variants].filter((v) => (v.height || 0) > 0).sort((a, b) => (b.height || 0) - (a.height || 0));
+        if (sorted.length > 0) {
+          target = id === 'high' ? sorted[0] : id === 'low' ? sorted[sorted.length - 1] : sorted[Math.floor(sorted.length / 2)];
+        }
+      }
       if (target) {
         this.shaka.configure({ abr: { enabled: false } });
         this.shaka.selectVariantTrack(target, true);
+        this.activeQualityId = String(target.id);
       }
     }
   }
@@ -508,7 +541,10 @@ export class DualStreamPlayer {
     try {
       if (this.activeKind === 'hls' && this.hls) {
         const idx = Number(id);
-        if (Number.isFinite(idx)) this.hls.audioTrack = idx;
+        if (Number.isFinite(idx)) {
+          this.hls.audioTrack = idx;
+          this.activeAudioId = String(idx);
+        }
       } else if (this.activeKind === 'dash' && this.shaka) {
         const targetNorm = normalizeLanguageName(id);
         const matchesLang = (lang?: string | null, label?: string | null): boolean => {
@@ -528,12 +564,14 @@ export class DualStreamPlayer {
           const match = tracks.find((t) => String(t.id ?? '') === id || matchesLang(t.language, t.label));
           if (match) {
             this.shaka.selectAudioTrack(match);
+            this.activeAudioId = id;
             return;
           }
         }
 
         if (typeof this.shaka.selectAudioLanguage === 'function') {
           this.shaka.selectAudioLanguage(id);
+          this.activeAudioId = id;
           return;
         }
 
@@ -541,6 +579,7 @@ export class DualStreamPlayer {
         const variantMatch = variants.find((v) => matchesLang(v.language, v.label));
         if (variantMatch) {
           this.shaka.selectVariantTrack(variantMatch, true);
+          this.activeAudioId = id;
         }
       }
     } catch (err) {

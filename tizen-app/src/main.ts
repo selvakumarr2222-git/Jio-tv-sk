@@ -17,7 +17,7 @@ import {
   type PlayerStatus,
   type QualityOption,
 } from './player/engine';
-import { focusElement, getActiveFocusable, moveFocus } from './platform/focus';
+import { clearFocusHighlight, focusElement, getActiveFocusable, moveFocus } from './platform/focus';
 import {
   clearDiagLogs,
   getDiagLogs,
@@ -73,6 +73,7 @@ const state = {
   manageQuery: '',
   manageShowHiddenOnly: false,
   epgWindowStartMs: getDefaultEpgWindowStart(),
+  guideChannelLimit: 40,
   selectedEpgProg: null as EpgProgram | null,
 
   channels: [] as Channel[],
@@ -109,11 +110,14 @@ const state = {
 
 let playerInstance: DualStreamPlayer | null = null;
 let osdTimer: number | null = null;
+let osdRefreshInterval: number | null = null;
 let digitTimer: number | null = null;
 let sleepTimer: number | null = null;
 let toastTimer: number | null = null;
 let okHoldTimer: number | null = null;
-let okHeldTriggered = false;
+let okHeldSuppressChannelId: number | null = null;
+let okHeldSuppressUntil = 0;
+let tuneSeq = 0;
 let clockInterval: number | null = null;
 let lastFocusedChannelId: number | null = null;
 const epgInFlight = new Set<number>();
@@ -133,6 +137,14 @@ function showToast(message: string, durationMs = 2400): void {
   toastTimer = window.setTimeout(() => {
     el.classList.add('is-hidden');
   }, durationMs);
+}
+
+function hideToast(): void {
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  document.getElementById('tv-toast')?.classList.add('is-hidden');
 }
 
 function formatTime(ms: number): string {
@@ -199,7 +211,7 @@ function isChannelHidden(id: number): boolean {
   return state.hiddenIds.includes(id);
 }
 
-function toggleHideChannel(channelId: number): boolean {
+function toggleHideChannel(channelId: number, inSettings = false): boolean {
   const hidden = isChannelHidden(channelId);
   const next = hidden
     ? state.hiddenIds.filter((id) => id !== channelId)
@@ -207,7 +219,13 @@ function toggleHideChannel(channelId: number): boolean {
   state.hiddenIds = next;
   saveHiddenChannels(next);
   const ch = state.channels.find((c) => c.id === channelId);
-  showToast(hidden ? `Restored ${ch?.name || 'channel'}` : `Removed ${ch?.name || 'channel'} (restore in Settings)`);
+  showToast(
+    hidden
+      ? `Restored ${ch?.name || 'channel'}`
+      : inSettings
+        ? `Removed ${ch?.name || 'channel'}`
+        : `Removed ${ch?.name || 'channel'} (restore in Settings)`,
+  );
   return !hidden;
 }
 
@@ -352,7 +370,7 @@ async function ensureEpgForChannels(list: Channel[], limit = 18): Promise<void> 
   }
 }
 
-async function loadCatalog(force = false): Promise<void> {
+async function loadCatalog(force = false, preserveFocus = false): Promise<void> {
   state.channelsLoading = true;
   state.channelsError = '';
   renderApp(false);
@@ -377,8 +395,32 @@ async function loadCatalog(force = false): Promise<void> {
     state.channelsError = (err as Error).message;
   } finally {
     state.channelsLoading = false;
-    renderApp(true);
+    renderApp(!preserveFocus);
   }
+}
+
+function captureFocusSelector(el: Element | null): string | null {
+  if (!(el instanceof HTMLElement)) return null;
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  const attrs = [
+    'data-setting-quality',
+    'data-setting-aspect',
+    'data-setting-view',
+    'data-setting-sleep',
+    'data-toggle-lang',
+    'data-pref-audio',
+    'data-manage-toggle',
+    'data-category',
+    'data-nav',
+    'data-play-id',
+    'data-fav-id',
+    'data-channel-id',
+  ];
+  for (const attr of attrs) {
+    const val = el.getAttribute(attr);
+    if (val !== null) return `[${attr}="${CSS.escape(val)}"]`;
+  }
+  return null;
 }
 
 function buildShellIfNeeded(): void {
@@ -446,7 +488,7 @@ function renderApp(autoFocus = false): void {
     return;
   }
 
-  const focusedId = (document.activeElement as HTMLElement | null)?.id;
+  const prevFocusSel = captureFocusSelector(document.activeElement);
   const filtered = getFilteredChannels();
 
   shell.innerHTML = `
@@ -461,6 +503,8 @@ function renderApp(autoFocus = false): void {
   wireShellEvents();
   updateClock();
 
+  if (state.playerOpen) return;
+
   if (autoFocus) {
     let target: HTMLElement | null = null;
     if (lastFocusedChannelId !== null) {
@@ -472,8 +516,11 @@ function renderApp(autoFocus = false): void {
         shell.querySelector<HTMLElement>(`[data-nav="${state.tab}"]`);
     }
     focusElement(target);
-  } else if (focusedId) {
-    const restore = document.getElementById(focusedId);
+  } else if (prevFocusSel) {
+    const restore =
+      shell.querySelector<HTMLElement>(prevFocusSel) ||
+      shell.querySelector<HTMLElement>('.stage [data-focusable="true"]') ||
+      shell.querySelector<HTMLElement>(`[data-nav="${state.tab}"]`);
     if (restore) focusElement(restore, false);
   }
 }
@@ -818,7 +865,8 @@ function renderGuideTab(filtered: Channel[]): string {
   const startMs = state.epgWindowStartMs;
   const endMs = startMs + windowMs;
   const nowMs = Date.now();
-  const guideChannels = filtered.slice(0, 18);
+  const atNow = Math.abs(startMs - getDefaultEpgWindowStart()) < 5 * 60 * 1000;
+  const guideChannels = filtered.slice(0, state.guideChannelLimit);
 
   const ticks: string[] = [];
   for (let i = 0; i < 6; i += 1) {
@@ -832,12 +880,12 @@ function renderGuideTab(filtered: Channel[]): string {
     <header class="stage-header">
       <h1 class="stage-title">TV Guide</h1>
       <div class="stage-meta">
-        <span>3-hour window · Catch-up ready</span>
+        <span>${guideChannels.length} of ${filtered.length} channels · 3-hour window</span>
       </div>
     </header>
     <div class="epg-toolbar">
       <button id="epg-earlier" class="opt-pill" data-focusable="true" data-focus-group="epg-nav">← Earlier</button>
-      <button id="epg-now" class="opt-pill is-selected" data-focusable="true" data-focus-group="epg-nav">Now</button>
+      <button id="epg-now" class="opt-pill ${atNow ? 'is-selected' : ''}" data-focusable="true" data-focus-group="epg-nav">Now</button>
       <button id="epg-later" class="opt-pill" data-focusable="true" data-focus-group="epg-nav">Later →</button>
     </div>
     <div class="epg-wrapper">
@@ -846,13 +894,17 @@ function renderGuideTab(filtered: Channel[]): string {
         <div class="epg-ticks">${ticks.join('')}</div>
       </div>
       <div class="epg-body">
+        ${showNowLine ? `<div class="epg-now-overlay"><div class="epg-now-line" style="left:${nowPct.toFixed(2)}%"></div></div>` : ''}
         ${guideChannels
           .map((ch) => {
             const progs = (state.epgCache.get(ch.id) || []).filter(
               (p) => p.endEpochMs > startMs && p.startEpochMs < endMs,
             );
+            const rowFocused =
+              state.selectedEpgProg?.channelId === ch.id &&
+              progs.some((p) => p.id === state.selectedEpgProg?.id);
             return `
-            <div class="epg-row">
+            <div class="epg-row ${rowFocused ? 'is-focused-row' : ''}" data-epg-row-ch="${ch.id}">
               <div class="epg-channel-cell">
                 ${logoMarkup(ch, 'sm')}
                 <div style="min-width:0">
@@ -861,7 +913,6 @@ function renderGuideTab(filtered: Channel[]): string {
                 </div>
               </div>
               <div class="epg-track">
-                ${showNowLine ? `<div class="epg-now-line" style="left:${nowPct.toFixed(2)}%"></div>` : ''}
                 ${
                   progs.length === 0
                     ? `<button class="epg-prog" style="left:1%;right:1%" data-channel-id="${ch.id}" data-focusable="true" data-focus-group="epg-grid">
@@ -894,6 +945,15 @@ function renderGuideTab(filtered: Channel[]): string {
             </div>`;
           })
           .join('')}
+        ${
+          filtered.length > guideChannels.length
+            ? `<div style="padding:0.9rem;text-align:center">
+                <button id="btn-guide-more" class="btn-secondary" data-focusable="true" data-focus-group="epg-grid">
+                  Load More Channels (${filtered.length - guideChannels.length} more)
+                </button>
+              </div>`
+            : ''
+        }
       </div>
     </div>
     <div class="epg-detail-bar" id="epg-detail-bar">
@@ -919,7 +979,7 @@ function renderSearchTab(filtered: Channel[]): string {
         (c) =>
           c.name.toLowerCase().includes(q) ||
           c.category.toLowerCase().includes(q) ||
-          c.language.toLowerCase().includes(q) ||
+          getChannelLanguages(c).some((l) => l.toLowerCase().includes(q)) ||
           String(c.number).includes(q),
       )
     : filtered.slice(0, 24);
@@ -927,7 +987,7 @@ function renderSearchTab(filtered: Channel[]): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Search</h1>
-      <div class="stage-meta"><span>${matches.length} results</span></div>
+      <div class="stage-meta"><span>${matches.length} ${matches.length === 1 ? 'result' : 'results'}</span></div>
     </header>
     <div class="search-bar-row">
       <input id="input-search" class="tv-input" type="text"
@@ -981,7 +1041,7 @@ function renderSettingsTab(): string {
   const manageBase = state.manageShowHiddenOnly
     ? state.channels.filter((c) => isChannelHidden(c.id))
     : state.channels;
-  const manageMatches = (mq
+  const manageAllMatches = mq
     ? manageBase.filter(
         (c) =>
           c.name.toLowerCase().includes(mq) ||
@@ -989,13 +1049,13 @@ function renderSettingsTab(): string {
           getChannelLanguages(c).some((l) => l.toLowerCase().includes(mq)) ||
           c.category.toLowerCase().includes(mq),
       )
-    : manageBase
-  ).slice(0, 60);
+    : manageBase;
+  const manageMatches = manageAllMatches.slice(0, 80);
 
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.3.1 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.4.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -1074,7 +1134,7 @@ function renderSettingsTab(): string {
           <div class="setting-row" style="gap:0.6rem">
             <label class="setting-label" for="input-api-ver">API versionCode</label>
             <input id="input-api-ver" class="tv-input" style="max-width:6.5rem;padding:0.4rem 0.65rem"
-                   value="${escapeHtml(state.settings.customApiVersion)}" data-focusable="true" />
+                   inputmode="numeric" value="${escapeHtml(state.settings.customApiVersion)}" data-focusable="true" />
           </div>
           <div class="pill-group">
             <button id="btn-refresh-channels" class="btn-secondary" data-focusable="true">Refresh Channels</button>
@@ -1085,7 +1145,7 @@ function renderSettingsTab(): string {
         </section>
 
         <section class="settings-card" style="grid-column: 1 / -1">
-          <h3>Language Filter <span class="row-count">(multi-audio channels are merged into each matching language · empty = show all)</span></h3>
+          <h3>Language Filter <span class="row-count">(multi-audio merged · favourites always stay visible · empty = all)</span></h3>
           <div class="pill-group">
             ${langList
               .map((lang) => {
@@ -1133,6 +1193,11 @@ function renderSettingsTab(): string {
                    type="text" placeholder="Filter channels to remove or restore (name, #, language)…"
                    value="${escapeHtml(state.manageQuery)}" data-focusable="true" />
           </div>
+          ${
+            manageAllMatches.length > manageMatches.length
+              ? `<div class="setting-hint">Showing first ${manageMatches.length} of ${manageAllMatches.length} channels — use search above to find more.</div>`
+              : ''
+          }
           <div class="manage-list">
             ${
               manageMatches.length === 0
@@ -1148,7 +1213,7 @@ function renderSettingsTab(): string {
                         <div class="ch-name" style="font-size:0.86rem">${escapeHtml(ch.name)}</div>
                         <div class="setting-hint">${escapeHtml(ch.category)} · ${escapeHtml(langs.join(', '))}</div>
                       </div>
-                      ${hidden ? '<span class="badge-subtle">Removed</span>' : ''}
+                      <span class="manage-row-status">${hidden ? '<span class="badge-subtle">Removed</span>' : ''}</span>
                       <button class="opt-pill ${hidden ? 'is-selected' : ''}" data-manage-toggle="${ch.id}" data-focusable="true">
                         ${hidden ? 'Restore' : 'Remove'}
                       </button>
@@ -1264,7 +1329,7 @@ function wireShellEvents(): void {
       const next = btn.dataset.nav as TabId;
       if (state.tab === next) return;
       state.tab = next;
-      if (next === 'guide') void ensureEpgForChannels(getFilteredChannels(), 18);
+      if (next === 'guide') void ensureEpgForChannels(getFilteredChannels(), state.guideChannelLimit);
       renderApp(true);
     });
   });
@@ -1280,11 +1345,11 @@ function wireShellEvents(): void {
 
   shell.querySelectorAll<HTMLElement>('[data-channel-id]').forEach((el) => {
     el.addEventListener('click', () => {
-      if (okHeldTriggered) {
-        okHeldTriggered = false;
+      const id = Number(el.dataset.channelId);
+      if (okHeldSuppressChannelId === id && Date.now() < okHeldSuppressUntil) {
+        okHeldSuppressChannelId = null;
         return;
       }
-      const id = Number(el.dataset.channelId);
       const ch = state.channels.find((c) => c.id === id);
       if (!ch) return;
 
@@ -1347,10 +1412,17 @@ function wireShellEvents(): void {
     state.epgWindowStartMs += 2 * 60 * 60 * 1000;
     renderApp(false);
   });
+  document.getElementById('btn-guide-more')?.addEventListener('click', () => {
+    state.guideChannelLimit += 40;
+    void ensureEpgForChannels(getFilteredChannels(), state.guideChannelLimit);
+    renderApp(false);
+  });
 
   shell.querySelectorAll<HTMLElement>('[data-epg-id]').forEach((el) => {
     el.addEventListener('focus', () => {
       const chId = Number(el.dataset.channelId);
+      shell.querySelectorAll('.epg-row.is-focused-row').forEach((row) => row.classList.remove('is-focused-row'));
+      el.closest('.epg-row')?.classList.add('is-focused-row');
       const prog = (state.epgCache.get(chId) || []).find((p) => p.id === el.dataset.epgId);
       if (prog) {
         state.selectedEpgProg = prog;
@@ -1386,7 +1458,8 @@ function wireShellEvents(): void {
   });
   document.getElementById('btn-clear-search')?.addEventListener('click', () => {
     state.searchQuery = '';
-    renderApp(true);
+    renderApp(false);
+    focusElement(document.getElementById('input-search'), false);
   });
 
   // Settings
@@ -1473,32 +1546,49 @@ function wireShellEvents(): void {
 
   shell.querySelectorAll<HTMLElement>('[data-manage-toggle]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      toggleHideChannel(Number(btn.dataset.manageToggle));
+      toggleHideChannel(Number(btn.dataset.manageToggle), true);
       renderApp(false);
     });
   });
 
   const apiVerInput = document.getElementById('input-api-ver') as HTMLInputElement | null;
-  apiVerInput?.addEventListener('change', () => {
-    updateSetting('customApiVersion', apiVerInput.value.trim() || '422');
-    showToast(`Saved API versionCode ${state.settings.customApiVersion}`);
-  });
+  const saveApiVer = (): void => {
+    if (!apiVerInput) return;
+    const cleaned = apiVerInput.value.replace(/\D/g, '').trim() || '422';
+    if (cleaned === state.settings.customApiVersion && apiVerInput.value === cleaned) return;
+    apiVerInput.value = cleaned;
+    updateSetting('customApiVersion', cleaned);
+    showToast(`Saved API versionCode ${cleaned}`);
+  };
+  apiVerInput?.addEventListener('change', saveApiVer);
+  apiVerInput?.addEventListener('blur', saveApiVer);
 
   document.getElementById('btn-refresh-channels')?.addEventListener('click', () => {
-    void loadCatalog(true);
+    void loadCatalog(true, true);
     showToast('Refreshing channel catalog…');
   });
 
   document.getElementById('btn-sign-out')?.addEventListener('click', () => {
     logoutJio();
+    scheduleSleepTimer(0);
+    hideToast();
     state.signedIn = false;
     state.demoMode = false;
-    state.settings = { ...state.settings, demoMode: false };
+    state.settings = { ...state.settings, demoMode: false, sleepMinutes: 0 };
     saveSettings(state.settings);
     state.channels = [];
+    state.channelsError = '';
+    state.epgCache.clear();
+    state.selectedCategory = 'All';
+    state.searchQuery = '';
+    state.manageQuery = '';
+    state.manageShowHiddenOnly = false;
+    state.guideChannelLimit = 40;
+    state.selectedEpgProg = null;
     state.loginStep = 'phone';
     state.loginOtp = '';
     state.tab = 'home';
+    lastFocusedChannelId = null;
     renderApp(true);
   });
 
@@ -1510,6 +1600,7 @@ function wireShellEvents(): void {
 
   document.getElementById('btn-clear-logs')?.addEventListener('click', () => {
     clearDiagLogs();
+    showToast('Cleared diagnostic logs');
     renderApp(false);
   });
 }
@@ -1543,6 +1634,7 @@ function ensurePlayerChannelEpg(channel: Channel): void {
 }
 
 async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgProgram): Promise<void> {
+  const seq = ++tuneSeq;
   buildShellIfNeeded();
   state.playerOpen = true;
   state.playerChannel = channel;
@@ -1550,6 +1642,7 @@ async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgPr
   state.playerPlaylist = playlist.length > 0 ? playlist : [channel];
   state.playerLeftDrawerOpen = false;
   state.playerRightDrawerOpen = false;
+  state.playerCenterFocused = false;
   state.playerQualities = [];
   state.playerAudioTracks = [];
   state.playerStatus = 'loading';
@@ -1558,11 +1651,18 @@ async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgPr
   state.lastChannelId = channel.id;
   state.recents = pushRecent(channel.id);
 
+  // Clear background focus so occluded cards behind the video never retain .tv-focused.
+  clearFocusHighlight();
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+
   document.getElementById('player-layer')?.classList.remove('is-hidden');
   document.getElementById('player-drawer-left')?.classList.add('is-hidden');
   document.getElementById('player-drawer-right')?.classList.add('is-hidden');
+  document.getElementById('player-card-osd')?.classList.remove('with-right-drawer');
   applyVideoAspect();
-  showPlayerCardOsd();
+  showPlayerCardOsd(true, false);
   ensurePlayerChannelEpg(channel);
   updatePlayerStatusCard();
 
@@ -1580,8 +1680,10 @@ async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgPr
     }
 
     const source = await resolveStreamUrl(channel, catchup);
+    if (seq !== tuneSeq || !state.playerOpen) return;
     await playerInstance?.load(source);
   } catch (err) {
+    if (seq !== tuneSeq || !state.playerOpen) return;
     state.playerStatus = 'error';
     state.playerMessage = (err as Error).message;
     logDiag('error', 'PLAYER', `${channel.name}: ${state.playerMessage}`);
@@ -1590,6 +1692,7 @@ async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgPr
 }
 
 async function closePlayer(): Promise<void> {
+  tuneSeq += 1;
   state.playerOpen = false;
   state.playerLeftDrawerOpen = false;
   state.playerRightDrawerOpen = false;
@@ -1599,8 +1702,13 @@ async function closePlayer(): Promise<void> {
     window.clearTimeout(osdTimer);
     osdTimer = null;
   }
+  if (osdRefreshInterval !== null) {
+    window.clearInterval(osdRefreshInterval);
+    osdRefreshInterval = null;
+  }
   document.getElementById('player-center-osd')?.classList.add('is-hidden');
   document.getElementById('player-card-osd')?.classList.add('is-hidden');
+  document.getElementById('player-card-osd')?.classList.remove('with-right-drawer');
   await playerInstance?.stop();
   document.getElementById('player-layer')?.classList.add('is-hidden');
   renderApp(true);
@@ -1684,9 +1792,7 @@ function renderCenterPlayerOsd(isPaused: boolean, focusCenter: boolean): void {
     ev.stopPropagation();
     state.playerCenterFocused = true;
     playerInstance?.togglePlayPause();
-    window.setTimeout(() => {
-      showPlayerCardOsd(!playerInstance?.isPaused(), true);
-    }, 60);
+    showPlayerCardOsd(!playerInstance?.isPaused(), true);
   });
 
   document.getElementById('center-btn-forward')?.addEventListener('click', (ev) => {
@@ -1770,23 +1876,36 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
   document.getElementById('osd-btn-playpause')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     playerInstance?.togglePlayPause();
-    window.setTimeout(() => {
-      showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
-    }, 60);
+    showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
+    if (!state.playerCenterFocused) {
+      focusElement(document.getElementById('osd-btn-playpause'), false);
+    }
   });
 
   document.getElementById('osd-btn-fav')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     toggleFavorite(ch.id);
     showPlayerCardOsd(!isPaused, state.playerCenterFocused);
+    if (!state.playerCenterFocused) {
+      focusElement(document.getElementById('osd-btn-fav'), false);
+    }
   });
 
+  osd.classList.toggle('with-right-drawer', state.playerRightDrawerOpen);
   osd.classList.remove('is-hidden');
   state.playerOsdVisible = true;
   if (!state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {
     renderCenterPlayerOsd(isPaused, focusCenter);
   }
   resetOsdAutoHide(autoHide);
+  if (osdRefreshInterval === null) {
+    osdRefreshInterval = window.setInterval(() => {
+      if (state.playerOpen && state.playerOsdVisible && !state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {
+        const pausedNow = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+        showPlayerCardOsd(!pausedNow, state.playerCenterFocused);
+      }
+    }, 30000);
+  }
 }
 
 function hidePlayerCardOsd(): void {
@@ -1797,6 +1916,10 @@ function hidePlayerCardOsd(): void {
   if (osdTimer !== null) {
     window.clearTimeout(osdTimer);
     osdTimer = null;
+  }
+  if (osdRefreshInterval !== null) {
+    window.clearInterval(osdRefreshInterval);
+    osdRefreshInterval = null;
   }
 }
 
@@ -1812,7 +1935,23 @@ function updatePlayerStatusCard(): void {
   } else if (state.playerStatus === 'error') {
     el.style.display = 'block';
     centerEl?.classList.add('is-hidden');
-    el.innerHTML = `<h3>Couldn’t play ${escapeHtml(state.playerChannel?.name || 'channel')}</h3><p>${escapeHtml(state.playerMessage)}</p><p style="margin-top:0.6rem;font-size:0.74rem;color:var(--text-muted)">Press ↑/↓ to switch channels, or Back to exit.</p>`;
+    el.innerHTML = `
+      <h3>Couldn’t play ${escapeHtml(state.playerChannel?.name || 'channel')}</h3>
+      <p>${escapeHtml(state.playerMessage)}</p>
+      <div style="margin-top:0.9rem;display:flex;justify-content:center;gap:0.65rem">
+        <button id="btn-player-retry" class="btn-primary" data-focusable="true" data-focus-group="player-err">Retry</button>
+      </div>
+      <p style="margin-top:0.6rem;font-size:0.74rem;color:var(--text-muted)">Press ↑/↓ to switch channels, or Back to exit.</p>
+    `;
+    const retryBtn = document.getElementById('btn-player-retry');
+    retryBtn?.addEventListener('click', () => {
+      if (state.playerChannel) {
+        void openPlayer(state.playerChannel, state.playerPlaylist, state.playerCatchup || undefined);
+      }
+    });
+    if (!state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {
+      focusElement(retryBtn, false);
+    }
   } else {
     el.style.display = 'none';
   }
@@ -1823,16 +1962,20 @@ function openPlayerLeftDrawer(): void {
   state.playerRightDrawerOpen = false;
   state.playerCenterFocused = false;
   document.getElementById('player-drawer-right')?.classList.add('is-hidden');
+  document.getElementById('player-card-osd')?.classList.remove('with-right-drawer');
   document.getElementById('player-center-osd')?.classList.add('is-hidden');
   state.playerDrawerCategory = state.selectedCategory || 'All';
-  renderPlayerLeftDrawer();
+  renderPlayerLeftDrawer('list');
 }
 
-function renderPlayerLeftDrawer(): void {
+function renderPlayerLeftDrawer(focusTarget: 'list' | 'cat' = 'list'): void {
   const el = document.getElementById('player-drawer-left');
   if (!el) return;
   const filtered = getFilteredChannels();
   const cats = getCategories(filtered);
+  if (!cats.some((c) => c.name === state.playerDrawerCategory)) {
+    state.playerDrawerCategory = 'All';
+  }
   const channels = filterByCategory(filtered, state.playerDrawerCategory);
 
   el.innerHTML = `
@@ -1868,7 +2011,7 @@ function renderPlayerLeftDrawer(): void {
   el.querySelectorAll<HTMLElement>('[data-drawer-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.playerDrawerCategory = btn.dataset.drawerCat || 'All';
-      renderPlayerLeftDrawer();
+      renderPlayerLeftDrawer('cat');
     });
   });
 
@@ -1879,10 +2022,18 @@ function renderPlayerLeftDrawer(): void {
     });
   });
 
-  const active =
-    el.querySelector<HTMLElement>(`[data-drawer-ch="${state.playerChannel?.id}"]`) ||
-    el.querySelector<HTMLElement>('[data-drawer-ch]');
-  focusElement(active);
+  if (focusTarget === 'cat') {
+    const activeCat =
+      el.querySelector<HTMLElement>('.cat-pill.is-selected') ||
+      el.querySelector<HTMLElement>('[data-drawer-cat]');
+    focusElement(activeCat, false);
+  } else {
+    const activeCh =
+      el.querySelector<HTMLElement>(`[data-drawer-ch="${state.playerChannel?.id}"]`) ||
+      el.querySelector<HTMLElement>('[data-drawer-ch]') ||
+      el.querySelector<HTMLElement>('.cat-pill.is-selected');
+    focusElement(activeCh);
+  }
 }
 
 function openPlayerRightDrawer(): void {
@@ -1891,6 +2042,7 @@ function openPlayerRightDrawer(): void {
   state.playerCenterFocused = false;
   document.getElementById('player-drawer-left')?.classList.add('is-hidden');
   document.getElementById('player-center-osd')?.classList.add('is-hidden');
+  document.getElementById('player-card-osd')?.classList.add('with-right-drawer');
   renderPlayerRightDrawer(true);
 }
 
@@ -1914,6 +2066,8 @@ function renderPlayerRightDrawer(focusFirst = true): void {
 
   const isFav = state.favorites.includes(ch.id);
   const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+  const activeQualityId = playerInstance?.getActiveQualityId() || 'auto';
+  const activeAudioId = playerInstance?.getActiveAudioId() || '';
   const qualities: QualityOption[] =
     state.playerQualities.length > 0
       ? state.playerQualities
@@ -1935,7 +2089,7 @@ function renderPlayerRightDrawer(focusFirst = true): void {
       <div class="pill-group">
         ${qualities
           .map(
-            (q) => `<button class="opt-pill" data-opt-quality="${escapeHtml(q.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(q.label)}</button>`,
+            (q) => `<button class="opt-pill ${activeQualityId === q.id ? 'is-selected' : ''}" data-opt-quality="${escapeHtml(q.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(q.label)}</button>`,
           )
           .join('')}
       </div>
@@ -1947,7 +2101,7 @@ function renderPlayerRightDrawer(focusFirst = true): void {
             <div class="pill-group">
               ${state.playerAudioTracks
                 .map(
-                  (t) => `<button class="opt-pill" data-opt-audio="${escapeHtml(t.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(t.label)}</button>`,
+                  (t) => `<button class="opt-pill ${activeAudioId === t.id ? 'is-selected' : ''}" data-opt-audio="${escapeHtml(t.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(t.label)}</button>`,
                 )
                 .join('')}
             </div>
@@ -1991,16 +2145,16 @@ function renderPlayerRightDrawer(focusFirst = true): void {
 
   document.getElementById('opt-toggle-playpause')?.addEventListener('click', () => {
     playerInstance?.togglePlayPause();
-    window.setTimeout(() => {
-      renderPlayerRightDrawer(false);
-      showPlayerCardOsd(!playerInstance?.isPaused(), false);
-    }, 60);
+    const pausedNow = Boolean(playerInstance?.isPaused());
+    renderPlayerRightDrawer(false);
+    showPlayerCardOsd(!pausedNow, false);
   });
 
   el.querySelectorAll<HTMLElement>('[data-opt-quality]').forEach((btn) => {
     btn.addEventListener('click', () => {
       playerInstance?.applyQuality(btn.dataset.optQuality || 'auto');
       showToast(`Quality: ${btn.textContent}`);
+      renderPlayerRightDrawer(false);
     });
   });
   el.querySelectorAll<HTMLElement>('[data-opt-audio]').forEach((btn) => {
@@ -2014,6 +2168,7 @@ function renderPlayerRightDrawer(focusFirst = true): void {
         savePreferredAudioLang(norm);
       }
       showToast(`Audio: ${btn.textContent}`);
+      renderPlayerRightDrawer(false);
     });
   });
   el.querySelectorAll<HTMLElement>('[data-opt-aspect]').forEach((btn) => {
@@ -2040,6 +2195,7 @@ function renderPlayerRightDrawer(focusFirst = true): void {
     toggleHideChannel(ch.id);
     state.playerRightDrawerOpen = false;
     el.classList.add('is-hidden');
+    document.getElementById('player-card-osd')?.classList.remove('with-right-drawer');
     const remaining = state.playerPlaylist.filter((c) => !isChannelHidden(c.id));
     state.playerPlaylist = remaining;
     if (remaining.length > 0) {
@@ -2077,6 +2233,49 @@ function handleDigitJump(digit: string): void {
       showToast(`No channel #${num}`);
     }
   }, 1100);
+}
+
+function moveVerticalInDrawer(direction: 'up' | 'down', scope: HTMLElement): void {
+  const all = Array.from(scope.querySelectorAll<HTMLElement>('[data-focusable="true"]')).filter(
+    (el) => el.offsetParent !== null && !el.hasAttribute('disabled'),
+  );
+  if (all.length === 0) return;
+  const cur = getActiveFocusable(scope);
+  if (!cur) {
+    focusElement(all[0]);
+    return;
+  }
+  const rows: Array<{ top: number; items: HTMLElement[] }> = [];
+  for (const item of all) {
+    const top = item.getBoundingClientRect().top;
+    const row = rows.find((r) => Math.abs(r.top - top) < 12);
+    if (row) {
+      row.items.push(item);
+    } else {
+      rows.push({ top, items: [item] });
+    }
+  }
+  rows.sort((a, b) => a.top - b.top);
+  const curRowIdx = rows.findIndex((r) => r.items.includes(cur));
+  if (curRowIdx === -1) {
+    moveFocus(direction, scope);
+    return;
+  }
+  const targetRow = rows[curRowIdx + (direction === 'down' ? 1 : -1)];
+  if (!targetRow) return;
+  const curRect = cur.getBoundingClientRect();
+  const cx = curRect.left + curRect.width / 2;
+  let best = targetRow.items[0];
+  let bestDist = Infinity;
+  for (const cand of targetRow.items) {
+    const r = cand.getBoundingClientRect();
+    const d = Math.abs(r.left + r.width / 2 - cx);
+    if (d < bestDist) {
+      bestDist = d;
+      best = cand;
+    }
+  }
+  focusElement(best);
 }
 
 function updateClock(): void {
@@ -2159,6 +2358,7 @@ function bindGlobalKeys(): void {
           e.preventDefault();
           state.playerRightDrawerOpen = false;
           scope.classList.add('is-hidden');
+          document.getElementById('player-card-osd')?.classList.remove('with-right-drawer');
           return;
         }
         if (action === 'left' || action === 'right') {
@@ -2182,12 +2382,13 @@ function bindGlobalKeys(): void {
           if (action === 'left') {
             state.playerRightDrawerOpen = false;
             scope.classList.add('is-hidden');
+            document.getElementById('player-card-osd')?.classList.remove('with-right-drawer');
           }
           return;
         }
         if (action === 'up' || action === 'down') {
           e.preventDefault();
-          moveFocus(action, scope);
+          moveVerticalInDrawer(action, scope);
           return;
         }
         return;
@@ -2242,12 +2443,14 @@ function bindGlobalKeys(): void {
       if (action === 'ok' || action === 'info') {
         const osdEl = document.getElementById('player-card-osd');
         const centerEl = document.getElementById('player-center-osd');
+        const errEl = document.getElementById('player-status');
         const onOsdBtn =
           action === 'ok' &&
-          state.playerOsdVisible &&
           active instanceof HTMLElement &&
-          ((osdEl?.contains(active) && active.dataset.focusGroup === 'osd') ||
-            (centerEl?.contains(active) && active.dataset.focusGroup === 'center-osd'));
+          ((state.playerOsdVisible &&
+            ((osdEl?.contains(active) && active.dataset.focusGroup === 'osd') ||
+              (centerEl?.contains(active) && active.dataset.focusGroup === 'center-osd'))) ||
+            (errEl?.contains(active) && active.dataset.focusGroup === 'player-err'));
         if (onOsdBtn) {
           return;
         }
@@ -2270,9 +2473,7 @@ function bindGlobalKeys(): void {
       if (action === 'play_pause') {
         e.preventDefault();
         playerInstance?.togglePlayPause();
-        window.setTimeout(() => {
-          showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
-        }, 60);
+        showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
         return;
       }
       if (action === 'digit' && digit) {
@@ -2281,6 +2482,33 @@ function bindGlobalKeys(): void {
         return;
       }
       return;
+    }
+
+    // Browse mode deterministic jumps for Live TV categories & view toggle.
+    if (state.tab === 'live') {
+      const cur = getActiveFocusable();
+      if (action === 'right' && cur?.dataset.focusGroup === 'cats') {
+        const listPane = document.querySelector<HTMLElement>('.pane-list');
+        const target =
+          (lastFocusedChannelId !== null
+            ? listPane?.querySelector<HTMLElement>(`[data-channel-id="${lastFocusedChannelId}"]`)
+            : null) || listPane?.querySelector<HTMLElement>('[data-focusable="true"]');
+        if (target) {
+          e.preventDefault();
+          focusElement(target);
+          return;
+        }
+      }
+      if (action === 'down' && cur?.id === 'btn-toggle-view') {
+        const target =
+          document.querySelector<HTMLElement>('.pane-list [data-focusable="true"]') ||
+          document.querySelector<HTMLElement>('.cat-pill.is-selected');
+        if (target) {
+          e.preventDefault();
+          focusElement(target);
+          return;
+        }
+      }
     }
 
     // Browse mode D-pad navigation.
@@ -2293,10 +2521,10 @@ function bindGlobalKeys(): void {
     if (action === 'ok') {
       const focused = getActiveFocusable();
       if (focused?.dataset.channelId && okHoldTimer === null) {
-        okHeldTriggered = false;
         const chId = Number(focused.dataset.channelId);
         okHoldTimer = window.setTimeout(() => {
-          okHeldTriggered = true;
+          okHeldSuppressChannelId = chId;
+          okHeldSuppressUntil = Date.now() + 900;
           okHoldTimer = null;
           toggleFavorite(chId);
           renderApp(false);
@@ -2328,6 +2556,12 @@ async function init(): Promise<void> {
   loadWebApisIfTizen();
   registerTizenRemoteKeys();
   bindGlobalKeys();
+
+  // Never display a stale sleep timer from a previous session when no timer is active.
+  if (state.settings.sleepMinutes > 0 && state.sleepEndTs === 0) {
+    state.settings = { ...state.settings, sleepMinutes: 0 };
+    saveSettings(state.settings);
+  }
 
   if (clockInterval === null) {
     clockInterval = window.setInterval(updateClock, 15000);

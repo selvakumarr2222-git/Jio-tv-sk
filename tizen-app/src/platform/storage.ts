@@ -168,12 +168,21 @@ export function saveCachedJson<T>(suffix: string, data: T): void {
 }
 
 const memLogs: DiagnosticLogEntry[] = readJson<DiagnosticLogEntry[]>(KEYS.logs, []);
+let logsFlushTimer: number | null = null;
+
+function scheduleLogsFlush(): void {
+  if (logsFlushTimer !== null) return;
+  logsFlushTimer = window.setTimeout(() => {
+    logsFlushTimer = null;
+    writeJson(KEYS.logs, memLogs);
+  }, 1500);
+}
 
 export function logDiag(level: DiagnosticLogEntry['level'], tag: string, message: string): void {
   const entry: DiagnosticLogEntry = { ts: Date.now(), level, tag, message };
   memLogs.unshift(entry);
   if (memLogs.length > 80) memLogs.length = 80;
-  writeJson(KEYS.logs, memLogs);
+  scheduleLogsFlush();
   if (level === 'error') {
     console.error(`[${tag}] ${message}`);
   } else if (level === 'warn') {
@@ -187,5 +196,9 @@ export function getDiagLogs(): DiagnosticLogEntry[] {
 
 export function clearDiagLogs(): void {
   memLogs.length = 0;
+  if (logsFlushTimer !== null) {
+    window.clearTimeout(logsFlushTimer);
+    logsFlushTimer = null;
+  }
   localStorage.removeItem(KEYS.logs);
 }
