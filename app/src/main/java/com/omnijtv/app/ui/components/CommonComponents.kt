@@ -1,11 +1,12 @@
 package com.omnijtv.app.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -26,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,12 +53,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImagePainter
-import coil.compose.rememberAsyncImagePainter
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.EpgProgram
+import com.omnijtv.app.ui.theme.LocalIsLowRamTv
+import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
 import java.text.SimpleDateFormat
@@ -66,6 +69,7 @@ import java.util.Locale
 /**
  * Adds a high-contrast TV remote focus border + subtle scale to standard Material buttons,
  * chips, and icon buttons without interfering with click/key handling.
+ * Disables spring scaling on low-RAM TVs so D-pad navigation stays instantaneous.
  */
 @Composable
 fun Modifier.tvFocusRing(
@@ -75,18 +79,36 @@ fun Modifier.tvFocusRing(
     focusedScale: Float = 1.04f,
     onFocusedChanged: ((Boolean) -> Unit)? = null
 ): Modifier {
+    val isTv = LocalIsTv.current
+    val isLowRamTv = LocalIsLowRamTv.current
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) focusedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
-        label = "tvFocusRingScale"
-    )
-    return this
-        .zIndex(if (focused) 2f else 0f)
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+
+    val scaleModifier = if (isLowRamTv) {
+        Modifier
+    } else {
+        val target = if (focused) {
+            if (isTv) 1.02f.coerceAtMost(focusedScale) else focusedScale
+        } else {
+            1f
         }
+        val scale by animateFloatAsState(
+            targetValue = target,
+            animationSpec = if (isTv) tween(durationMillis = 75) else spring(
+                dampingRatio = 0.9f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "tvFocusRingScale"
+        )
+        Modifier
+            .zIndex(if (focused) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    }
+
+    return this
+        .then(scaleModifier)
         .onFocusChanged {
             focused = it.isFocused
             onFocusedChanged?.invoke(it.isFocused)
@@ -109,40 +131,83 @@ fun FocusableCard(
     cornerRadius: Dp = 16.dp,
     content: @Composable (isFocused: Boolean) -> Unit
 ) {
+    val isTv = LocalIsTv.current
+    val isLowRamTv = LocalIsLowRamTv.current
     var isFocused by remember { mutableStateOf(false) }
     var longPressConsumed by remember { mutableStateOf(false) }
+    var lastLongClickMs by remember { mutableLongStateOf(0L) }
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
-    // Single lightweight GPU focus progress (1 animation instead of 3; zero duplicate focus node!)
-    val focusProgress by animateFloatAsState(
-        targetValue = if (isFocused) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.9f,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "cardFocus"
-    )
-    val scale = 1f + (0.045f * focusProgress)
+    fun triggerLongClickOnce() {
+        val callback = onLongClick ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastLongClickMs < 650L) return
+        lastLongClickMs = now
+        longPressConsumed = true
+        callback()
+    }
+
     val baseBg = if (isSelected) focusedColor else containerColor
-    val bgColor = lerp(baseBg, focusedColor, focusProgress)
     val baseBorder = if (isSelected) OmniColors.PrimaryGold.copy(alpha = 0.65f) else OmniColors.BorderSubtle
-    val borderColor = lerp(baseBorder, OmniColors.PrimaryGold, focusProgress)
     val borderWidth = when {
         isFocused -> 3.dp
         isSelected -> 2.dp
         else -> 1.dp
     }
 
-    Surface(
-        modifier = modifier
+    // Zero animation frames on low-RAM TVs; fast crisp highlight on standard TVs; smooth spring on phones/tablets
+    val bgColor: Color
+    val borderColor: Color
+    val motionModifier: Modifier
+    if (isTv) {
+        bgColor = if (isFocused) focusedColor else baseBg
+        borderColor = if (isFocused) OmniColors.PrimaryGold else baseBorder
+        motionModifier = if (isLowRamTv) {
+            Modifier
+        } else {
+            val scale by animateFloatAsState(
+                targetValue = if (isFocused) 1.025f else 1f,
+                animationSpec = tween(durationMillis = 70),
+                label = "tvCardScale"
+            )
+            Modifier
+                .zIndex(if (isFocused) 2f else 0f)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+        }
+    } else {
+        val focusProgress by animateFloatAsState(
+            targetValue = if (isFocused) 1f else 0f,
+            animationSpec = spring(
+                dampingRatio = 0.9f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "cardFocus"
+        )
+        val scale = 1f + (0.045f * focusProgress)
+        bgColor = lerp(baseBg, focusedColor, focusProgress)
+        borderColor = lerp(baseBorder, OmniColors.PrimaryGold, focusProgress)
+        motionModifier = Modifier
             .zIndex(if (isFocused) 2f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
+    }
+
+    Surface(
+        modifier = modifier
+            .then(motionModifier)
             .onFocusChanged {
                 isFocused = it.isFocused
-                if (it.isFocused) onFocused?.invoke()
+                if (it.isFocused) {
+                    onFocused?.invoke()
+                } else {
+                    // Focus moved (e.g. into a dialog opened by long-press); reset flag so card stays usable on return
+                    longPressConsumed = false
+                }
             }
             .onPreviewKeyEvent { ev ->
                 val isCenter = ev.key == Key.DirectionCenter ||
@@ -151,13 +216,12 @@ fun FocusableCard(
                 val repeat = ev.nativeKeyEvent.repeatCount
                 when {
                     ev.type == KeyEventType.KeyDown && ev.key == Key.Menu && onLongClick != null -> {
-                        if (repeat == 0) onLongClick()
+                        if (repeat == 0) triggerLongClickOnce()
                         true
                     }
                     isCenter && onLongClick != null -> {
                         if (ev.type == KeyEventType.KeyDown && repeat >= 2 && !longPressConsumed) {
-                            longPressConsumed = true
-                            onLongClick()
+                            triggerLongClickOnce()
                             true
                         } else if (ev.type == KeyEventType.KeyUp && longPressConsumed) {
                             longPressConsumed = false
@@ -176,8 +240,13 @@ fun FocusableCard(
                 }
             }
             .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
+                onClick = {
+                    val now = SystemClock.elapsedRealtime()
+                    if (!longPressConsumed && now - lastLongClickMs >= 500L) {
+                        onClick()
+                    }
+                },
+                onLongClick = if (onLongClick != null) ({ triggerLongClickOnce() }) else null
             ),
         shape = shape,
         color = bgColor,
@@ -195,8 +264,10 @@ fun ChannelLogoBox(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val decodePx = remember(size, density.density) {
-        with(density) { size.roundToPx() }.coerceIn(96, 320)
+    val isLowRamTv = LocalIsLowRamTv.current
+    val decodePx = remember(size, density.density, isLowRamTv) {
+        val raw = with(density) { size.roundToPx() }
+        if (isLowRamTv) raw.coerceIn(72, 160) else raw.coerceIn(96, 320)
     }
     val initials = remember(channel.name) {
         channel.name
@@ -207,6 +278,7 @@ fun ChannelLogoBox(
             .ifEmpty { "TV" }
     }
     val plateShape = remember { RoundedCornerShape(14.dp) }
+    var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -217,32 +289,7 @@ fun ChannelLogoBox(
             .padding(6.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (channel.logoUrl.isNotBlank()) {
-            val request = remember(channel.logoUrl, decodePx) {
-                ImageRequest.Builder(context)
-                    .data(channel.logoUrl)
-                    .size(decodePx)
-                    .crossfade(false)
-                    .build()
-            }
-            val painter = rememberAsyncImagePainter(model = request)
-            if (painter.state !is AsyncImagePainter.State.Success) {
-                Text(
-                    text = initials,
-                    color = OmniColors.Background.copy(alpha = 0.85f),
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(15.5f),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
-                )
-            }
-            Image(
-                painter = painter,
-                contentDescription = channel.name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
+        if (!logoLoaded) {
             Text(
                 text = initials,
                 color = OmniColors.Background.copy(alpha = 0.85f),
@@ -250,6 +297,24 @@ fun ChannelLogoBox(
                 fontSize = scaledSp(15.5f),
                 textAlign = TextAlign.Center,
                 maxLines = 1
+            )
+        }
+        if (channel.logoUrl.isNotBlank()) {
+            val request = remember(channel.logoUrl, decodePx) {
+                ImageRequest.Builder(context)
+                    .data(channel.logoUrl)
+                    .size(decodePx)
+                    .allowRgb565(true)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = channel.name,
+                contentScale = ContentScale.Fit,
+                onSuccess = { logoLoaded = true },
+                onError = { logoLoaded = false },
+                modifier = Modifier.fillMaxSize()
             )
         }
     }

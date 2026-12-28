@@ -94,7 +94,8 @@ class ChannelRepository(
     suspend fun countPrimaryChannels(): Int = withContext(Dispatchers.IO) {
         val total = channelDao.count()
         val iptv = channelDao.countIptvOrg()
-        (total - iptv).coerceAtLeast(0)
+        val extra = channelDao.countAdditional()
+        (total - iptv - extra).coerceAtLeast(0)
     }
 
     /**
@@ -105,7 +106,7 @@ class ChannelRepository(
         val raw = m3uContent ?: runCatching { seedDataLoader.loadBundledIptvOrgTamilM3u() }.getOrDefault("")
         if (raw.isBlank()) return@withContext 0
         val favorites = channelDao.getFavoriteIds().toSet()
-        val reserved = channelDao.getPrimaryChannelNumbers().toSet()
+        val reserved = channelDao.getChannelNumbersExcludingPrefix("iptvorg_").toSet()
         val parsed = M3uParser.parse(
             m3uContent = raw,
             mapper = mapper,
@@ -124,6 +125,44 @@ class ChannelRepository(
 
     suspend fun removeIptvOrgTamil() = withContext(Dispatchers.IO) {
         channelDao.clearIptvOrgChannels()
+    }
+
+    /**
+     * Non-destructively merges a user-added additional IPTV M3U playlist (ID prefix `extra_<hash>_`,
+     * numbers 4001+). Defaults untagged channels to Tamil while auto-routing any other languages
+     * (Hindi, Malayalam, Telugu, Kannada, Bengali, Marathi, English) into their respective filter.
+     */
+    suspend fun syncAdditionalM3uPlaylist(url: String, m3uContent: String): Int = withContext(Dispatchers.IO) {
+        if (m3uContent.isBlank()) return@withContext 0
+        val prefix = additionalPlaylistPrefix(url)
+        val favorites = channelDao.getFavoriteIds().toSet()
+        val reserved = channelDao.getChannelNumbersExcludingPrefix(prefix).toSet()
+        val parsed = M3uParser.parse(
+            m3uContent = m3uContent,
+            mapper = mapper,
+            existingFavorites = favorites,
+            defaultLanguage = AppLanguage.TAMIL,
+            idPrefix = prefix,
+            fallbackNumberStart = 4001,
+            reservedNumbers = reserved,
+            cleanDisplayNames = true
+        )
+        if (parsed.isNotEmpty()) {
+            channelDao.replaceAdditionalChannels(prefix, parsed.map { ChannelEntity.fromDomain(it) })
+        }
+        parsed.size
+    }
+
+    suspend fun removeAdditionalM3uPlaylist(url: String) = withContext(Dispatchers.IO) {
+        channelDao.clearAdditionalChannelsByPrefix(additionalPlaylistPrefix(url))
+    }
+
+    companion object {
+        fun additionalPlaylistPrefix(url: String): String {
+            val normalized = url.trim().lowercase()
+            val hash = normalized.hashCode().toUInt().toString(16).padStart(8, '0')
+            return "extra_${hash}_"
+        }
     }
 
     suspend fun resetToBundledCatalog(keepIptvOrg: Boolean = true) = withContext(Dispatchers.IO) {

@@ -319,10 +319,17 @@ fun HomeScreen(
                     }
                 }
 
-                // Main Content Area (Live TV <-> Guide smooth cross-fade)
+                // Main Content Area (Live TV <-> Guide smooth cross-fade; instant on low-RAM TVs)
+                val isLowRamTv = com.omnijtv.app.ui.theme.LocalIsLowRamTv.current
                 AnimatedContent(
                     targetState = activeTab,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    transitionSpec = {
+                        when {
+                            isLowRamTv -> androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                            isTv -> fadeIn(tween(80)) togetherWith fadeOut(tween(60))
+                            else -> fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                     label = "homeTabTransition"
                 ) { tab ->

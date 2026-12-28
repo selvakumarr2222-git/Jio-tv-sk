@@ -28,7 +28,7 @@ object EpgSyncManager {
      * or `/live/mpd/143`) so even aliased channels (`jtv_sun_tv_hd`) resolve accurate EPG.
      */
     fun extractJioChannelId(channelId: String, streamUrl: String = ""): String {
-        if (channelId.startsWith("iptvorg_")) return ""
+        if (channelId.startsWith("iptvorg_") || channelId.startsWith("extra_")) return ""
         val fromUrl = liveIdRegex.find(streamUrl)?.groupValues?.getOrNull(1)
         if (!fromUrl.isNullOrBlank()) return fromUrl
         if (streamUrl.isNotBlank() &&

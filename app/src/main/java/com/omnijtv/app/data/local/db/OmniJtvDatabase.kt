@@ -28,8 +28,14 @@ interface ChannelDao {
     @Query("SELECT COUNT(*) FROM channels WHERE id LIKE 'iptvorg_%'")
     suspend fun countIptvOrg(): Int
 
-    @Query("SELECT channelNumber FROM channels WHERE id NOT LIKE 'iptvorg_%'")
+    @Query("SELECT COUNT(*) FROM channels WHERE id LIKE 'extra_%'")
+    suspend fun countAdditional(): Int
+
+    @Query("SELECT channelNumber FROM channels WHERE id NOT LIKE 'iptvorg_%' AND id NOT LIKE 'extra_%'")
     suspend fun getPrimaryChannelNumbers(): List<Int>
+
+    @Query("SELECT channelNumber FROM channels WHERE id NOT LIKE :prefix || '%'")
+    suspend fun getChannelNumbersExcludingPrefix(prefix: String): List<Int>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(channels: List<ChannelEntity>)
@@ -37,11 +43,14 @@ interface ChannelDao {
     @Query("UPDATE channels SET isFavorite = :isFavorite WHERE id = :channelId")
     suspend fun setFavorite(channelId: String, isFavorite: Boolean)
 
-    @Query("DELETE FROM channels WHERE id NOT LIKE 'iptvorg_%'")
+    @Query("DELETE FROM channels WHERE id NOT LIKE 'iptvorg_%' AND id NOT LIKE 'extra_%'")
     suspend fun clearPrimaryChannels()
 
     @Query("DELETE FROM channels WHERE id LIKE 'iptvorg_%'")
     suspend fun clearIptvOrgChannels()
+
+    @Query("DELETE FROM channels WHERE id LIKE :prefix || '%'")
+    suspend fun clearAdditionalChannelsByPrefix(prefix: String)
 
     @Query("DELETE FROM channels")
     suspend fun clearAll()
@@ -55,6 +64,12 @@ interface ChannelDao {
     @Transaction
     suspend fun replaceIptvOrgChannels(channels: List<ChannelEntity>) {
         clearIptvOrgChannels()
+        upsertAll(channels)
+    }
+
+    @Transaction
+    suspend fun replaceAdditionalChannels(prefix: String, channels: List<ChannelEntity>) {
+        clearAdditionalChannelsByPrefix(prefix)
         upsertAll(channels)
     }
 

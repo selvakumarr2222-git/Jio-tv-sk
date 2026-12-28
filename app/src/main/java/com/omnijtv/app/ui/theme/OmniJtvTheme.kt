@@ -92,6 +92,7 @@ val LightOmniPalette = OmniPalette(
 
 val LocalOmniPalette = staticCompositionLocalOf { DarkOmniPalette }
 val LocalIsTv = staticCompositionLocalOf { false }
+val LocalIsLowRamTv = staticCompositionLocalOf { false }
 val LocalIsTablet = staticCompositionLocalOf { false }
 val LocalAccessibilityScale = staticCompositionLocalOf { AccessibilityScale.LARGE }
 
@@ -176,6 +177,7 @@ fun OmniJtvTheme(
     isTablet: Boolean,
     accessibilityScale: AccessibilityScale,
     themeMode: AppThemeMode = AppThemeMode.DARK,
+    isLowRamTv: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val useDark = resolveUseDarkTheme(themeMode)
@@ -215,6 +217,7 @@ fun OmniJtvTheme(
     CompositionLocalProvider(
         LocalOmniPalette provides palette,
         LocalIsTv provides isTv,
+        LocalIsLowRamTv provides isLowRamTv,
         LocalIsTablet provides isTablet,
         LocalAccessibilityScale provides accessibilityScale
     ) {

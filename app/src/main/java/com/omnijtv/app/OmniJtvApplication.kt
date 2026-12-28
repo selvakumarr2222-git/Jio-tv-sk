@@ -53,19 +53,23 @@ class OmniJtvApplication : Application(), ImageLoaderFactory {
         container = AppContainer(this)
     }
 
-    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .memoryCache {
-            MemoryCache.Builder(this)
-                .maxSizePercent(0.25)
-                .build()
-        }
-        .diskCache {
-            DiskCache.Builder()
-                .directory(cacheDir.resolve("logo_cache"))
-                .maxSizeBytes(64L * 1024L * 1024L)
-                .build()
-        }
-        .respectCacheHeaders(false)
-        .crossfade(false)
-        .build()
+    override fun newImageLoader(): ImageLoader {
+        val isLowRam = (getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        return ImageLoader.Builder(this)
+            .allowRgb565(true)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(if (isLowRam) 0.14 else 0.22)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("logo_cache"))
+                    .maxSizeBytes((if (isLowRam) 32L else 64L) * 1024L * 1024L)
+                    .build()
+            }
+            .respectCacheHeaders(false)
+            .crossfade(false)
+            .build()
+    }
 }

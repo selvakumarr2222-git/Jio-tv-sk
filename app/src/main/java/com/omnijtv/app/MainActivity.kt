@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() {
         )
 
         val isTvDevice = detectTelevisionMode()
+        val isLowRamTv = isTvDevice &&
+            (getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
 
         // Automatically start the bundled JioTV Go server on this device (no Termux/PC required)
         EmbeddedJioTvGoService.start(this)
@@ -198,7 +200,8 @@ class MainActivity : ComponentActivity() {
                 isTv = isTvDevice,
                 isTablet = isTablet,
                 accessibilityScale = preferences.accessibilityScale,
-                themeMode = preferences.themeMode
+                themeMode = preferences.themeMode,
+                isLowRamTv = isLowRamTv
             ) {
                 Box(
                     modifier = Modifier
@@ -213,18 +216,22 @@ class MainActivity : ComponentActivity() {
                     AnimatedContent(
                         targetState = screenKey,
                         transitionSpec = {
-                            if (targetState == AppScreen.SETTINGS) {
-                                (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
-                                    fadeIn(tween(220))) togetherWith
-                                    (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 10 } +
-                                        fadeOut(tween(180)))
-                            } else if (initialState == AppScreen.SETTINGS) {
-                                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 10 } +
-                                    fadeIn(tween(200))) togetherWith
-                                    (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
-                                        fadeOut(tween(180)))
-                            } else {
-                                fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                            when {
+                                isLowRamTv -> androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                                isTvDevice -> fadeIn(tween(90)) togetherWith fadeOut(tween(70))
+                                targetState == AppScreen.SETTINGS -> {
+                                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
+                                        fadeIn(tween(220))) togetherWith
+                                        (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                            fadeOut(tween(180)))
+                                }
+                                initialState == AppScreen.SETTINGS -> {
+                                    (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                        fadeIn(tween(200))) togetherWith
+                                        (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
+                                            fadeOut(tween(180)))
+                                }
+                                else -> fadeIn(tween(200)) togetherWith fadeOut(tween(160))
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -341,6 +348,7 @@ class MainActivity : ComponentActivity() {
                                 onSelectQualityOverride = viewModel::setSessionQualityOverride,
                                 onSelectAspectRatio = viewModel::setAspectRatioMode,
                                 onSelectChannelAspectRatio = viewModel::setChannelAspectRatio,
+                                onToggleCompatibilityVideoView = viewModel::setUseCompatibilityVideoView,
                                 onSeekBy = { deltaMs -> viewModel.playerManager.seekBy(deltaMs) },
                                 onBackToHome = viewModel::exitPlayerToHome,
                                 previousChannel = previousChannel,
@@ -377,6 +385,7 @@ class MainActivity : ComponentActivity() {
                                     onSetAppLanguage = viewModel::setAppLanguage,
                                     onSetDefaultQuality = viewModel::setDefaultQuality,
                                     onSetAspectRatioMode = viewModel::setAspectRatioMode,
+                                    onSetUseCompatibilityVideoView = viewModel::setUseCompatibilityVideoView,
                                     onSetRemoteDpadMode = viewModel::setRemoteDpadMode,
                                     onSetInvertChannelDirection = viewModel::setInvertChannelDirection,
                                     onSetPreferHardwareDecoding = viewModel::setPreferHardwareDecoding,
@@ -425,6 +434,9 @@ class MainActivity : ComponentActivity() {
                                     onResetCatalog = viewModel::resetBundledCatalog,
                                     onSetIncludeIptvOrgTamil = viewModel::setIncludeIptvOrgTamil,
                                     onSyncIptvOrgTamil = viewModel::syncIptvOrgTamilLive,
+                                    onAddAdditionalM3uUrl = viewModel::addAdditionalM3uUrl,
+                                    onSyncAdditionalM3uUrl = viewModel::syncAdditionalM3uUrl,
+                                    onRemoveAdditionalM3uUrl = viewModel::removeAdditionalM3uUrl,
                                     onBack = { viewModel.navigateTo(AppScreen.HOME) }
                                 )
                             }

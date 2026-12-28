@@ -88,6 +88,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import android.view.LayoutInflater
+import androidx.compose.runtime.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -99,9 +101,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.omnijtv.app.R
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.Channel
@@ -166,6 +171,7 @@ fun PlayerScreen(
     onSelectQualityOverride: (VideoQuality?) -> Unit,
     onSelectAspectRatio: (AspectRatioMode) -> Unit,
     onSelectChannelAspectRatio: (String, AspectRatioMode?) -> Unit = { _, _ -> },
+    onToggleCompatibilityVideoView: (Boolean) -> Unit = {},
     onSeekBy: (Long) -> Unit = {},
     onBackToHome: () -> Unit,
     previousChannel: Channel? = null,
@@ -255,24 +261,60 @@ fun PlayerScreen(
                 }
             }
     ) {
-        // Media3 Surface / PlayerView
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    keepScreenOn = true
-                    player = exoPlayer
-                    resizeMode = computedResizeMode
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-                view.resizeMode = computedResizeMode
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        // Media3 Surface / PlayerView (defaults to SurfaceView for Widevine L1 DRM; opt-in TextureView for older TVs)
+        val useCompatTextureView = preferences.useCompatibilityVideoView
+        key(useCompatTextureView) {
+            var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+            LaunchedEffect(playerViewRef, computedResizeMode, playbackState.videoInfo) {
+                val view = playerViewRef ?: return@LaunchedEffect
+                applyPlayerAspectRatio(
+                    view = view,
+                    exoPlayer = exoPlayer,
+                    resizeMode = computedResizeMode,
+                    videoAspectRatio = playbackState.videoInfo.effectiveAspectRatio,
+                    hasVideoDimensions = playbackState.videoInfo.width > 0 && playbackState.videoInfo.height > 0
+                )
+            }
+            AndroidView(
+                factory = { ctx ->
+                    val created = if (useCompatTextureView) {
+                        LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView
+                    } else {
+                        PlayerView(ctx).apply {
+                            useController = false
+                            keepScreenOn = true
+                        }
+                    }
+                    created.apply {
+                        useController = false
+                        keepScreenOn = true
+                        player = exoPlayer
+                        applyPlayerAspectRatio(
+                            view = this,
+                            exoPlayer = exoPlayer,
+                            resizeMode = computedResizeMode,
+                            videoAspectRatio = playbackState.videoInfo.effectiveAspectRatio,
+                            hasVideoDimensions = playbackState.videoInfo.width > 0 && playbackState.videoInfo.height > 0
+                        )
+                        playerViewRef = this
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                    playerViewRef = view
+                    applyPlayerAspectRatio(
+                        view = view,
+                        exoPlayer = exoPlayer,
+                        resizeMode = computedResizeMode,
+                        videoAspectRatio = playbackState.videoInfo.effectiveAspectRatio,
+                        hasVideoDimensions = playbackState.videoInfo.width > 0 && playbackState.videoInfo.height > 0
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Buffering Indicator (clean centered animation only)
         if (playbackState.isBuffering && playbackState.errorMessage == null) {
@@ -1300,6 +1342,14 @@ fun PlayerScreen(
                         }
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                DrawerOptionRow(
+                    label = "TV Compatibility Video Mode (fixes Aspect Ratio on older TVs)",
+                    selected = preferences.useCompatibilityVideoView,
+                    onClick = {
+                        onToggleCompatibilityVideoView(!preferences.useCompatibilityVideoView)
+                    }
+                )
             }
         }
 
@@ -1600,3 +1650,47 @@ private fun DrawerOptionRow(
         }
     }
 }
+
+/**
+ * Forces Media3's ExoPlayer scaling mode AND AspectRatioFrameLayout bounds to update immediately.
+ * Older Android TV hardware composers (e.g., 32" Mi TV on Android 9/11) often ignore dynamic
+ * `PlayerView.resizeMode` changes unless `exo_content_frame`, `videoSurfaceView`, and
+ * `exoPlayer.videoScalingMode` are all explicitly updated and re-laid out.
+ */
+@OptIn(UnstableApi::class)
+private fun applyPlayerAspectRatio(
+    view: PlayerView,
+    exoPlayer: ExoPlayer,
+    resizeMode: Int,
+    videoAspectRatio: Float,
+    hasVideoDimensions: Boolean
+) {
+    view.resizeMode = resizeMode
+    val desiredScalingMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+        C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+    } else {
+        C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+    }
+    if (exoPlayer.videoScalingMode != desiredScalingMode) {
+        runCatching { exoPlayer.videoScalingMode = desiredScalingMode }
+    }
+    val contentFrame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+    if (contentFrame != null) {
+        contentFrame.setResizeMode(resizeMode)
+        if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FILL) {
+            contentFrame.setAspectRatio(0f)
+        } else if (hasVideoDimensions && videoAspectRatio > 0f) {
+            contentFrame.setAspectRatio(videoAspectRatio)
+        }
+        contentFrame.requestLayout()
+        contentFrame.invalidate()
+    }
+    view.videoSurfaceView?.requestLayout()
+    view.requestLayout()
+    view.post {
+        contentFrame?.requestLayout()
+        view.videoSurfaceView?.requestLayout()
+        view.requestLayout()
+    }
+}
+

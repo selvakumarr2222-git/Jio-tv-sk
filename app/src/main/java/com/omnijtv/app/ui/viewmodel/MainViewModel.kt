@@ -13,6 +13,7 @@ import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.ChannelCategory
 import com.omnijtv.app.core.model.ChannelSourceType
 import com.omnijtv.app.core.model.ChannelWithEpg
+import com.omnijtv.app.core.model.EpgProgram
 import com.omnijtv.app.core.model.RemoteDpadMode
 import com.omnijtv.app.core.model.UiMode
 import com.omnijtv.app.core.model.UserPreferences
@@ -46,7 +47,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 enum class AppScreen {
@@ -299,6 +302,9 @@ class MainViewModel(
     private val channelEpgFetchTimestamps = mutableMapOf<String, Long>()
     private val inFlightChannelEpg = mutableSetOf<String>()
     private val epgFetchSemaphore = Semaphore(4)
+    private val pendingEpgMutex = Mutex()
+    private val pendingEpgPrograms = mutableListOf<EpgProgram>()
+    private var pendingEpgFlushJob: Job? = null
     private var lastAutoRecoveryAttemptMs = 0L
 
     private var dialerTimeoutJob: Job? = null
@@ -365,7 +371,9 @@ class MainViewModel(
             combine(
                 EmbeddedJioTvGoService.state.map { it is EmbeddedServerState.Running }.distinctUntilChanged(),
                 preferences.map { Triple(it.isJioLoggedIn, it.channelSourceType, it.jiotvGoServerUrl) }.distinctUntilChanged(),
-                allChannelsFlow.map { list -> list.count { !it.id.startsWith("iptvorg_") } }.distinctUntilChanged()
+                allChannelsFlow.map { list ->
+                    list.count { !it.id.startsWith("iptvorg_") && !it.id.startsWith("extra_") }
+                }.distinctUntilChanged()
             ) { serverRunning, prefInfo, primaryCount ->
                 Triple(serverRunning, prefInfo, primaryCount)
             }.collect { (serverRunning, prefInfo, primaryCount) ->
@@ -506,9 +514,29 @@ class MainViewModel(
         }
     }
 
+    private suspend fun enqueueEpgProgramsForBatchWrite(programs: List<EpgProgram>) {
+        if (programs.isEmpty()) return
+        pendingEpgMutex.withLock {
+            pendingEpgPrograms.addAll(programs)
+            if (pendingEpgFlushJob?.isActive != true) {
+                pendingEpgFlushJob = viewModelScope.launch {
+                    delay(500L)
+                    val batch = pendingEpgMutex.withLock {
+                        val copy = pendingEpgPrograms.toList()
+                        pendingEpgPrograms.clear()
+                        copy
+                    }
+                    if (batch.isNotEmpty()) {
+                        channelRepository.upsertChannelEpg(batch)
+                    }
+                }
+            }
+        }
+    }
+
     fun requestChannelEpg(channel: Channel, dayOffset: Int = 0) {
         if (preferences.value.channelSourceType != ChannelSourceType.JIOTV_GO) return
-        if (channel.id.startsWith("iptvorg_")) return
+        if (channel.id.startsWith("iptvorg_") || channel.id.startsWith("extra_")) return
         val safeOffset = dayOffset.coerceIn(0, 7)
         val cacheKey = "${channel.id}_d$safeOffset"
         val now = System.currentTimeMillis()
@@ -530,7 +558,7 @@ class MainViewModel(
                     ) {
                         is ApiResult.Success -> {
                             if (res.data.isNotEmpty()) {
-                                channelRepository.upsertChannelEpg(res.data)
+                                enqueueEpgProgramsForBatchWrite(res.data)
                                 channelEpgFetchTimestamps[cacheKey] = System.currentTimeMillis()
                             } else {
                                 // Backoff 5 min for channels that have no published schedule
@@ -1046,6 +1074,15 @@ class MainViewModel(
         preferencesRepository.setAspectRatioMode(mode)
     }
 
+    fun setUseCompatibilityVideoView(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setUseCompatibilityVideoView(enabled)
+        _statusMessage.value = if (enabled) {
+            "TV Aspect Ratio Compatibility enabled (TextureView). Turn off if DRM channels show black."
+        } else {
+            "Standard video surface enabled (best for Widevine DRM & 4K)."
+        }
+    }
+
     fun setChannelAspectRatio(channelId: String, mode: AspectRatioMode?) = viewModelScope.launch {
         val updated = preferences.value.customAspectRatios.toMutableMap()
         if (mode == null) updated.remove(channelId) else updated[channelId] = mode
@@ -1101,15 +1138,18 @@ class MainViewModel(
     }
 
     fun hideChannel(channel: Channel) = viewModelScope.launch {
+        val currentList = homeUiState.value.displayedChannels.map { it.channel }
         val updated = preferences.value.hiddenChannelIds + channel.id
         preferencesRepository.setHiddenChannelIds(updated)
         val msg = "Removed \"${channel.name}\" from channel list. Restore anytime in Settings → Channels."
         _statusMessage.value = msg
         showQuickToast("Removed ${channel.name}")
         if (_currentScreen.value == AppScreen.PLAYER && _activeChannel.value?.id == channel.id) {
-            val next = homeUiState.value.displayedChannels
-                .map { it.channel }
-                .firstOrNull { it.id !in updated }
+            val next = ChannelIndexEngine.pickNextAfterRemoval(
+                displayed = currentList,
+                removedId = channel.id,
+                hiddenIds = updated
+            )
             if (next != null) {
                 tuneToChannel(next, openPlayer = true)
             } else {
@@ -1426,6 +1466,58 @@ class MainViewModel(
                 }
             }
             _isSourceBusy.value = false
+        }
+    }
+
+    fun addAdditionalM3uUrl(rawUrl: String) {
+        val cleaned = rawUrl.trim()
+        if (cleaned.isEmpty()) {
+            _statusMessage.value = "Enter a valid M3U URL first."
+            return
+        }
+        val normalized = JioTvGoClient.normalizeServerUrl(cleaned)
+        if (!normalized.startsWith("http://", ignoreCase = true) &&
+            !normalized.startsWith("https://", ignoreCase = true)
+        ) {
+            _statusMessage.value = "IPTV link must start with http:// or https://"
+            return
+        }
+        if (_isSourceBusy.value) return
+        viewModelScope.launch {
+            _isSourceBusy.value = true
+            when (val res = JioTvGoClient.fetchUrlText(normalized)) {
+                is ApiResult.Success -> {
+                    if (!res.data.contains("#EXTINF", ignoreCase = true)) {
+                        _statusMessage.value = "Link loaded, but no valid #EXTINF channels were found."
+                    } else {
+                        val count = channelRepository.syncAdditionalM3uPlaylist(normalized, res.data)
+                        if (count > 0) {
+                            val updatedUrls = (preferences.value.additionalM3uUrls + normalized).distinct()
+                            preferencesRepository.setAdditionalM3uUrls(updatedUrls)
+                            _statusMessage.value = "Added $count channels from extra IPTV link (auto-sorted by language)."
+                        } else {
+                            _statusMessage.value = "No valid channels found in that IPTV link."
+                        }
+                    }
+                }
+                is ApiResult.Error -> {
+                    _statusMessage.value = "Could not load IPTV link: ${res.message}"
+                }
+            }
+            _isSourceBusy.value = false
+        }
+    }
+
+    fun syncAdditionalM3uUrl(url: String) {
+        addAdditionalM3uUrl(url)
+    }
+
+    fun removeAdditionalM3uUrl(url: String) {
+        viewModelScope.launch {
+            channelRepository.removeAdditionalM3uPlaylist(url)
+            val updatedUrls = preferences.value.additionalM3uUrls.filterNot { it.equals(url, ignoreCase = true) }
+            preferencesRepository.setAdditionalM3uUrls(updatedUrls)
+            _statusMessage.value = "Removed extra IPTV link and its channels."
         }
     }
 

@@ -46,7 +46,9 @@ data class SettingsBackupPayload(
     val customChannelNumbers: Map<String, Int> = emptyMap(),
     val customAspectRatios: Map<String, AspectRatioMode> = emptyMap(),
     val customCategoryChannelIds: List<String> = emptyList(),
-    val includeIptvOrgTamil: Boolean = true
+    val includeIptvOrgTamil: Boolean = true,
+    val additionalM3uUrls: List<String> = emptyList(),
+    val useCompatibilityVideoView: Boolean = false
 )
 
 object SettingsBackupManager {
@@ -84,7 +86,9 @@ object SettingsBackupManager {
             customChannelNumbers = prefs.customChannelNumbers,
             customAspectRatios = prefs.customAspectRatios,
             customCategoryChannelIds = prefs.customCategoryChannelIds.toList(),
-            includeIptvOrgTamil = prefs.includeIptvOrgTamil
+            includeIptvOrgTamil = prefs.includeIptvOrgTamil,
+            additionalM3uUrls = prefs.additionalM3uUrls,
+            useCompatibilityVideoView = prefs.useCompatibilityVideoView
         )
         return json.encodeToString(SettingsBackupPayload.serializer(), payload)
     }

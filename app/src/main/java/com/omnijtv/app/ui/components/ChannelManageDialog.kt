@@ -1,5 +1,6 @@
 package com.omnijtv.app.ui.components
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -46,15 +47,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,8 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.ui.theme.LocalIsLowRamTv
+import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
+import kotlinx.coroutines.delay
 
 enum class ManageSheetMode {
     MAIN,
@@ -97,11 +110,28 @@ fun ChannelManageDialog(
     onInputFocusChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val isTv = LocalIsTv.current
+    val isLowRamTv = LocalIsLowRamTv.current
     var mode by remember(channel.id, initialMode) { mutableStateOf(initialMode) }
     var digits by remember(channel.id) { mutableStateOf("") }
     var conflictChannel by remember(channel.id) { mutableStateOf<Channel?>(null) }
     var suggestedFreeNumber by remember(channel.id) { mutableStateOf<Int?>(null) }
     var feedback by remember(channel.id) { mutableStateOf<String?>(null) }
+
+    // Guard against the trailing KeyUp / repeated KeyDown from the long-press OK that opened this dialog.
+    // On Android TV, the new Dialog window receives the KeyUp when the user releases OK, which previously
+    // triggered the first focused button (Close) and dismissed the options sheet immediately!
+    val openedAtMs = remember(channel.id) { SystemClock.elapsedRealtime() }
+    var awaitingInitialRelease by remember(channel.id) { mutableStateOf(true) }
+    LaunchedEffect(channel.id) {
+        delay(800L)
+        awaitingInitialRelease = false
+    }
+    val safeDismiss: () -> Unit = {
+        if (SystemClock.elapsedRealtime() - openedAtMs >= 400L) {
+            onDismiss()
+        }
+    }
 
     DisposableEffect(mode) {
         // Prevent TV remote global dialer from hijacking keys while using the keypad sub-view
@@ -128,7 +158,7 @@ fun ChannelManageDialog(
             if (mode != ManageSheetMode.MAIN && initialMode == ManageSheetMode.MAIN) {
                 mode = ManageSheetMode.MAIN
             } else {
-                onDismiss()
+                safeDismiss()
             }
         },
         properties = DialogProperties(
@@ -148,15 +178,45 @@ fun ChannelManageDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 460.dp)
-                .padding(vertical = 20.dp),
+                .padding(vertical = 20.dp)
+                .onPreviewKeyEvent { ev ->
+                    val isCenter = ev.key == Key.DirectionCenter ||
+                        ev.key == Key.Enter ||
+                        ev.key == Key.NumPadEnter
+                    if (awaitingInitialRelease && isCenter) {
+                        val elapsed = SystemClock.elapsedRealtime() - openedAtMs
+                        if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount > 0) {
+                            return@onPreviewKeyEvent true
+                        }
+                        if (ev.type == KeyEventType.KeyUp) {
+                            awaitingInitialRelease = false
+                            if (elapsed < 1500L) {
+                                return@onPreviewKeyEvent true
+                            }
+                        }
+                    } else if (awaitingInitialRelease && ev.type == KeyEventType.KeyDown &&
+                        (ev.key == Key.DirectionUp || ev.key == Key.DirectionDown ||
+                            ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight ||
+                            ev.key == Key.Back)
+                    ) {
+                        awaitingInitialRelease = false
+                    }
+                    false
+                },
             shape = RoundedCornerShape(28.dp),
             color = OmniColors.Surface,
             border = BorderStroke(1.dp, OmniColors.BorderSubtle),
-            shadowElevation = 24.dp
+            shadowElevation = if (isLowRamTv) 0.dp else 24.dp
         ) {
             AnimatedContent(
                 targetState = mode,
-                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = {
+                    if (isTv) {
+                        fadeIn(tween(80)) togetherWith fadeOut(tween(60))
+                    } else {
+                        fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                    }
+                },
                 label = "manageSheetMode"
             ) { currentMode ->
                 when (currentMode) {
@@ -168,6 +228,7 @@ fun ChannelManageDialog(
                         currentPosition = currentPosition,
                         totalCount = totalCount,
                         onOpenEditNumber = {
+                            if (awaitingInitialRelease && SystemClock.elapsedRealtime() - openedAtMs < 400L) return@MainManageView
                             digits = ""
                             conflictChannel = null
                             suggestedFreeNumber = null
@@ -190,7 +251,7 @@ fun ChannelManageDialog(
                             onHideChannel()
                             onDismiss()
                         },
-                        onDismiss = onDismiss
+                        onDismiss = safeDismiss
                     )
 
                     ManageSheetMode.EDIT_NUMBER -> BuiltInKeypadView(
@@ -319,6 +380,16 @@ private fun MainManageView(
     onHideChannel: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isTv = LocalIsTv.current
+    val primaryActionFocus = remember { FocusRequester() }
+    LaunchedEffect(channel.id, isTv) {
+        if (isTv) {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { primaryActionFocus.requestFocus() }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -420,7 +491,9 @@ private fun MainManageView(
                         Button(
                             onClick = onOpenEditNumber,
                             shape = RoundedCornerShape(50),
-                            modifier = Modifier.tvFocusRing(borderColor = Color.White),
+                            modifier = Modifier
+                                .focusRequester(primaryActionFocus)
+                                .tvFocusRing(borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold

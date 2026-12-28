@@ -60,6 +60,8 @@ class PreferencesRepository(private val context: Context) {
         val CUSTOM_CATEGORY_IDS = stringPreferencesKey("custom_category_ids")
         val INCLUDE_IPTV_ORG_TAMIL = booleanPreferencesKey("include_iptv_org_tamil")
         val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
+        val ADDITIONAL_M3U_URLS = stringPreferencesKey("additional_m3u_urls")
+        val USE_COMPAT_VIDEO_VIEW = booleanPreferencesKey("use_compat_video_view")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -142,7 +144,14 @@ class PreferencesRepository(private val context: Context) {
                 ?.toSet()
                 ?: emptySet(),
             includeIptvOrgTamil = prefs[Keys.INCLUDE_IPTV_ORG_TAMIL] ?: true,
-            previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER]
+            previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER],
+            additionalM3uUrls = prefs[Keys.ADDITIONAL_M3U_URLS]
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?: emptyList(),
+            useCompatibilityVideoView = prefs[Keys.USE_COMPAT_VIDEO_VIEW] ?: false
         )
     }
 
@@ -230,6 +239,16 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setIncludeIptvOrgTamil(include: Boolean) = update {
         it[Keys.INCLUDE_IPTV_ORG_TAMIL] = include
     }
+    suspend fun setAdditionalM3uUrls(urls: List<String>) = update {
+        it[Keys.ADDITIONAL_M3U_URLS] = urls
+            .map { u -> u.trim() }
+            .filter { u -> u.isNotEmpty() }
+            .distinct()
+            .joinToString("\n")
+    }
+    suspend fun setUseCompatibilityVideoView(enabled: Boolean) = update {
+        it[Keys.USE_COMPAT_VIDEO_VIEW] = enabled
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
@@ -272,6 +291,12 @@ class PreferencesRepository(private val context: Context) {
                 .joinToString("\n") { (id, mode) -> "$id=${mode.name}" }
             prefs[Keys.CUSTOM_CATEGORY_IDS] = payload.customCategoryChannelIds.joinToString("\n")
             prefs[Keys.INCLUDE_IPTV_ORG_TAMIL] = payload.includeIptvOrgTamil
+            prefs[Keys.ADDITIONAL_M3U_URLS] = payload.additionalM3uUrls
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString("\n")
+            prefs[Keys.USE_COMPAT_VIDEO_VIEW] = payload.useCompatibilityVideoView
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

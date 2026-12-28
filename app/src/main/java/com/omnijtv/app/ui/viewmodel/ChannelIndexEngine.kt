@@ -78,7 +78,7 @@ object ChannelIndexEngine {
                         compareByDescending<Channel> {
                             preferredLanguage != AppLanguage.ALL && it.language == preferredLanguage
                         }
-                            .thenByDescending { !it.id.startsWith("iptvorg_") }
+                            .thenByDescending { !it.id.startsWith("iptvorg_") && !it.id.startsWith("extra_") }
                             .thenByDescending { it.isFavorite }
                             .thenByDescending { it.isUhd4k }
                             .thenByDescending { it.isHd }
@@ -88,6 +88,31 @@ object ChannelIndexEngine {
                 }
             }
             .sortedBy { it.channelNumber }
+    }
+
+    /**
+     * Picks the channel to switch to when the currently playing channel is hidden/removed:
+     * prefers the next visible channel after [removedId], falling back to the previous visible
+     * channel if [removedId] was last, or null if no channels remain.
+     */
+    fun pickNextAfterRemoval(
+        displayed: List<Channel>,
+        removedId: String,
+        hiddenIds: Set<String>
+    ): Channel? {
+        val removedIdx = displayed.indexOfFirst { it.id == removedId }
+        if (removedIdx >= 0) {
+            for (i in (removedIdx + 1) until displayed.size) {
+                val candidate = displayed[i]
+                if (candidate.id !in hiddenIds) return candidate
+            }
+            for (i in (removedIdx - 1) downTo 0) {
+                val candidate = displayed[i]
+                if (candidate.id !in hiddenIds) return candidate
+            }
+            return null
+        }
+        return displayed.firstOrNull { it.id !in hiddenIds }
     }
 
     private val explicitLanguageMap: Map<String, AppLanguage?> = mapOf(

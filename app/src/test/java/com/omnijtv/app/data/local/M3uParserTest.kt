@@ -58,4 +58,40 @@ class M3uParserTest {
         assertEquals(ChannelCategory.DEVOTIONAL, devotional.category)
         assertTrue(devotional.isHd)
     }
+
+    @Test
+    fun `additional IPTV link defaults untagged channels to Tamil and routes other languages accurately`() {
+        val sampleM3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="LocalTamil" group-title="Entertainment",Puthiya Thalaimurai
+            https://cdn.example.com/pt.m3u8
+            #EXTINF:-1 tvg-id="HindiNews" tvg-language="hin",Aaj News
+            https://cdn.example.com/aaj.m3u8
+            #EXTINF:-1 tvg-id="MalMovie" group-title="Malayalam Movies",Asianet Movies
+            https://cdn.example.com/mal.m3u8
+            #EXTINF:-1 tvg-id="TelTV" tvg-language="te,en",ETV Cinema
+            https://cdn.example.com/tel.m3u8
+            #EXTINF:-1 tvg-id="KanTV",TV9 Kannada
+            https://cdn.example.com/kan.m3u8
+        """.trimIndent()
+
+        val mapper = ChannelNumberMapper(ChannelNumberMapConfig())
+        val channels = M3uParser.parse(
+            m3uContent = sampleM3u,
+            mapper = mapper,
+            defaultLanguage = AppLanguage.TAMIL,
+            idPrefix = "extra_deadbeef_",
+            fallbackNumberStart = 4001,
+            cleanDisplayNames = true
+        )
+
+        assertEquals(5, channels.size)
+        assertEquals(AppLanguage.TAMIL, channels[0].language)
+        assertEquals(AppLanguage.HINDI, channels[1].language)
+        assertEquals(AppLanguage.MALAYALAM, channels[2].language)
+        assertEquals(AppLanguage.TELUGU, channels[3].language)
+        assertEquals(AppLanguage.KANNADA, channels[4].language)
+        assertEquals(4001, channels[0].channelNumber)
+        assertTrue(channels.all { it.id.startsWith("extra_deadbeef_") })
+    }
 }

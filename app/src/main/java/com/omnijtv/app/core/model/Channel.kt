@@ -87,5 +87,7 @@ data class UserPreferences(
     val customAspectRatios: Map<String, AspectRatioMode> = emptyMap(),
     val customCategoryChannelIds: Set<String> = emptySet(),
     val includeIptvOrgTamil: Boolean = true,
-    val previousWatchedChannelNumber: Int? = null
+    val previousWatchedChannelNumber: Int? = null,
+    val additionalM3uUrls: List<String> = emptyList(),
+    val useCompatibilityVideoView: Boolean = false
 )

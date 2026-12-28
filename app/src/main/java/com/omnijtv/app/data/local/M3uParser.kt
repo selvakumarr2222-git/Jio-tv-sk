@@ -201,24 +201,47 @@ object M3uParser {
         )
     }
 
-    private fun inferLanguage(
+    private val langTokenSplitRegex = Regex("""[,;/\s|_]+""")
+    private val langWordPatterns: List<Pair<Regex, AppLanguage>> = listOf(
+        Regex("""\btamil\b""", RegexOption.IGNORE_CASE) to AppLanguage.TAMIL,
+        Regex("""\bhindi\b""", RegexOption.IGNORE_CASE) to AppLanguage.HINDI,
+        Regex("""\bmalayalam\b""", RegexOption.IGNORE_CASE) to AppLanguage.MALAYALAM,
+        Regex("""\btelugu\b""", RegexOption.IGNORE_CASE) to AppLanguage.TELUGU,
+        Regex("""\bkannada\b""", RegexOption.IGNORE_CASE) to AppLanguage.KANNADA,
+        Regex("""\b(bengali|bangla)\b""", RegexOption.IGNORE_CASE) to AppLanguage.BENGALI,
+        Regex("""\bmarathi\b""", RegexOption.IGNORE_CASE) to AppLanguage.MARATHI,
+        Regex("""\benglish\b""", RegexOption.IGNORE_CASE) to AppLanguage.ENGLISH
+    )
+
+    private fun inferLanguageFromToken(token: String): AppLanguage? = when (token.lowercase()) {
+        "ta", "tam", "tamil" -> AppLanguage.TAMIL
+        "hi", "hin", "hindi" -> AppLanguage.HINDI
+        "ml", "mal", "malayalam" -> AppLanguage.MALAYALAM
+        "te", "tel", "telugu" -> AppLanguage.TELUGU
+        "kn", "kan", "kannada" -> AppLanguage.KANNADA
+        "bn", "ben", "bengali", "bangla" -> AppLanguage.BENGALI
+        "mr", "mar", "marathi" -> AppLanguage.MARATHI
+        "en", "eng", "english" -> AppLanguage.ENGLISH
+        else -> null
+    }
+
+    internal fun inferLanguage(
         tvgLang: String,
         group: String,
         name: String,
         fallback: AppLanguage = AppLanguage.ENGLISH
     ): AppLanguage {
-        val combined = "$tvgLang $group $name".lowercase()
-        return when {
-            combined.contains("tamil") || (combined.contains("ta") && tvgLang.equals("ta", true)) -> AppLanguage.TAMIL
-            combined.contains("hindi") || tvgLang.equals("hi", true) -> AppLanguage.HINDI
-            combined.contains("malayalam") || tvgLang.equals("ml", true) -> AppLanguage.MALAYALAM
-            combined.contains("telugu") || tvgLang.equals("te", true) -> AppLanguage.TELUGU
-            combined.contains("kannada") || tvgLang.equals("kn", true) -> AppLanguage.KANNADA
-            combined.contains("bengali") || combined.contains("bangla") || tvgLang.equals("bn", true) -> AppLanguage.BENGALI
-            combined.contains("marathi") || tvgLang.equals("mr", true) -> AppLanguage.MARATHI
-            combined.contains("english") || tvgLang.equals("en", true) -> AppLanguage.ENGLISH
-            else -> fallback
+        if (tvgLang.isNotBlank()) {
+            for (token in tvgLang.split(langTokenSplitRegex)) {
+                val matched = inferLanguageFromToken(token.trim())
+                if (matched != null) return matched
+            }
         }
+        val groupAndName = "$group $name"
+        for ((pattern, lang) in langWordPatterns) {
+            if (pattern.containsMatchIn(groupAndName)) return lang
+        }
+        return fallback
     }
 
     /**

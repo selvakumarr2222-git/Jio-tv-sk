@@ -185,4 +185,39 @@ class ChannelIndexEngineTest {
         )
         assertEquals(2, counts[ChannelCategory.MY_LIST])
     }
+
+    @Test
+    fun `pickNextAfterRemoval chooses next channel or previous if last was removed`() {
+        // Middle channel (index 1: jtv_sun_news) -> picks index 2 (jtv_times_now)
+        val afterMiddle = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = channels,
+            removedId = "jtv_sun_news",
+            hiddenIds = setOf("jtv_sun_news")
+        )
+        assertEquals("jtv_times_now", afterMiddle?.id)
+
+        // First channel (index 0: jtv_sun_tv_hd) -> picks index 1 (jtv_sun_news)
+        val afterFirst = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = channels,
+            removedId = "jtv_sun_tv_hd",
+            hiddenIds = setOf("jtv_sun_tv_hd")
+        )
+        assertEquals("jtv_sun_news", afterFirst?.id)
+
+        // Last channel (index 3: jtv_aaj_tak_hd) -> falls back to index 2 (jtv_times_now)
+        val afterLast = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = channels,
+            removedId = "jtv_aaj_tak_hd",
+            hiddenIds = setOf("jtv_aaj_tak_hd")
+        )
+        assertEquals("jtv_times_now", afterLast?.id)
+
+        // Sole remaining channel removed -> returns null
+        val afterOnly = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = listOf(channels.first()),
+            removedId = channels.first().id,
+            hiddenIds = setOf(channels.first().id)
+        )
+        assertEquals(null, afterOnly)
+    }
 }
