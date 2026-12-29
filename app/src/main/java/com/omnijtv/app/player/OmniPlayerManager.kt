@@ -133,26 +133,38 @@ class OmniPlayerManager(private val context: Context) {
 
         val loadControl = buildLoadControl(preferences.bufferProfile)
 
-        // Enable cross-protocol redirects (http://127.0.0.1:5001 -> https://cdn...) and per-channel headers
-        // Keep HTTP connect/read timeouts at 5s so stalled live streams trigger auto-reconnect quickly
+        // Enable cross-protocol redirects (http://127.0.0.1:5001 -> https://cdn...) and per-channel headers.
+        // Cache the underlying factory per header set to avoid reallocating on every HLS/DASH segment,
+        // and use realistic timeouts (8s connect / 12s read) so brief CDN spikes don't abort segments & stutter.
+        var cachedHeaderRef: Map<String, String>? = null
+        var cachedHttpFactory: DefaultHttpDataSource.Factory? = null
         val dynamicHttpDataSourceFactory = DataSource.Factory {
             val headers = activeStreamHeaders
-            val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-            val extraHeaders = headers.filterKeys { k -> !k.equals("User-Agent", true) }
-            DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(5_000)
-                .setReadTimeoutMs(5_000)
-                .apply {
-                    if (!ua.isNullOrBlank()) setUserAgent(ua)
-                    if (extraHeaders.isNotEmpty()) setDefaultRequestProperties(extraHeaders)
-                }
-                .createDataSource()
+            val existing = cachedHttpFactory
+            val factory = if (existing != null && cachedHeaderRef === headers) {
+                existing
+            } else {
+                val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+                val extraHeaders = headers.filterKeys { k -> !k.equals("User-Agent", true) }
+                DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(8_000)
+                    .setReadTimeoutMs(12_000)
+                    .apply {
+                        if (!ua.isNullOrBlank()) setUserAgent(ua)
+                        if (extraHeaders.isNotEmpty()) setDefaultRequestProperties(extraHeaders)
+                    }
+                    .also {
+                        cachedHeaderRef = headers
+                        cachedHttpFactory = it
+                    }
+            }
+            factory.createDataSource()
         }
         val drmHttpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(5_000)
-            .setReadTimeoutMs(5_000)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(dynamicHttpDataSourceFactory)
             .setDrmSessionManagerProvider { mediaItem ->
@@ -192,6 +204,12 @@ class OmniPlayerManager(private val context: Context) {
     }
 
     private fun buildLoadControl(profile: BufferProfile): DefaultLoadControl {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val mem = android.app.ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mem)
+        val isLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..2_200_000_000L)
+        // Cap target buffer bytes on low-RAM TVs so HD/4K buffering never triggers GC pauses/stutters.
+        val maxBufferBytes = if (isLowRam) 24 * 1024 * 1024 else 48 * 1024 * 1024
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 profile.minBufferMs,
@@ -199,7 +217,8 @@ class OmniPlayerManager(private val context: Context) {
                 profile.playbackStartMs,
                 profile.rebufferMs
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setTargetBufferBytes(maxBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
     }
 
@@ -457,37 +476,61 @@ class OmniPlayerManager(private val context: Context) {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val p = exoPlayer
             val seekable = p != null && p.isCurrentMediaItemSeekable && p.duration > 5_000L
-            _playbackState.update { it.copy(isPlaying = isPlaying, isSeekable = seekable) }
+            _playbackState.update { state ->
+                if (state.isPlaying == isPlaying && state.isSeekable == seekable) state
+                else state.copy(isPlaying = isPlaying, isSeekable = seekable)
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val p = exoPlayer
             val seekable = p != null && p.isCurrentMediaItemSeekable && p.duration > 5_000L
-            _playbackState.update {
-                it.copy(
-                    isBuffering = playbackState == Player.STATE_BUFFERING,
-                    isSeekable = seekable,
-                    errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage,
-                    retryAttempt = if (playbackState == Player.STATE_READY) 0 else it.retryAttempt
-                )
+            val buffering = playbackState == Player.STATE_BUFFERING
+            _playbackState.update { state ->
+                val nextErr = if (playbackState == Player.STATE_READY) null else state.errorMessage
+                val nextRetry = if (playbackState == Player.STATE_READY) 0 else state.retryAttempt
+                if (state.isBuffering == buffering &&
+                    state.isSeekable == seekable &&
+                    state.errorMessage == nextErr &&
+                    state.retryAttempt == nextRetry
+                ) {
+                    state
+                } else {
+                    state.copy(
+                        isBuffering = buffering,
+                        isSeekable = seekable,
+                        errorMessage = nextErr,
+                        retryAttempt = nextRetry
+                    )
+                }
             }
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             val p = exoPlayer
             val seekable = p != null && p.isCurrentMediaItemSeekable && p.duration > 5_000L
-            _playbackState.update { it.copy(isSeekable = seekable) }
+            _playbackState.update { state ->
+                if (state.isSeekable == seekable) state else state.copy(isSeekable = seekable)
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             _playbackState.update { state ->
-                state.copy(
-                    videoInfo = state.videoInfo.copy(
-                        width = videoSize.width,
-                        height = videoSize.height,
-                        pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                val info = state.videoInfo
+                if (info.width == videoSize.width &&
+                    info.height == videoSize.height &&
+                    info.pixelWidthHeightRatio == videoSize.pixelWidthHeightRatio
+                ) {
+                    state
+                } else {
+                    state.copy(
+                        videoInfo = info.copy(
+                            width = videoSize.width,
+                            height = videoSize.height,
+                            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -544,13 +587,22 @@ class OmniPlayerManager(private val context: Context) {
                 .maxOrNull()
                 ?.takeIf { it > 0 } ?: 0
 
+            val subDisabled = !anySubtitleSelected
             _playbackState.update { state ->
-                state.copy(
-                    audioTracks = audioList,
-                    subtitleTracks = subtitleList,
-                    subtitlesDisabled = !anySubtitleSelected,
-                    videoInfo = state.videoInfo.copy(bitrateBps = activeVideoBitrate)
-                )
+                if (state.audioTracks == audioList &&
+                    state.subtitleTracks == subtitleList &&
+                    state.subtitlesDisabled == subDisabled &&
+                    state.videoInfo.bitrateBps == activeVideoBitrate
+                ) {
+                    state
+                } else {
+                    state.copy(
+                        audioTracks = audioList,
+                        subtitleTracks = subtitleList,
+                        subtitlesDisabled = subDisabled,
+                        videoInfo = state.videoInfo.copy(bitrateBps = activeVideoBitrate)
+                    )
+                }
             }
         }
 

@@ -270,29 +270,13 @@ fun PlayerScreen(
                 }
             }
     ) {
-        // Smart video surface selection:
-        // - Widevine DRM & 4K UHD default to SurfaceView (required for secure L1 playback).
-        // - Non-DRM HD/SD on legacy Android TV (Android 11 and below, e.g. older 32" Mi TV) OR when
-        //   user enables Compatibility Mode uses TextureView + GPU Matrix transform (guaranteed Fit/Fill/Zoom!).
+        // Use zero-copy hardware SurfaceView by default on ALL devices (prevents GPU stutter on low-end TVs
+        // AND keeps Widevine L1 DRM working). TextureView + GPU Matrix is only used when the user explicitly
+        // turns on "TV Aspect Ratio Compatibility (TextureView)".
         val isTv = LocalIsTv.current
-        val isNonDrmSdOrHd = (channel == null || channel.drmLicenseUrl.isBlank()) && !(channel?.isUhd4k == true)
-        val isLegacyAndroidTv = isTv && Build.VERSION.SDK_INT <= Build.VERSION_CODES.R
-        val useCompatTextureView = preferences.useCompatibilityVideoView || (isLegacyAndroidTv && isNonDrmSdOrHd)
+        val useCompatTextureView = preferences.useCompatibilityVideoView
         key(useCompatTextureView) {
-            var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
-            LaunchedEffect(playerViewRef, effectiveAspectRatio, computedResizeMode, playbackState.videoInfo, containerSize) {
-                val view = playerViewRef ?: return@LaunchedEffect
-                applyPlayerAspectRatio(
-                    view = view,
-                    exoPlayer = exoPlayer,
-                    mode = effectiveAspectRatio,
-                    resizeMode = computedResizeMode,
-                    videoInfo = playbackState.videoInfo,
-                    containerWidth = containerSize.width,
-                    containerHeight = containerSize.height,
-                    isTextureView = useCompatTextureView
-                )
-            }
+            val lastAppliedKeyRef = remember { arrayOfNulls<Any>(1) }
             AndroidView(
                 factory = { ctx ->
                     val created = if (useCompatTextureView) {
@@ -307,6 +291,17 @@ fun PlayerScreen(
                         useController = false
                         keepScreenOn = true
                         player = exoPlayer
+                        val applyKey = listOf(
+                            effectiveAspectRatio,
+                            computedResizeMode,
+                            playbackState.videoInfo.width,
+                            playbackState.videoInfo.height,
+                            playbackState.videoInfo.pixelWidthHeightRatio,
+                            containerSize.width,
+                            containerSize.height,
+                            useCompatTextureView
+                        )
+                        lastAppliedKeyRef[0] = applyKey
                         applyPlayerAspectRatio(
                             view = this,
                             exoPlayer = exoPlayer,
@@ -317,24 +312,37 @@ fun PlayerScreen(
                             containerHeight = containerSize.height,
                             isTextureView = useCompatTextureView
                         )
-                        playerViewRef = this
                     }
                 },
                 update = { view ->
                     if (view.player !== exoPlayer) {
                         view.player = exoPlayer
                     }
-                    playerViewRef = view
-                    applyPlayerAspectRatio(
-                        view = view,
-                        exoPlayer = exoPlayer,
-                        mode = effectiveAspectRatio,
-                        resizeMode = computedResizeMode,
-                        videoInfo = playbackState.videoInfo,
-                        containerWidth = containerSize.width,
-                        containerHeight = containerSize.height,
-                        isTextureView = useCompatTextureView
+                    // Only touch LayoutParams/Matrix/requestLayout when aspect ratio or video/container size
+                    // ACTUALLY changes — never during normal playback frames, clock ticks, or bitrate updates!
+                    val applyKey = listOf(
+                        effectiveAspectRatio,
+                        computedResizeMode,
+                        playbackState.videoInfo.width,
+                        playbackState.videoInfo.height,
+                        playbackState.videoInfo.pixelWidthHeightRatio,
+                        containerSize.width,
+                        containerSize.height,
+                        useCompatTextureView
                     )
+                    if (lastAppliedKeyRef[0] != applyKey) {
+                        lastAppliedKeyRef[0] = applyKey
+                        applyPlayerAspectRatio(
+                            view = view,
+                            exoPlayer = exoPlayer,
+                            mode = effectiveAspectRatio,
+                            resizeMode = computedResizeMode,
+                            videoInfo = playbackState.videoInfo,
+                            containerWidth = containerSize.width,
+                            containerHeight = containerSize.height,
+                            isTextureView = useCompatTextureView
+                        )
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )
