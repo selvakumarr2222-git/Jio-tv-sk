@@ -94,4 +94,50 @@ class M3uParserTest {
         assertEquals(4001, channels[0].channelNumber)
         assertTrue(channels.all { it.id.startsWith("extra_deadbeef_") })
     }
+
+    @Test
+    fun `Malay RTM and Malayalam channels are excluded from Tamil while Suriya TV and Tamil Janam stay Tamil`() {
+        val sampleM3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="BeritaRTM.my@SD" group-title="News",Berita RTM (1080p)
+            https://example.com/berita.m3u8
+            #EXTINF:-1 tvg-id="TV2.my@SD" group-title="General",TV2 (Malaysia) (1080p)
+            https://example.com/tv2.m3u8
+            #EXTINF:-1 tvg-id="SuryaTV.in@SD",Surya TV
+            https://example.com/surya.m3u8
+            #EXTINF:-1 tvg-id="Asianet.in@SD",Asianet
+            https://example.com/asianet.m3u8
+            #EXTINF:-1 tvg-id="SuriyaTV.in@SD",Suriya TV
+            https://example.com/suriya_tamil.m3u8
+            #EXTINF:-1 tvg-id="TamilJanam.in@SD",Tamil Janam
+            https://example.com/tamil_janam.m3u8
+            #EXTINF:-1 tvg-id="Dup.in@SD" http-user-agent="#EXTVLCOPT:http-user-agent=CleanUA/2.0",Dup One
+            https://example.com/dup1.m3u8
+            #EXTINF:-1 tvg-id="Dup.in@SD",Dup Two
+            https://example.com/dup2.m3u8
+        """.trimIndent()
+
+        val channels = M3uParser.parse(
+            m3uContent = sampleM3u,
+            mapper = ChannelNumberMapper(ChannelNumberMapConfig()),
+            defaultLanguage = AppLanguage.TAMIL,
+            idPrefix = "iptvorg_",
+            fallbackNumberStart = 3001,
+            cleanDisplayNames = true
+        )
+
+        val byName = channels.associateBy { it.name }
+        assertTrue(byName["Berita RTM"]!!.language != AppLanguage.TAMIL)
+        assertTrue(byName["TV2 (Malaysia)"]!!.language != AppLanguage.TAMIL)
+        assertEquals(AppLanguage.MALAYALAM, byName["Surya TV"]!!.language)
+        assertEquals(AppLanguage.MALAYALAM, byName["Asianet"]!!.language)
+        assertEquals(AppLanguage.TAMIL, byName["Suriya TV"]!!.language)
+        assertEquals(AppLanguage.TAMIL, byName["Tamil Janam"]!!.language)
+
+        // Duplicate tvg-id must get unique IDs to prevent Compose Lazy key crash
+        assertEquals(channels.size, channels.map { it.id }.toSet().size)
+        // Malformed duplicate #EXTVLCOPT prefix must be stripped cleanly
+        assertTrue(byName["Dup One"]!!.streamUrl.contains("User-Agent=CleanUA%2F2.0"))
+        assertFalse(byName["Dup One"]!!.streamUrl.contains("EXTVLCOPT"))
+    }
 }

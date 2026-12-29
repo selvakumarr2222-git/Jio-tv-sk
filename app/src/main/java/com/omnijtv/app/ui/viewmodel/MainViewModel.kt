@@ -153,7 +153,7 @@ class MainViewModel(
             freeToAirOnly = prefs.freeToAirOnly,
             groupLanguagesTogether = prefs.groupLanguagesTogether,
             includeMultiAudioInFilter = prefs.includeMultiAudioInFilter,
-            hiddenChannelIds = prefs.hiddenChannelIds,
+            hiddenChannelIds = prefs.hiddenChannelIds + prefs.deadIptvChannelIds,
             customChannelOrder = prefs.customChannelOrder,
             customCategoryChannelIds = prefs.customCategoryChannelIds
         )
@@ -1469,39 +1469,54 @@ class MainViewModel(
         }
     }
 
-    fun addAdditionalM3uUrl(rawUrl: String) {
+    private val _isCheckingIptvHealth = MutableStateFlow(false)
+    val isCheckingIptvHealth: StateFlow<Boolean> = _isCheckingIptvHealth.asStateFlow()
+
+    private val _iptvHealthStatus = MutableStateFlow<String?>(null)
+    val iptvHealthStatus: StateFlow<String?> = _iptvHealthStatus.asStateFlow()
+
+    fun addAdditionalM3uUrl(
+        rawUrl: String,
+        customName: String? = null,
+        defaultLanguage: AppLanguage = AppLanguage.TAMIL
+    ) {
         val cleaned = rawUrl.trim()
         if (cleaned.isEmpty()) {
-            _statusMessage.value = "Enter a valid M3U URL first."
+            _statusMessage.value = "Enter a valid M3U, .m3u8, or Live TV addon link first."
             return
         }
-        val normalized = JioTvGoClient.normalizeServerUrl(cleaned)
-        if (!normalized.startsWith("http://", ignoreCase = true) &&
-            !normalized.startsWith("https://", ignoreCase = true)
+        val normalized = com.omnijtv.app.data.remote.ExtraIptvImporter.normalizeLink(cleaned)
+        val noPipe = normalized.substringBefore('|')
+        if (!noPipe.startsWith("http://", ignoreCase = true) &&
+            !noPipe.startsWith("https://", ignoreCase = true)
         ) {
-            _statusMessage.value = "IPTV link must start with http:// or https://"
+            _statusMessage.value = "Link must start with http://, https://, or stremio://"
             return
         }
         if (_isSourceBusy.value) return
         viewModelScope.launch {
             _isSourceBusy.value = true
-            when (val res = JioTvGoClient.fetchUrlText(normalized)) {
+            when (
+                val res = channelRepository.syncAdditionalSource(
+                    rawUrl = normalized,
+                    customName = customName,
+                    defaultLanguage = defaultLanguage
+                )
+            ) {
                 is ApiResult.Success -> {
-                    if (!res.data.contains("#EXTINF", ignoreCase = true)) {
-                        _statusMessage.value = "Link loaded, but no valid #EXTINF channels were found."
-                    } else {
-                        val count = channelRepository.syncAdditionalM3uPlaylist(normalized, res.data)
-                        if (count > 0) {
-                            val updatedUrls = (preferences.value.additionalM3uUrls + normalized).distinct()
-                            preferencesRepository.setAdditionalM3uUrls(updatedUrls)
-                            _statusMessage.value = "Added $count channels from extra IPTV link (auto-sorted by language)."
-                        } else {
-                            _statusMessage.value = "No valid channels found in that IPTV link."
-                        }
+                    val count = res.data.channels.size
+                    val updatedUrls = (preferences.value.additionalM3uUrls + res.data.normalizedUrl).distinct()
+                    preferencesRepository.setAdditionalM3uUrls(updatedUrls)
+                    // Clear any stale dead flags for newly refreshed prefix so recovered streams return immediately
+                    val prefix = ChannelRepository.additionalPlaylistPrefix(res.data.normalizedUrl)
+                    val cleanedDead = preferences.value.deadIptvChannelIds.filterNot { it.startsWith(prefix) }.toSet()
+                    if (cleanedDead.size != preferences.value.deadIptvChannelIds.size) {
+                        preferencesRepository.setDeadIptvChannelIds(cleanedDead)
                     }
+                    _statusMessage.value = "Added $count channel(s) [${res.data.kind.badge}] (auto-sorted by language)."
                 }
                 is ApiResult.Error -> {
-                    _statusMessage.value = "Could not load IPTV link: ${res.message}"
+                    _statusMessage.value = "Could not load link: ${res.message}"
                 }
             }
             _isSourceBusy.value = false
@@ -1514,10 +1529,97 @@ class MainViewModel(
 
     fun removeAdditionalM3uUrl(url: String) {
         viewModelScope.launch {
+            val prefix = ChannelRepository.additionalPlaylistPrefix(url)
             channelRepository.removeAdditionalM3uPlaylist(url)
             val updatedUrls = preferences.value.additionalM3uUrls.filterNot { it.equals(url, ignoreCase = true) }
             preferencesRepository.setAdditionalM3uUrls(updatedUrls)
-            _statusMessage.value = "Removed extra IPTV link and its channels."
+            val cleanedDead = preferences.value.deadIptvChannelIds.filterNot { it.startsWith(prefix) }.toSet()
+            if (cleanedDead.size != preferences.value.deadIptvChannelIds.size) {
+                preferencesRepository.setDeadIptvChannelIds(cleanedDead)
+            }
+            _statusMessage.value = "Removed extra link and its channels."
+        }
+    }
+
+    fun checkAllIptvHealth() {
+        if (_isCheckingIptvHealth.value) return
+        val iptvChannels = allChannelsFlow.value.filter {
+            it.id.startsWith("iptvorg_") || it.id.startsWith("extra_")
+        }
+        if (iptvChannels.isEmpty()) {
+            _statusMessage.value = "No IPTV channels found to check."
+            return
+        }
+        viewModelScope.launch {
+            _isCheckingIptvHealth.value = true
+            _iptvHealthStatus.value = "Checking 0 / ${iptvChannels.size} IPTV channels..."
+            val summary = com.omnijtv.app.data.remote.IptvHealthChecker.probeChannels(
+                channels = iptvChannels,
+                concurrency = 6
+            ) { p ->
+                _iptvHealthStatus.value = "Checked ${p.checked}/${p.total} • Working: ${p.working} • Offline: ${p.dead}"
+            }
+            preferencesRepository.setDeadIptvChannelIds(summary.deadIds)
+            val msg = "IPTV check complete: ${summary.workingIds.size} working, ${summary.deadIds.size} disabled (re-check anytime to re-enable)."
+            _iptvHealthStatus.value = msg
+            _statusMessage.value = msg
+            _isCheckingIptvHealth.value = false
+        }
+    }
+
+    fun recheckDisabledIptvChannels() {
+        if (_isCheckingIptvHealth.value) return
+        val deadSet = preferences.value.deadIptvChannelIds
+        val toProbe = allChannelsFlow.value.filter { it.id in deadSet }
+        if (toProbe.isEmpty()) {
+            _statusMessage.value = "No disabled IPTV channels to re-check."
+            return
+        }
+        viewModelScope.launch {
+            _isCheckingIptvHealth.value = true
+            _iptvHealthStatus.value = "Re-checking 0 / ${toProbe.size} disabled channels..."
+            val summary = com.omnijtv.app.data.remote.IptvHealthChecker.probeChannels(
+                channels = toProbe,
+                concurrency = 6
+            ) { p ->
+                _iptvHealthStatus.value = "Re-checked ${p.checked}/${p.total} • Restored: ${p.working}"
+            }
+            val updatedDead = deadSet - summary.workingIds
+            preferencesRepository.setDeadIptvChannelIds(updatedDead)
+            val msg = if (summary.workingIds.isNotEmpty()) {
+                "Re-enabled ${summary.workingIds.size} recovered IPTV channel(s)! (${updatedDead.size} still offline)."
+            } else {
+                "None of the ${toProbe.size} disabled IPTV channels responded yet."
+            }
+            _iptvHealthStatus.value = msg
+            _statusMessage.value = msg
+            _isCheckingIptvHealth.value = false
+        }
+    }
+
+    fun enableDeadIptvChannel(channelId: String) = viewModelScope.launch {
+        val updated = preferences.value.deadIptvChannelIds - channelId
+        preferencesRepository.setDeadIptvChannelIds(updated)
+        showQuickToast("Channel re-enabled")
+    }
+
+    fun disableDeadIptvChannel(channel: Channel) = viewModelScope.launch {
+        val currentList = homeUiState.value.displayedChannels.map { it.channel }
+        val updated = preferences.value.deadIptvChannelIds + channel.id
+        preferencesRepository.setDeadIptvChannelIds(updated)
+        showQuickToast("Disabled offline channel: ${channel.name}")
+        _statusMessage.value = "Disabled \"${channel.name}\" as offline. Re-check or re-enable in Settings → Channels."
+        if (_currentScreen.value == AppScreen.PLAYER && _activeChannel.value?.id == channel.id) {
+            val next = ChannelIndexEngine.pickNextAfterRemoval(
+                displayed = currentList,
+                removedId = channel.id,
+                hiddenIds = preferences.value.hiddenChannelIds + updated
+            )
+            if (next != null) {
+                tuneToChannel(next, openPlayer = true)
+            } else {
+                exitPlayerToHome()
+            }
         }
     }
 

@@ -88,8 +88,14 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import android.graphics.Matrix
+import android.os.Build
+import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.TextureView
+import android.widget.FrameLayout
 import androidx.compose.runtime.key
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -131,6 +137,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.omnijtv.app.ui.theme.DarkOmniPalette
+import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.LocalOmniPalette
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
@@ -172,6 +179,7 @@ fun PlayerScreen(
     onSelectAspectRatio: (AspectRatioMode) -> Unit,
     onSelectChannelAspectRatio: (String, AspectRatioMode?) -> Unit = { _, _ -> },
     onToggleCompatibilityVideoView: (Boolean) -> Unit = {},
+    onDisableDeadIptvChannel: (Channel) -> Unit = {},
     onSeekBy: (Long) -> Unit = {},
     onBackToHome: () -> Unit,
     previousChannel: Channel? = null,
@@ -234,6 +242,7 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(Color.Black)
             .onSizeChanged { containerSize = it }
             .pointerInput(activeDrawer, quickChannelDrawerOpen) {
@@ -261,18 +270,27 @@ fun PlayerScreen(
                 }
             }
     ) {
-        // Media3 Surface / PlayerView (defaults to SurfaceView for Widevine L1 DRM; opt-in TextureView for older TVs)
-        val useCompatTextureView = preferences.useCompatibilityVideoView
+        // Smart video surface selection:
+        // - Widevine DRM & 4K UHD default to SurfaceView (required for secure L1 playback).
+        // - Non-DRM HD/SD on legacy Android TV (Android 11 and below, e.g. older 32" Mi TV) OR when
+        //   user enables Compatibility Mode uses TextureView + GPU Matrix transform (guaranteed Fit/Fill/Zoom!).
+        val isTv = LocalIsTv.current
+        val isNonDrmSdOrHd = (channel == null || channel.drmLicenseUrl.isBlank()) && !(channel?.isUhd4k == true)
+        val isLegacyAndroidTv = isTv && Build.VERSION.SDK_INT <= Build.VERSION_CODES.R
+        val useCompatTextureView = preferences.useCompatibilityVideoView || (isLegacyAndroidTv && isNonDrmSdOrHd)
         key(useCompatTextureView) {
             var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
-            LaunchedEffect(playerViewRef, computedResizeMode, playbackState.videoInfo) {
+            LaunchedEffect(playerViewRef, effectiveAspectRatio, computedResizeMode, playbackState.videoInfo, containerSize) {
                 val view = playerViewRef ?: return@LaunchedEffect
                 applyPlayerAspectRatio(
                     view = view,
                     exoPlayer = exoPlayer,
+                    mode = effectiveAspectRatio,
                     resizeMode = computedResizeMode,
-                    videoAspectRatio = playbackState.videoInfo.effectiveAspectRatio,
-                    hasVideoDimensions = playbackState.videoInfo.width > 0 && playbackState.videoInfo.height > 0
+                    videoInfo = playbackState.videoInfo,
+                    containerWidth = containerSize.width,
+                    containerHeight = containerSize.height,
+                    isTextureView = useCompatTextureView
                 )
             }
             AndroidView(
@@ -292,9 +310,12 @@ fun PlayerScreen(
                         applyPlayerAspectRatio(
                             view = this,
                             exoPlayer = exoPlayer,
+                            mode = effectiveAspectRatio,
                             resizeMode = computedResizeMode,
-                            videoAspectRatio = playbackState.videoInfo.effectiveAspectRatio,
-                            hasVideoDimensions = playbackState.videoInfo.width > 0 && playbackState.videoInfo.height > 0
+                            videoInfo = playbackState.videoInfo,
+                            containerWidth = containerSize.width,
+                            containerHeight = containerSize.height,
+                            isTextureView = useCompatTextureView
                         )
                         playerViewRef = this
                     }
@@ -307,9 +328,12 @@ fun PlayerScreen(
                     applyPlayerAspectRatio(
                         view = view,
                         exoPlayer = exoPlayer,
+                        mode = effectiveAspectRatio,
                         resizeMode = computedResizeMode,
-                        videoAspectRatio = playbackState.videoInfo.effectiveAspectRatio,
-                        hasVideoDimensions = playbackState.videoInfo.width > 0 && playbackState.videoInfo.height > 0
+                        videoInfo = playbackState.videoInfo,
+                        containerWidth = containerSize.width,
+                        containerHeight = containerSize.height,
+                        isTextureView = useCompatTextureView
                     )
                 },
                 modifier = Modifier.fillMaxSize()
@@ -335,11 +359,13 @@ fun PlayerScreen(
 
         // Friendly Error / Reconnect Card (focusable on TV remote)
         if (playbackState.errorMessage != null) {
+            val isIptvChannel = channel != null &&
+                (channel.id.startsWith("iptvorg_") || channel.id.startsWith("extra_"))
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
-                    .widthIn(max = 480.dp),
+                    .widthIn(max = 520.dp),
                 shape = RoundedCornerShape(20.dp),
                 color = OmniColors.Surface.copy(alpha = 0.95f),
                 border = BorderStroke(2.dp, OmniColors.DangerRed)
@@ -356,7 +382,10 @@ fun PlayerScreen(
                         fontSize = scaledSp(15f),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = onRetry,
                             modifier = Modifier
@@ -377,6 +406,15 @@ fun PlayerScreen(
                             border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
                         ) {
                             Text("Next Channel", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                        }
+                        if (isIptvChannel && channel != null) {
+                            OutlinedButton(
+                                onClick = { onDisableDeadIptvChannel(channel) },
+                                modifier = Modifier.tvFocusRing(borderColor = OmniColors.DangerRed),
+                                border = BorderStroke(1.5.dp, OmniColors.DangerRed)
+                            ) {
+                                Text("Disable Dead Channel", color = OmniColors.DangerRed, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1305,6 +1343,17 @@ fun PlayerScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = scaledSp(16f)
                 )
+                val diagEngine = if (useCompatTextureView) "TextureView (GPU Matrix)" else "SurfaceView (DRM/4K)"
+                val diagDims = if (playbackState.videoInfo.width > 0 && playbackState.videoInfo.height > 0) {
+                    "${playbackState.videoInfo.width}×${playbackState.videoInfo.height}"
+                } else {
+                    "detecting"
+                }
+                Text(
+                    text = "Stream: $diagDims • Mode: ${effectiveAspectRatio.name} • Engine: $diagEngine",
+                    color = OmniColors.TextMuted,
+                    fontSize = scaledSp(12f)
+                )
                 if (channel != null) {
                     DrawerOptionRow(
                         label = "Use Global Default (${preferences.aspectRatioMode.label})",
@@ -1652,19 +1701,63 @@ private fun DrawerOptionRow(
 }
 
 /**
- * Forces Media3's ExoPlayer scaling mode AND AspectRatioFrameLayout bounds to update immediately.
- * Older Android TV hardware composers (e.g., 32" Mi TV on Android 9/11) often ignore dynamic
- * `PlayerView.resizeMode` changes unless `exo_content_frame`, `videoSurfaceView`, and
- * `exoPlayer.videoScalingMode` are all explicitly updated and re-laid out.
+ * Forces Media3 aspect ratio using:
+ * 1. **TextureView**: GPU `Matrix.setScale` transform directly on the TextureView (bypasses Media3's
+ *    `AspectRatioFrameLayout` & hw-composer bugs completely — guaranteed to work on older 32" Mi TVs!).
+ * 2. **SurfaceView** (DRM / 4K): explicit pixel `FrameLayout.LayoutParams(widthPx, heightPx, Gravity.CENTER)`
+ *    plus `exoPlayer.videoScalingMode` and `contentFrame.setResizeMode`.
  */
 @OptIn(UnstableApi::class)
 private fun applyPlayerAspectRatio(
     view: PlayerView,
     exoPlayer: ExoPlayer,
+    mode: AspectRatioMode,
     resizeMode: Int,
-    videoAspectRatio: Float,
-    hasVideoDimensions: Boolean
+    videoInfo: com.omnijtv.app.player.VideoStreamInfo,
+    containerWidth: Int,
+    containerHeight: Int,
+    isTextureView: Boolean
 ) {
+    val contentFrame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+    val surfaceView = view.videoSurfaceView
+    val hasDims = videoInfo.width > 0 && videoInfo.height > 0
+    val spec = PlayerTrackAndAspectHelper.computeVideoSurfaceScale(
+        mode = mode,
+        videoWidth = videoInfo.width,
+        videoHeight = videoInfo.height,
+        pixelWidthHeightRatio = videoInfo.pixelWidthHeightRatio,
+        containerWidth = containerWidth,
+        containerHeight = containerHeight
+    )
+
+    if (isTextureView && surfaceView is TextureView) {
+        // Let Media3 stretch TextureView to fill container, then apply exact GPU Matrix transform!
+        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+        contentFrame?.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL)
+        contentFrame?.setAspectRatio(0f)
+        if (contentFrame != null && contentFrame.layoutParams?.width != FrameLayout.LayoutParams.MATCH_PARENT) {
+            contentFrame.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        }
+        val applyMatrix = {
+            val vw = surfaceView.width.takeIf { it > 0 } ?: containerWidth
+            val vh = surfaceView.height.takeIf { it > 0 } ?: containerHeight
+            if (vw > 0 && vh > 0) {
+                val matrix = Matrix()
+                matrix.setScale(spec.scaleX, spec.scaleY, vw / 2f, vh / 2f)
+                surfaceView.setTransform(matrix)
+                surfaceView.invalidate()
+            }
+        }
+        applyMatrix()
+        surfaceView.post { applyMatrix() }
+        return
+    }
+
+    // SurfaceView path (DRM L1 & 4K UHD): explicit pixel bounds + Media3 scaling mode
     view.resizeMode = resizeMode
     val desiredScalingMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
         C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
@@ -1674,22 +1767,28 @@ private fun applyPlayerAspectRatio(
     if (exoPlayer.videoScalingMode != desiredScalingMode) {
         runCatching { exoPlayer.videoScalingMode = desiredScalingMode }
     }
-    val contentFrame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
     if (contentFrame != null) {
         contentFrame.setResizeMode(resizeMode)
         if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FILL) {
             contentFrame.setAspectRatio(0f)
-        } else if (hasVideoDimensions && videoAspectRatio > 0f) {
-            contentFrame.setAspectRatio(videoAspectRatio)
+        } else if (hasDims && videoInfo.effectiveAspectRatio > 0f) {
+            contentFrame.setAspectRatio(videoInfo.effectiveAspectRatio)
+        }
+        if (spec.widthPx > 0 && spec.heightPx > 0) {
+            contentFrame.layoutParams = FrameLayout.LayoutParams(
+                spec.widthPx,
+                spec.heightPx,
+                Gravity.CENTER
+            )
         }
         contentFrame.requestLayout()
         contentFrame.invalidate()
     }
-    view.videoSurfaceView?.requestLayout()
+    surfaceView?.requestLayout()
     view.requestLayout()
     view.post {
         contentFrame?.requestLayout()
-        view.videoSurfaceView?.requestLayout()
+        surfaceView?.requestLayout()
         view.requestLayout()
     }
 }

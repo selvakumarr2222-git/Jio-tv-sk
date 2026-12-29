@@ -157,9 +157,39 @@ class ChannelRepository(
         channelDao.clearAdditionalChannelsByPrefix(additionalPlaylistPrefix(url))
     }
 
+    /**
+     * Unified non-destructive sync for M3U playlists, direct `.m3u8`/`.mpd` stream links,
+     * and Live TV addon manifests (`stremio://` / `manifest.json`).
+     */
+    suspend fun syncAdditionalSource(
+        rawUrl: String,
+        customName: String? = null,
+        defaultLanguage: AppLanguage = AppLanguage.TAMIL
+    ): com.omnijtv.app.data.remote.ApiResult<com.omnijtv.app.data.remote.ExtraImportResult> =
+        withContext(Dispatchers.IO) {
+            val normalized = com.omnijtv.app.data.remote.ExtraIptvImporter.normalizeLink(rawUrl)
+            val prefix = additionalPlaylistPrefix(normalized)
+            val favorites = channelDao.getFavoriteIds().toSet()
+            val reserved = channelDao.getChannelNumbersExcludingPrefix(prefix).toSet()
+            val res = com.omnijtv.app.data.remote.ExtraIptvImporter.fetchAndParse(
+                rawUrl = normalized,
+                prefix = prefix,
+                mapper = mapper,
+                existingFavorites = favorites,
+                reservedNumbers = reserved,
+                customName = customName,
+                defaultLanguage = defaultLanguage,
+                fallbackNumberStart = 4001
+            )
+            if (res is com.omnijtv.app.data.remote.ApiResult.Success && res.data.channels.isNotEmpty()) {
+                channelDao.replaceAdditionalChannels(prefix, res.data.channels.map { ChannelEntity.fromDomain(it) })
+            }
+            res
+        }
+
     companion object {
         fun additionalPlaylistPrefix(url: String): String {
-            val normalized = url.trim().lowercase()
+            val normalized = com.omnijtv.app.data.remote.ExtraIptvImporter.normalizeLink(url).trim().lowercase()
             val hash = normalized.hashCode().toUInt().toString(16).padStart(8, '0')
             return "extra_${hash}_"
         }

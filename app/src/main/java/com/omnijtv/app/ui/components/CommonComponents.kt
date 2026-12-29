@@ -26,10 +26,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,9 @@ import com.omnijtv.app.ui.theme.LocalIsLowRamTv
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -133,15 +138,27 @@ fun FocusableCard(
 ) {
     val isTv = LocalIsTv.current
     val isLowRamTv = LocalIsLowRamTv.current
+    val scope = rememberCoroutineScope()
     var isFocused by remember { mutableStateOf(false) }
     var longPressConsumed by remember { mutableStateOf(false) }
+    var isCenterDown by remember { mutableStateOf(false) }
     var lastLongClickMs by remember { mutableLongStateOf(0L) }
+    var longPressJob by remember { mutableStateOf<Job?>(null) }
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            longPressJob?.cancel()
+            longPressJob = null
+        }
+    }
 
     fun triggerLongClickOnce() {
         val callback = onLongClick ?: return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastLongClickMs < 650L) return
+        if (now - lastLongClickMs < 500L) return
+        longPressJob?.cancel()
+        longPressJob = null
         lastLongClickMs = now
         longPressConsumed = true
         callback()
@@ -205,7 +222,9 @@ fun FocusableCard(
                 if (it.isFocused) {
                     onFocused?.invoke()
                 } else {
-                    // Focus moved (e.g. into a dialog opened by long-press); reset flag so card stays usable on return
+                    longPressJob?.cancel()
+                    longPressJob = null
+                    isCenterDown = false
                     longPressConsumed = false
                 }
             }
@@ -213,28 +232,50 @@ fun FocusableCard(
                 val isCenter = ev.key == Key.DirectionCenter ||
                     ev.key == Key.Enter ||
                     ev.key == Key.NumPadEnter
-                val repeat = ev.nativeKeyEvent.repeatCount
+                val nativeEv = ev.nativeKeyEvent
+                val repeat = nativeEv.repeatCount
                 when {
                     ev.type == KeyEventType.KeyDown && ev.key == Key.Menu && onLongClick != null -> {
                         if (repeat == 0) triggerLongClickOnce()
                         true
                     }
+                    // Deterministic single-owner state machine for OK hold on ALL Android TV remotes
+                    // (works even on Mi TV remotes that don't emit repeatCount >= 2!).
                     isCenter && onLongClick != null -> {
-                        if (ev.type == KeyEventType.KeyDown && repeat >= 2 && !longPressConsumed) {
-                            triggerLongClickOnce()
-                            true
-                        } else if (ev.type == KeyEventType.KeyUp && longPressConsumed) {
-                            longPressConsumed = false
-                            true
-                        } else if (ev.type == KeyEventType.KeyDown && repeat > 0) {
-                            true
-                        } else {
-                            false
+                        when (ev.type) {
+                            KeyEventType.KeyDown -> {
+                                if (repeat == 0 && !isCenterDown) {
+                                    isCenterDown = true
+                                    longPressConsumed = false
+                                    longPressJob?.cancel()
+                                    longPressJob = scope.launch {
+                                        delay(500L)
+                                        if (isCenterDown && !longPressConsumed) {
+                                            triggerLongClickOnce()
+                                        }
+                                    }
+                                } else if (!longPressConsumed && (nativeEv.isLongPress || repeat >= 2)) {
+                                    triggerLongClickOnce()
+                                }
+                                true
+                            }
+                            KeyEventType.KeyUp -> {
+                                longPressJob?.cancel()
+                                longPressJob = null
+                                val wasLong = longPressConsumed
+                                val wasDown = isCenterDown
+                                isCenterDown = false
+                                longPressConsumed = false
+                                if (!wasLong && wasDown) {
+                                    onClick()
+                                }
+                                true
+                            }
+                            else -> false
                         }
                     }
                     // When onLongClick == null, swallow repeated KeyDown events and let
-                    // combinedClickable handle the single clean press-and-release click
-                    // (prevents double-digit / repeat entry on TV remotes).
+                    // combinedClickable handle the single clean press-and-release click.
                     isCenter && ev.type == KeyEventType.KeyDown && repeat > 0 -> true
                     else -> false
                 }

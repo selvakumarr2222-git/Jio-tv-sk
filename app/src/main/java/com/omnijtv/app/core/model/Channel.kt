@@ -89,5 +89,6 @@ data class UserPreferences(
     val includeIptvOrgTamil: Boolean = true,
     val previousWatchedChannelNumber: Int? = null,
     val additionalM3uUrls: List<String> = emptyList(),
-    val useCompatibilityVideoView: Boolean = false
+    val useCompatibilityVideoView: Boolean = false,
+    val deadIptvChannelIds: Set<String> = emptySet()
 )

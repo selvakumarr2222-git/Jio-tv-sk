@@ -48,7 +48,8 @@ data class SettingsBackupPayload(
     val customCategoryChannelIds: List<String> = emptyList(),
     val includeIptvOrgTamil: Boolean = true,
     val additionalM3uUrls: List<String> = emptyList(),
-    val useCompatibilityVideoView: Boolean = false
+    val useCompatibilityVideoView: Boolean = false,
+    val deadIptvChannelIds: List<String> = emptyList()
 )
 
 object SettingsBackupManager {
@@ -88,7 +89,8 @@ object SettingsBackupManager {
             customCategoryChannelIds = prefs.customCategoryChannelIds.toList(),
             includeIptvOrgTamil = prefs.includeIptvOrgTamil,
             additionalM3uUrls = prefs.additionalM3uUrls,
-            useCompatibilityVideoView = prefs.useCompatibilityVideoView
+            useCompatibilityVideoView = prefs.useCompatibilityVideoView,
+            deadIptvChannelIds = prefs.deadIptvChannelIds.toList()
         )
         return json.encodeToString(SettingsBackupPayload.serializer(), payload)
     }

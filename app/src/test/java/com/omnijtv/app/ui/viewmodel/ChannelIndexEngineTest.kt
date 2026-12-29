@@ -220,4 +220,22 @@ class ChannelIndexEngineTest {
         )
         assertEquals(null, afterOnly)
     }
+
+    @Test
+    fun `malay channels are never shown in Tamil filter`() {
+        val withMalay = channels + listOf(
+            Channel("iptvorg_BeritaRTM.my@SD", 3010, "Berita RTM", "", "https://m", AppLanguage.ENGLISH, ChannelCategory.NEWS, availableAudioLanguages = listOf("ms")),
+            Channel("iptvorg_TV2.my@SD", 3011, "TV2 (Malaysia)", "", "https://m2", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT, availableAudioLanguages = listOf("ta"))
+        )
+        val tamil = ChannelIndexEngine.filterChannels(
+            allChannels = withMalay,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            includeMultiAudio = true
+        )
+        assertFalse(tamil.any { it.channel.name.contains("Berita RTM", true) })
+        assertFalse(tamil.any { it.channel.name.contains("Malaysia", true) })
+    }
 }

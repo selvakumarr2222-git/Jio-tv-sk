@@ -140,7 +140,13 @@ object ChannelIndexEngine {
         "konkani" to null,
         "maithili" to null,
         "marwari" to null,
-        "sanskrit" to null
+        "sanskrit" to null,
+        "malay" to null,
+        "malaysia" to null,
+        "bahasa" to null,
+        "sinhala" to null,
+        "berita rtm" to null,
+        "monara tv" to null
     )
 
     // Pre-compiled ONCE at startup (zero per-channel Regex allocation!)

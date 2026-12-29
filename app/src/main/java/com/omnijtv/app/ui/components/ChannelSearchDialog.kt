@@ -190,7 +190,7 @@ fun ChannelSearchDialog(
             shape = RoundedCornerShape(24.dp),
             color = OmniColors.Surface,
             border = BorderStroke(1.dp, OmniColors.BorderSubtle),
-            shadowElevation = 20.dp
+            shadowElevation = if (com.omnijtv.app.ui.theme.LocalIsLowRamTv.current) 0.dp else 20.dp
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),

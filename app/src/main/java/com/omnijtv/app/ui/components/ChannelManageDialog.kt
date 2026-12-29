@@ -789,6 +789,7 @@ private fun BuiltInKeypadView(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(OmniColors.SurfaceElevated)
+                    .tvFocusRing()
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,

@@ -54,7 +54,10 @@ class OmniJtvApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
-        val isLowRam = (getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        val am = getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val mem = android.app.ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mem)
+        val isLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..2_200_000_000L)
         return ImageLoader.Builder(this)
             .allowRgb565(true)
             .memoryCache {

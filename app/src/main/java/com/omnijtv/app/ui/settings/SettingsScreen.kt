@@ -92,6 +92,8 @@ fun SettingsScreen(
     statusMessage: String?,
     isSourceBusy: Boolean,
     isEpgSyncing: Boolean = false,
+    isCheckingIptvHealth: Boolean = false,
+    iptvHealthStatus: String? = null,
     embeddedServerState: EmbeddedServerState,
     embeddedServerLog: String? = null,
     onStartEmbeddedServer: () -> Unit,
@@ -126,6 +128,7 @@ fun SettingsScreen(
     onRestoreAllHiddenChannels: () -> Unit,
     onResetCustomOrder: () -> Unit,
     onResetAllCustomNumbers: () -> Unit = {},
+    onExportSettingsJson: () -> String = { "{}" },
     onSaveSettingsBackup: () -> Unit = {},
     onShareSettingsBackup: () -> Unit = {},
     onImportSettingsBackupFile: () -> Unit = {},
@@ -137,9 +140,12 @@ fun SettingsScreen(
     onResetCatalog: () -> Unit,
     onSetIncludeIptvOrgTamil: (Boolean) -> Unit = {},
     onSyncIptvOrgTamil: () -> Unit = {},
-    onAddAdditionalM3uUrl: (String) -> Unit = {},
+    onAddAdditionalM3uUrl: (String, String?, AppLanguage) -> Unit = { _, _, _ -> },
     onSyncAdditionalM3uUrl: (String) -> Unit = {},
     onRemoveAdditionalM3uUrl: (String) -> Unit = {},
+    onCheckIptvHealth: () -> Unit = {},
+    onRecheckDisabledIptv: () -> Unit = {},
+    onEnableDeadIptvChannel: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     val isTv = LocalIsTv.current
@@ -147,6 +153,9 @@ fun SettingsScreen(
     var m3uDraft by remember { mutableStateOf("") }
     var showAddExtraIptvDialog by remember { mutableStateOf(false) }
     var extraIptvUrlDraft by remember { mutableStateOf("") }
+    var extraIptvNameDraft by remember { mutableStateOf("") }
+    var extraIptvLangDraft by remember { mutableStateOf(AppLanguage.TAMIL) }
+    var showPhoneTransferDialog by remember { mutableStateOf(false) }
     var showImportJsonDialog by remember { mutableStateOf(false) }
     var importJsonDraft by remember { mutableStateOf("") }
     var showManageChannelsDialog by remember { mutableStateOf(false) }
@@ -358,7 +367,9 @@ fun SettingsScreen(
                                 contentColor = OmniColors.OnPrimaryGold
                             ),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            modifier = Modifier.height(38.dp)
+                            modifier = Modifier
+                                .height(38.dp)
+                                .tvFocusRing(borderColor = Color.White)
                         ) {
                             Text(
                                 text = if (preferences.isJioLoggedIn) "Edit Jio Number" else "Sign in Jio Number",
@@ -371,7 +382,9 @@ fun SettingsScreen(
                             enabled = !isSourceBusy && canConnect,
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(38.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .tvFocusRing(),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
                             Text("Sync Channels", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
@@ -381,7 +394,9 @@ fun SettingsScreen(
                             enabled = !isEpgSyncing && canConnect,
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(38.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .tvFocusRing(),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
                             Text(
@@ -395,7 +410,9 @@ fun SettingsScreen(
                             onClick = { showAdvancedServerOptions = !showAdvancedServerOptions },
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(38.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .tvFocusRing(),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
                             Text(
@@ -444,6 +461,7 @@ fun SettingsScreen(
                                 onClick = { onSyncCustomM3uUrl(customM3uUrlInput) },
                                 enabled = !isSourceBusy && customM3uUrlInput.isNotBlank(),
                                 shape = RoundedCornerShape(50),
+                                modifier = Modifier.tvFocusRing(borderColor = Color.White),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = OmniColors.PrimaryGold,
                                     contentColor = OmniColors.OnPrimaryGold
@@ -775,7 +793,37 @@ fun SettingsScreen(
                             modifier = Modifier.tvFocusRing(),
                             border = BorderStroke(1.dp, OmniColors.PrimaryGold)
                         ) {
-                            Text("Add IPTV Link", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                            Text("Add M3U8 / Addon", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = onCheckIptvHealth,
+                            enabled = !isCheckingIptvHealth && !isSourceBusy,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.tvFocusRing(),
+                            border = BorderStroke(1.dp, OmniColors.PrimaryGold)
+                        ) {
+                            Text(
+                                text = if (isCheckingIptvHealth) "Checking..." else "Check IPTV Health",
+                                color = OmniColors.PrimaryGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = scaledSp(12.5f)
+                            )
+                        }
+                        if (preferences.deadIptvChannelIds.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onRecheckDisabledIptv,
+                                enabled = !isCheckingIptvHealth,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.tvFocusRing(),
+                                border = BorderStroke(1.dp, OmniColors.SecondaryCyan)
+                            ) {
+                                Text(
+                                    text = "Re-check Offline (${preferences.deadIptvChannelIds.size})",
+                                    color = OmniColors.SecondaryCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = scaledSp(12.5f)
+                                )
+                            }
                         }
                         OutlinedButton(
                             onClick = { showM3uDialog = true },
@@ -820,10 +868,31 @@ fun SettingsScreen(
                         }
                     }
 
+                    if (iptvHealthStatus != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isCheckingIptvHealth) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = OmniColors.PrimaryGold,
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                            Text(
+                                text = iptvHealthStatus,
+                                color = OmniColors.SecondaryCyan,
+                                fontSize = scaledSp(12f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
                     if (preferences.additionalM3uUrls.isNotEmpty()) {
                         HorizontalDivider(color = OmniColors.BorderSubtle)
                         Text(
-                            text = "Additional IPTV Links (${preferences.additionalM3uUrls.size})",
+                            text = "Additional IPTV / M3U8 / Addon Links (${preferences.additionalM3uUrls.size})",
                             color = OmniColors.TextSecondary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = scaledSp(13.5f)
@@ -836,6 +905,9 @@ fun SettingsScreen(
                                 val linkCount = remember(allChannels, prefix) {
                                     allChannels.count { it.id.startsWith(prefix) }
                                 }
+                                val kindBadge = remember(url) {
+                                    com.omnijtv.app.data.remote.ExtraIptvImporter.detectSourceKind(url).badge
+                                }
                                 Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -843,14 +915,14 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = url,
+                                        text = "[$kindBadge] $url",
                                         color = OmniColors.TextPrimary,
                                         fontSize = scaledSp(12.5f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$linkCount channels (defaults to Tamil, auto-sorts other languages)",
+                                        text = "$linkCount channel(s) • auto-sorted by language",
                                         color = OmniColors.TextMuted,
                                         fontSize = scaledSp(11f),
                                         maxLines = 1,
@@ -880,6 +952,48 @@ fun SettingsScreen(
                                         .tvFocusRing(borderColor = OmniColors.DangerRed)
                                 ) {
                                         Text("Remove", color = OmniColors.DangerRed, fontWeight = FontWeight.Bold, fontSize = scaledSp(11.5f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val disabledOffline = remember(allChannels, preferences.deadIptvChannelIds) {
+                        allChannels.filter { it.id in preferences.deadIptvChannelIds }
+                    }
+                    if (disabledOffline.isNotEmpty()) {
+                        HorizontalDivider(color = OmniColors.BorderSubtle)
+                        Text(
+                            text = "Offline / Disabled IPTV Channels (${disabledOffline.size})",
+                            color = OmniColors.TextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = scaledSp(13.5f)
+                        )
+                        disabledOffline.take(25).forEach { ch ->
+                            androidx.compose.runtime.key("dead_${ch.id}") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "#${ch.channelNumber} • ${ch.name} (${ch.language.displayName})",
+                                        color = OmniColors.TextMuted,
+                                        fontSize = scaledSp(12.5f),
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    OutlinedButton(
+                                        onClick = { onEnableDeadIptvChannel(ch.id) },
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, OmniColors.PrimaryGold),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .tvFocusRing()
+                                    ) {
+                                        Text("Enable", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(11.5f))
                                     }
                                 }
                             }
@@ -949,7 +1063,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Button(
-                            onClick = onSaveSettingsBackup,
+                            onClick = { showPhoneTransferDialog = true },
                             shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
@@ -960,7 +1074,18 @@ fun SettingsScreen(
                                 .height(36.dp)
                                 .tvFocusRing(borderColor = Color.White)
                         ) {
-                            Text("Save File", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
+                            Text("Phone Browser (Wi-Fi)", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = onSaveSettingsBackup,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.PrimaryGold),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing()
+                        ) {
+                            Text("Save File", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
                         }
                         OutlinedButton(
                             onClick = onShareSettingsBackup,
@@ -997,13 +1122,26 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        text = "Excludes Jio login & phone number for safe sharing.",
+                        text = if (isTv) {
+                            "No file picker on TV? Use Phone Browser (Wi-Fi) to upload/download JSON or paste M3U8/addon links from your phone."
+                        } else {
+                            "Excludes Jio login & phone number for safe sharing."
+                        },
                         color = OmniColors.TextMuted,
                         fontSize = scaledSp(11.5f)
                     )
                 }
             }
         }
+    }
+
+    if (showPhoneTransferDialog) {
+        PhoneTransferDialog(
+            onExportSettingsJson = onExportSettingsJson,
+            onImportSettingsJson = onImportSettingsBackupJson,
+            onAddIptvLink = { url, name -> onAddAdditionalM3uUrl(url, name, AppLanguage.TAMIL) },
+            onDismiss = { showPhoneTransferDialog = false }
+        )
     }
 
     if (showImportJsonDialog) {
@@ -1031,6 +1169,7 @@ fun SettingsScreen(
                         showImportJsonDialog = false
                     },
                     shape = RoundedCornerShape(50),
+                    modifier = Modifier.tvFocusRing(borderColor = Color.White),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = OmniColors.PrimaryGold,
                         contentColor = OmniColors.OnPrimaryGold
@@ -1042,7 +1181,8 @@ fun SettingsScreen(
             dismissButton = {
                 OutlinedButton(
                     onClick = { showImportJsonDialog = false },
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.tvFocusRing()
                 ) {
                     Text("Cancel", color = OmniColors.TextPrimary)
                 }
@@ -1075,6 +1215,7 @@ fun SettingsScreen(
                         showM3uDialog = false
                     },
                     shape = RoundedCornerShape(50),
+                    modifier = Modifier.tvFocusRing(borderColor = Color.White),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = OmniColors.PrimaryGold,
                         contentColor = OmniColors.OnPrimaryGold
@@ -1086,7 +1227,8 @@ fun SettingsScreen(
             dismissButton = {
                 OutlinedButton(
                     onClick = { showM3uDialog = false },
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.tvFocusRing()
                 ) {
                     Text("Cancel", color = OmniColors.TextPrimary)
                 }
@@ -1099,14 +1241,14 @@ fun SettingsScreen(
             onDismissRequest = { showAddExtraIptvDialog = false },
             containerColor = OmniColors.Surface,
             title = {
-                Text("Add Additional IPTV Link", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                Text("Add M3U / .m3u8 / Live TV Addon", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Merged alongside your JioTV channels (does not replace them). Untagged channels default to Tamil; other languages are auto-sorted into their language filter.",
+                        text = "Supports #EXTM3U playlists, direct .m3u8/.mpd streams, and Stremio-style Live TV addon manifest.json links. Auto-sorts channels by language filter.",
                         color = OmniColors.TextSecondary,
-                        fontSize = scaledSp(12.5f)
+                        fontSize = scaledSp(12f)
                     )
                     OutlinedTextField(
                         value = extraIptvUrlDraft,
@@ -1114,15 +1256,58 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        placeholder = { Text("https://example.com/playlist.m3u") }
+                        label = { Text("M3U / .m3u8 / Addon URL") },
+                        placeholder = { Text("https://.../playlist.m3u or .m3u8 or manifest.json") }
                     )
+                    OutlinedTextField(
+                        value = extraIptvNameDraft,
+                        onValueChange = { extraIptvNameDraft = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Channel Name (optional for .m3u8)") },
+                        placeholder = { Text("Auto-detected from URL if empty") }
+                    )
+                    LabeledChipGroup(label = "Default Language (if untagged)") {
+                        listOf(
+                            AppLanguage.TAMIL,
+                            AppLanguage.MALAYALAM,
+                            AppLanguage.TELUGU,
+                            AppLanguage.KANNADA,
+                            AppLanguage.HINDI,
+                            AppLanguage.ENGLISH
+                        ).forEach { lang ->
+                            ChoiceChipButton(
+                                label = lang.displayName,
+                                selected = extraIptvLangDraft == lang,
+                                onClick = { extraIptvLangDraft = lang }
+                            )
+                        }
+                    }
+                    if (isTv) {
+                        OutlinedButton(
+                            onClick = {
+                                showAddExtraIptvDialog = false
+                                showPhoneTransferDialog = true
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.tvFocusRing(),
+                            border = BorderStroke(1.dp, OmniColors.PrimaryGold)
+                        ) {
+                            Text("Easier on TV: Send from Phone Browser (Wi-Fi)", color = OmniColors.PrimaryGold, fontSize = scaledSp(12f))
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onAddAdditionalM3uUrl(extraIptvUrlDraft)
+                        onAddAdditionalM3uUrl(
+                            extraIptvUrlDraft,
+                            extraIptvNameDraft.trim().ifBlank { null },
+                            extraIptvLangDraft
+                        )
                         extraIptvUrlDraft = ""
+                        extraIptvNameDraft = ""
                         showAddExtraIptvDialog = false
                     },
                     enabled = extraIptvUrlDraft.isNotBlank() && !isSourceBusy,
@@ -1158,6 +1343,94 @@ fun SettingsScreen(
             onDismiss = { showManageChannelsDialog = false }
         )
     }
+}
+
+@Composable
+private fun PhoneTransferDialog(
+    onExportSettingsJson: () -> String,
+    onImportSettingsJson: (String) -> Unit,
+    onAddIptvLink: (url: String, name: String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var serverUrl by remember { mutableStateOf<String?>(null) }
+    var lastEvent by remember { mutableStateOf("Waiting for your phone on the same Wi-Fi...") }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val server = com.omnijtv.app.server.TvTransferServer(
+            getSettingsJson = onExportSettingsJson,
+            onImportSettingsJson = { raw ->
+                val valid = com.omnijtv.app.data.local.SettingsBackupManager.parseBackupJson(raw)
+                if (valid.isSuccess) {
+                    mainHandler.post {
+                        onImportSettingsJson(raw)
+                        lastEvent = "Settings JSON imported from phone!"
+                    }
+                    "Imported successfully on TV!"
+                } else {
+                    "Invalid JSON: ${valid.exceptionOrNull()?.message ?: "check format"}"
+                }
+            },
+            onAddIptvLink = { url, name ->
+                mainHandler.post {
+                    onAddIptvLink(url, name)
+                    lastEvent = "Added link from phone: $url"
+                }
+                "Sent to TV! Syncing now..."
+            }
+        )
+        serverUrl = server.start()
+        onDispose { server.stop() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = OmniColors.Surface,
+        title = {
+            Text("Phone Browser Transfer (Wi-Fi)", color = OmniColors.PrimaryGold, fontWeight = FontWeight.ExtraBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Open this address in Chrome/Safari on your phone (same Wi-Fi) to upload/download Settings JSON or send M3U/.m3u8/Addon links without any TV file picker:",
+                    color = OmniColors.TextSecondary,
+                    fontSize = scaledSp(13f)
+                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = OmniColors.Background,
+                    border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
+                ) {
+                    Text(
+                        text = serverUrl ?: "Could not start local server (check Wi-Fi)",
+                        color = OmniColors.PrimaryGold,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = scaledSp(20f),
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+                Text(
+                    text = lastEvent,
+                    color = OmniColors.TextMuted,
+                    fontSize = scaledSp(12f)
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.tvFocusRing(borderColor = Color.White),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OmniColors.PrimaryGold,
+                    contentColor = OmniColors.OnPrimaryGold
+                )
+            ) {
+                Text("Done", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable
@@ -1202,7 +1475,7 @@ private fun ManageChannelsVisibilityDialog(
             shape = RoundedCornerShape(24.dp),
             color = OmniColors.Surface,
             border = BorderStroke(1.dp, OmniColors.BorderSubtle),
-            shadowElevation = 20.dp
+            shadowElevation = if (com.omnijtv.app.ui.theme.LocalIsLowRamTv.current) 0.dp else 20.dp
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -1226,7 +1499,7 @@ private fun ManageChannelsVisibilityDialog(
                             fontSize = scaledSp(12f)
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.tvFocusRing()) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = OmniColors.TextPrimary)
                     }
                 }

@@ -32,6 +32,7 @@ object M3uParser {
 
         val result = mutableListOf<Channel>()
         val usedInBatch = reservedNumbers.toMutableSet()
+        val seenIds = mutableSetOf<String>()
         var pendingMeta: ExtInfMeta? = null
         var pendingManifestType = ""
         var pendingLicenseType = ""
@@ -47,15 +48,15 @@ object M3uParser {
                     pendingManifestType = ""
                     pendingLicenseType = ""
                     pendingLicenseKey = ""
-                    pendingUserAgent = pendingMeta.httpUserAgent
-                    pendingReferrer = pendingMeta.httpReferrer
+                    pendingUserAgent = sanitizeHeaderValue(pendingMeta.httpUserAgent)
+                    pendingReferrer = sanitizeHeaderValue(pendingMeta.httpReferrer)
                 }
                 line.startsWith("#EXTVLCOPT:", ignoreCase = true) -> {
                     val opt = line.substringAfter(':', "").trim()
                     val eq = opt.indexOf('=')
                     if (eq > 0) {
                         val key = opt.substring(0, eq).trim().lowercase()
-                        val value = opt.substring(eq + 1).trim()
+                        val value = sanitizeHeaderValue(opt.substring(eq + 1).trim())
                         when (key) {
                             "http-user-agent" -> if (value.isNotEmpty()) pendingUserAgent = value
                             "http-referrer", "http-referer" -> if (value.isNotEmpty()) pendingReferrer = value
@@ -80,13 +81,21 @@ object M3uParser {
                     } else {
                         meta.name
                     }
-                    val baseId = if (idPrefix.isNotEmpty()) {
+                    val rawBaseId = if (idPrefix.isNotEmpty()) {
                         val raw = meta.tvgId?.trim()?.takeIf { it.isNotEmpty() }
                             ?: cleanedName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
                         "$idPrefix$raw"
                     } else {
                         mapper.resolveCanonicalId(meta.tvgId, cleanedName)
                     }
+                    // Ensure unique IDs inside a single playlist so Compose Lazy keys never crash
+                    var baseId = rawBaseId
+                    var dupIdx = 2
+                    while (!seenIds.add(baseId)) {
+                        baseId = "${rawBaseId}_$dupIdx"
+                        dupIdx++
+                    }
+
                     var number = if (idPrefix.isNotEmpty()) {
                         var candidate = fallbackCounter
                         while (candidate in usedInBatch) candidate++
@@ -129,13 +138,15 @@ object M3uParser {
                         else -> ""
                     }
 
-                    val primaryLang = inferLanguage(
+                    val inferred = inferLanguageAndAudio(
                         tvgLang = meta.tvgLanguage,
+                        tvgId = meta.tvgId.orEmpty(),
                         group = meta.groupTitle,
                         name = cleanedName,
                         fallback = defaultLanguage ?: AppLanguage.ENGLISH
                     )
-                    val audioLangs = inferAudioLanguages(cleanedName, primaryLang)
+                    val primaryLang = inferred.first
+                    val audioLangs = inferred.second
 
                     result += Channel(
                         id = baseId,
@@ -164,6 +175,15 @@ object M3uParser {
             }
         }
         return result.sortedBy { it.channelNumber }
+    }
+
+    private fun sanitizeHeaderValue(raw: String): String {
+        var v = raw.trim()
+        // Fix malformed iptv-org lines like http-user-agent="#EXTVLCOPT:http-user-agent=Mozilla/5.0..."
+        while (v.startsWith("#EXTVLCOPT:", ignoreCase = true)) {
+            v = v.substringAfter('=', "").trim()
+        }
+        return v
     }
 
     private fun buildStreamUrlWithHeaders(
@@ -213,6 +233,23 @@ object M3uParser {
         Regex("""\benglish\b""", RegexOption.IGNORE_CASE) to AppLanguage.ENGLISH
     )
 
+    // Well-known Malayalam networks that often omit tvg-language="mal" in community M3U playlists
+    private val knownMalayalamRegex = Regex(
+        """\b(asianet|mazhavil|manorama|mmtv|flowers tv|kairali|mathrubhumi|amrita tv|jeevan tv|kaumudy|reporter tv|twenty ?four|24 news|safari tv|media ?one|jaihind|surya tv|surya movies|surya music|surya comedy|kiran tv|we tv|janam tv|news18 kerala|dd malayalam)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    // Malaysian / Malay (ms) networks & non-Tamil Sri Lankan/global feeds that sometimes slip into tam.m3u
+    private val explicitTamilProtectRegex = Regex("""\b(tamil|suriya tv|suriyan tv|tamil janam)\b""", RegexOption.IGNORE_CASE)
+    private val nonTamilMalayRegex = Regex(
+        """\b(malay|malaysia|bahasa|berita rtm|tv1|tv2|okey|sukan rtm|tv6|awani|bernama|monara tv|tv derana|hiru tv|sirasa)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val nonTamilTokenRegex = Regex("""^(ms|msa|may|malay|bahasa|si|sin|sinhala|ur|urd|urdu|pa|pan|punjabi|gu|guj|gujarati|or|ori|odia|oriya|as|asm|assamese|id|ind|indonesian)$""", RegexOption.IGNORE_CASE)
+    private val knownEnglishHindiRegex = Regex(
+        """\b(movies now|ndtv good times|travelxp|dd sports)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun inferLanguageFromToken(token: String): AppLanguage? = when (token.lowercase()) {
         "ta", "tam", "tamil" -> AppLanguage.TAMIL
         "hi", "hin", "hindi" -> AppLanguage.HINDI
@@ -225,24 +262,61 @@ object M3uParser {
         else -> null
     }
 
+    internal fun inferLanguageAndAudio(
+        tvgLang: String,
+        tvgId: String = "",
+        group: String,
+        name: String,
+        fallback: AppLanguage = AppLanguage.TAMIL
+    ): Pair<AppLanguage, List<String>> {
+        val hasExplicitTamil = explicitTamilProtectRegex.containsMatchIn("$group $name")
+        val idLower = tvgId.lowercase()
+        val isMalaysianRtmOrFeed = idLower.contains(".my@") && !hasExplicitTamil
+        val tokens = if (tvgLang.isNotBlank()) tvgLang.split(langTokenSplitRegex).map { it.trim() } else emptyList()
+
+        // 1. Explicit ISO / language tag from M3U metadata wins
+        for (token in tokens) {
+            if (nonTamilTokenRegex.matches(token) && !hasExplicitTamil) {
+                val code = token.lowercase().take(2)
+                return AppLanguage.ENGLISH to listOf(code)
+            }
+            val matched = inferLanguageFromToken(token)
+            if (matched != null) return matched to inferAudioLanguages(name, matched)
+        }
+
+        val groupAndName = "$group $name"
+
+        // 2. Explicit Malay / Malaysian RTM feeds (keep out of Tamil filter!)
+        if ((isMalaysianRtmOrFeed || nonTamilMalayRegex.containsMatchIn(groupAndName)) && !hasExplicitTamil) {
+            return AppLanguage.ENGLISH to listOf("ms")
+        }
+
+        // 3. Explicit language words in group or channel name
+        for ((pattern, lang) in langWordPatterns) {
+            if (pattern.containsMatchIn(groupAndName)) {
+                return lang to inferAudioLanguages(name, lang)
+            }
+        }
+
+        // 4. Known Malayalam networks (e.g. Asianet, Surya TV, Manorama, etc.) — protect Tamil Suriya TV / Tamil Janam
+        if (!hasExplicitTamil && knownMalayalamRegex.containsMatchIn(name)) {
+            return AppLanguage.MALAYALAM to listOf("ml")
+        }
+
+        // 5. Known pan-India English/Hindi channels mislabeled in community Tamil playlists
+        if (!hasExplicitTamil && knownEnglishHindiRegex.containsMatchIn(name)) {
+            return AppLanguage.ENGLISH to listOf("en", "hi")
+        }
+
+        return fallback to inferAudioLanguages(name, fallback)
+    }
+
     internal fun inferLanguage(
         tvgLang: String,
         group: String,
         name: String,
         fallback: AppLanguage = AppLanguage.ENGLISH
-    ): AppLanguage {
-        if (tvgLang.isNotBlank()) {
-            for (token in tvgLang.split(langTokenSplitRegex)) {
-                val matched = inferLanguageFromToken(token.trim())
-                if (matched != null) return matched
-            }
-        }
-        val groupAndName = "$group $name"
-        for ((pattern, lang) in langWordPatterns) {
-            if (pattern.containsMatchIn(groupAndName)) return lang
-        }
-        return fallback
-    }
+    ): AppLanguage = inferLanguageAndAudio(tvgLang, "", group, name, fallback).first
 
     /**
      * JioTV's M3U `#EXTINF` only lists one primary `tvg-language`, even for pan-India
@@ -271,10 +345,10 @@ object M3uParser {
         )
         val base = mutableListOf(primary.isoCode)
         val hasExplicitRegionalName = listOf(
-            "tamil", "telugu", "kannada", "malayalam", "bengali", "bangla",
+            "tamil", "telugu", "kannada", "malayalam", "malay", "malaysia", "bengali", "bangla",
             "marathi", "hindi", "english", "odia", "oriya", "gujarati",
             "punjabi", "assamese", "bhojpuri", "urdu", "nepali", "kashmiri",
-            "rajasthani", "haryanvi", "konkani", "maithili", "marwari", "sanskrit"
+            "rajasthani", "haryanvi", "konkani", "maithili", "marwari", "sanskrit", "sinhala"
         ).any { n.contains(it) }
         when {
             !hasExplicitRegionalName && panIndiaKidsMultiAudio.any { n.contains(it) } -> {
@@ -296,7 +370,7 @@ object M3uParser {
         return base
     }
 
-    private fun inferCategory(group: String): ChannelCategory {
+    internal fun inferCategory(group: String): ChannelCategory {
         val normalized = group.lowercase()
         return when {
             normalized.contains("sport") -> ChannelCategory.SPORTS

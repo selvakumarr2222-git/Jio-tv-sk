@@ -62,6 +62,7 @@ class PreferencesRepository(private val context: Context) {
         val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
         val ADDITIONAL_M3U_URLS = stringPreferencesKey("additional_m3u_urls")
         val USE_COMPAT_VIDEO_VIEW = booleanPreferencesKey("use_compat_video_view")
+        val DEAD_IPTV_CHANNEL_IDS = stringPreferencesKey("dead_iptv_channel_ids")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -151,7 +152,13 @@ class PreferencesRepository(private val context: Context) {
                 ?.filter { it.isNotEmpty() }
                 ?.distinct()
                 ?: emptyList(),
-            useCompatibilityVideoView = prefs[Keys.USE_COMPAT_VIDEO_VIEW] ?: false
+            useCompatibilityVideoView = prefs[Keys.USE_COMPAT_VIDEO_VIEW] ?: false,
+            deadIptvChannelIds = prefs[Keys.DEAD_IPTV_CHANNEL_IDS]
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
         )
     }
 
@@ -249,6 +256,9 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setUseCompatibilityVideoView(enabled: Boolean) = update {
         it[Keys.USE_COMPAT_VIDEO_VIEW] = enabled
     }
+    suspend fun setDeadIptvChannelIds(ids: Set<String>) = update {
+        it[Keys.DEAD_IPTV_CHANNEL_IDS] = ids.joinToString("\n")
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
@@ -297,6 +307,7 @@ class PreferencesRepository(private val context: Context) {
                 .distinct()
                 .joinToString("\n")
             prefs[Keys.USE_COMPAT_VIDEO_VIEW] = payload.useCompatibilityVideoView
+            prefs[Keys.DEAD_IPTV_CHANNEL_IDS] = payload.deadIptvChannelIds.joinToString("\n")
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

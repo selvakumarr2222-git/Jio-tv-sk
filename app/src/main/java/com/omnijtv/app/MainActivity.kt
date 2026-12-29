@@ -89,8 +89,12 @@ class MainActivity : ComponentActivity() {
         )
 
         val isTvDevice = detectTelevisionMode()
-        val isLowRamTv = isTvDevice &&
-            (getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        val isLowRamTv = isTvDevice && run {
+            val am = getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val mem = android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mem)
+            am?.isLowRamDevice == true || (mem.totalMem in 1L..2_200_000_000L)
+        }
 
         // Automatically start the bundled JioTV Go server on this device (no Termux/PC required)
         EmbeddedJioTvGoService.start(this)
@@ -349,6 +353,7 @@ class MainActivity : ComponentActivity() {
                                 onSelectAspectRatio = viewModel::setAspectRatioMode,
                                 onSelectChannelAspectRatio = viewModel::setChannelAspectRatio,
                                 onToggleCompatibilityVideoView = viewModel::setUseCompatibilityVideoView,
+                                onDisableDeadIptvChannel = viewModel::disableDeadIptvChannel,
                                 onSeekBy = { deltaMs -> viewModel.playerManager.seekBy(deltaMs) },
                                 onBackToHome = viewModel::exitPlayerToHome,
                                 previousChannel = previousChannel,
@@ -366,12 +371,16 @@ class MainActivity : ComponentActivity() {
                         }
 
                         AppScreen.SETTINGS -> {
+                            val isCheckingIptvHealth by viewModel.isCheckingIptvHealth.collectAsStateWithLifecycle()
+                            val iptvHealthStatus by viewModel.iptvHealthStatus.collectAsStateWithLifecycle()
                             Box(modifier = safeAreaModifier) {
                                 SettingsScreen(
                                     preferences = preferences,
                                     statusMessage = statusMessage,
                                     isSourceBusy = isSourceBusy,
                                     isEpgSyncing = isEpgSyncing,
+                                    isCheckingIptvHealth = isCheckingIptvHealth,
+                                    iptvHealthStatus = iptvHealthStatus,
                                     embeddedServerState = embeddedServerState,
                                     onStartEmbeddedServer = { EmbeddedJioTvGoService.start(this@MainActivity) },
                                     onStopEmbeddedServer = { EmbeddedJioTvGoService.stop(this@MainActivity) },
@@ -405,9 +414,27 @@ class MainActivity : ComponentActivity() {
                                     onRestoreAllHiddenChannels = viewModel::restoreAllHiddenChannels,
                                     onResetCustomOrder = viewModel::resetCustomChannelOrder,
                                     onResetAllCustomNumbers = viewModel::resetAllCustomChannelNumbers,
+                                    onExportSettingsJson = viewModel::exportSettingsJson,
                                     onSaveSettingsBackup = {
-                                        runCatching { saveBackupLauncher.launch("omni_jtv_settings.json") }
-                                            .onFailure { viewModel.notifyStatus("No file picker available on this device. Use Share or Paste JSON instead.") }
+                                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_TITLE, "omni_jtv_settings.json")
+                                        }
+                                        if (intent.resolveActivity(packageManager) != null) {
+                                            runCatching { saveBackupLauncher.launch("omni_jtv_settings.json") }
+                                                .onFailure { viewModel.notifyStatus("Use Phone Browser (Wi-Fi) or Share on TV.") }
+                                        } else {
+                                            val saved = runCatching {
+                                                val file = java.io.File(getExternalFilesDir(null) ?: filesDir, "omni_jtv_settings.json")
+                                                file.writeText(viewModel.exportSettingsJson(), Charsets.UTF_8)
+                                                file.absolutePath
+                                            }.getOrNull()
+                                            viewModel.notifyStatus(
+                                                if (saved != null) "No file picker on TV — saved to app folder:\n$saved"
+                                                else "No file picker on TV. Use Phone Browser (Wi-Fi) or Share instead."
+                                            )
+                                        }
                                     },
                                     onShareSettingsBackup = {
                                         val jsonText = viewModel.exportSettingsJson()
@@ -419,12 +446,25 @@ class MainActivity : ComponentActivity() {
                                         runCatching {
                                             startActivity(Intent.createChooser(sendIntent, "Share Omni JTV Settings"))
                                         }.onFailure {
-                                            viewModel.notifyStatus("No share app available on this device.")
+                                            viewModel.notifyStatus("No share app available. Use Phone Browser (Wi-Fi) instead.")
                                         }
                                     },
                                     onImportSettingsBackupFile = {
-                                        runCatching { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
-                                            .onFailure { viewModel.notifyStatus("No file picker available on this device. Use Paste JSON instead.") }
+                                        val probe = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                            type = "application/json"
+                                        }
+                                        if (probe.resolveActivity(packageManager) != null) {
+                                            runCatching { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                                                .onFailure { viewModel.notifyStatus("No file picker on TV. Use Phone Browser (Wi-Fi) or Paste JSON.") }
+                                        } else {
+                                            val fallbackFile = java.io.File(getExternalFilesDir(null) ?: filesDir, "omni_jtv_settings.json")
+                                            if (fallbackFile.exists()) {
+                                                viewModel.importSettingsJson(fallbackFile.readText(Charsets.UTF_8))
+                                            } else {
+                                                viewModel.notifyStatus("No file picker app on this TV. Tap 'Phone Browser (Wi-Fi)' above to upload your JSON from your phone!")
+                                            }
+                                        }
                                     },
                                     onImportSettingsBackupJson = viewModel::importSettingsJson,
                                     onSetBufferProfile = viewModel::setBufferProfile,
@@ -434,9 +474,14 @@ class MainActivity : ComponentActivity() {
                                     onResetCatalog = viewModel::resetBundledCatalog,
                                     onSetIncludeIptvOrgTamil = viewModel::setIncludeIptvOrgTamil,
                                     onSyncIptvOrgTamil = viewModel::syncIptvOrgTamilLive,
-                                    onAddAdditionalM3uUrl = viewModel::addAdditionalM3uUrl,
+                                    onAddAdditionalM3uUrl = { url, name, lang ->
+                                        viewModel.addAdditionalM3uUrl(url, name, lang)
+                                    },
                                     onSyncAdditionalM3uUrl = viewModel::syncAdditionalM3uUrl,
                                     onRemoveAdditionalM3uUrl = viewModel::removeAdditionalM3uUrl,
+                                    onCheckIptvHealth = viewModel::checkAllIptvHealth,
+                                    onRecheckDisabledIptv = viewModel::recheckDisabledIptvChannels,
+                                    onEnableDeadIptvChannel = viewModel::enableDeadIptvChannel,
                                     onBack = { viewModel.navigateTo(AppScreen.HOME) }
                                 )
                             }
