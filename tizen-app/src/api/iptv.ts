@@ -3,7 +3,7 @@ import type { Channel, IptvSource, StreamSource } from './types';
 
 // Explicit Tamil channel & broadcaster markers (kept narrow to avoid false positives).
 const TAMIL_CHANNEL_PATTERN =
-  /\b(tamil|tamizh|tam|sun\s*tv|sun\s*music|sun\s*news|sun\s*life|ktv|adithya|chutti|vijay\s*(tv|super|takkar|music)|star\s*vijay|zee\s*tamil|zee\s*thirai|colors\s*tamil|kalaignar|isai\s*aruvi|sirippoli|seithigal|murasu|chithiram|jaya\s*(tv|max|plus|movies)|polimer|thanthi|puthiya\s*thalaimurai|raj\s*(tv|news|musix|digital)|makkal\s*tv|vasanth\s*tv|captain\s*(tv|news)|sathiyam|news\s*7\s*tamil|news\s*18\s*tamil|news\s*j|vendhar|mega\s*tv|peppers?\s*tv|dd\s*podhigai|dd\s*tamil|podhigai|malai\s*murasu|moon\s*tv|velicham|win\s*tv|imayam|angel\s*tv\s*tamil|sony\s*yay\s*tamil|star\s*sports\s*1\s*tamil|sony\s*sports\s*ten\s*4|discovery\s*tamil|nat\s*geo\s*tamil|nick\s*tamil|pogo\s*tamil|cn\s*tamil|hungama\s*tamil|disney\s*tamil|kalignar|thalaivar|kollywood)\b/i;
+  /\b(tamil|tamizh|tam|sun\s*tv|sun\s*music|sun\s*news|sun\s*life|ktv|adithya|chutti|vijay\s*(tv|super|takkar|music)|star\s*vijay|zee\s*tamil|zee\s*thirai|colors\s*tamil|kalaignar|isai\s*aruvi|sirippoli|seithigal|murasu|chithiram|jaya\s*(tv|max|plus|movies)|polimer|thanthi|puthiya\s*thalaimurai|puthuyugam|raj\s*(tv|news|musix|digital)|makkal\s*tv|vasanth\s*tv|captain\s*(tv|news)|sathiyam|news\s*7\s*tamil|news\s*18\s*tamil|news\s*j|vendhar|mega\s*tv|peppers?\s*tv|dd\s*podhigai|dd\s*tamil|podhigai|malai\s*murasu|moon\s*tv|velicham|win\s*tv|imayam|angel\s*tv\s*tamil|sony\s*yay\s*tamil|star\s*sports\s*1\s*tamil|sony\s*sports\s*ten\s*4|discovery\s*tamil|nat\s*geo\s*tamil|nick\s*tamil|pogo\s*tamil|cn\s*tamil|hungama\s*tamil|disney\s*tamil|kalignar|thalaivar|kollywood|mei\s*alai|mei\s*oli|oli\s*tv|ibc\s*(tamil|bakthi)|thalaa\s*tv|marutam|madha\s*tv|nambikkai|sankara\s*tv|suriya\s*tv|subin\s*tv|vaanavil|thendral|mk\s*six|tunes\s*6|m\s*nadu|me24)\b/i;
 
 const TAMIL_LANG_TOKEN = /(?:^|[\s,;|/()_-])(tamil|tamizh|tam|ta|ta-in)(?:$|[\s,;|/()_-])/i;
 
@@ -86,10 +86,24 @@ export function buildDirectM3u8Channel(source: IptvSource, startNumber = 9001): 
   };
 }
 
+export const DEFAULT_TAMIL_IPTV_SOURCE: IptvSource = {
+  id: 'default-tam-iptv',
+  name: 'Free Tamil IPTV (iptv-org)',
+  kind: 'm3u',
+  url: 'https://iptv-org.github.io/iptv/languages/tam.m3u',
+  enabled: true,
+  tamilOnly: true,
+  categoryFallback: 'IPTV',
+  languageFallback: 'Tamil',
+  lastSyncTs: 0,
+  channelCount: 0,
+};
+
 export function parseM3uPlaylist(
   text: string,
   source: IptvSource,
   startNumber = 9001,
+  deadUrls?: Set<string>,
 ): Channel[] {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   const channels: Channel[] = [];
@@ -143,10 +157,22 @@ export function parseM3uPlaylist(
     }
 
     const attrs = currentAttrs || {};
-    const displayName = attrs['tvg-name'] || currentName || `Channel ${channels.length + 1}`;
+    const rawDisplay = attrs['tvg-name'] || currentName || `Channel ${channels.length + 1}`;
+    // Skip channels explicitly tagged geo-blocked or previously marked offline.
+    if (/\[geo-blocked\]/i.test(rawDisplay) || (deadUrls && deadUrls.has(line))) {
+      currentAttrs = null;
+      currentName = '';
+      currentHeaders = {};
+      hasDrmHint = false;
+      continue;
+    }
+    const displayName = rawDisplay.replace(/\s*\[(?:not\s*24\/7|geo-blocked)\]\s*/gi, ' ').trim();
     const groupRaw = attrs['group-title'] || '';
     const langRaw = attrs['tvg-language'] || attrs.language || '';
-    const isTamil = isTamilChannel(displayName, groupRaw, langRaw);
+    const isDedicatedTamilFeed =
+      source.id === DEFAULT_TAMIL_IPTV_SOURCE.id ||
+      /\/languages\/tam\.m3u(?:$|\?)/i.test(source.url);
+    const isTamil = isDedicatedTamilFeed || isTamilChannel(displayName, groupRaw, langRaw);
 
     if (source.tamilOnly && !isTamil) {
       currentAttrs = null;
@@ -311,17 +337,26 @@ async function fetchAddonChannels(source: IptvSource, startNumber = 9501): Promi
   return out;
 }
 
-export async function fetchIptvSource(source: IptvSource, startNumber = 9001): Promise<Channel[]> {
+export async function fetchIptvSource(
+  source: IptvSource,
+  startNumber = 9001,
+  deadUrls?: Set<string>,
+): Promise<Channel[]> {
   if (!isValidHttpUrl(source.url)) {
     throw new Error('Please enter a valid http:// or https:// URL');
   }
 
   if (source.kind === 'm3u8') {
-    return [buildDirectM3u8Channel(source, startNumber)];
+    const single = buildDirectM3u8Channel(source, startNumber);
+    if (deadUrls && single.directStreamUrl && deadUrls.has(single.directStreamUrl)) return [];
+    return [single];
   }
 
   if (source.kind === 'addon') {
-    return fetchAddonChannels(source, startNumber);
+    const list = await fetchAddonChannels(source, startNumber);
+    return deadUrls
+      ? list.filter((c) => !c.directStreamUrl || !deadUrls.has(c.directStreamUrl))
+      : list;
   }
 
   const res = await xhrRequest({ url: source.url.trim(), timeoutMs: 20000 });
@@ -336,7 +371,76 @@ export async function fetchIptvSource(source: IptvSource, startNumber = 9001): P
   if (text.includes('#EXT-X-STREAM-INF') || text.includes('#EXT-X-TARGETDURATION')) {
     return [buildDirectM3u8Channel(source, startNumber)];
   }
-  return parseM3uPlaylist(text, source, startNumber);
+  return parseM3uPlaylist(text, source, startNumber, deadUrls);
+}
+
+/**
+ * Checks whether an IPTV stream URL is definitively offline.
+ * Returns 'dead' on HTTP 4xx/5xx or timeout; returns 'alive' on HTTP 2xx/3xx;
+ * returns 'unknown' on opaque CORS rejection (status === 0 without timeout) so working streams aren't falsely removed.
+ */
+function probeSingleStreamUrl(url: string, timeoutMs = 4000): Promise<'alive' | 'dead' | 'unknown'> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (result: 'alive' | 'dead' | 'unknown'): void => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', url, true);
+      xhr.timeout = timeoutMs;
+      xhr.onreadystatechange = () => {
+        if (xhr.readyState >= 2) {
+          const status = xhr.status;
+          try {
+            xhr.abort();
+          } catch {
+            // Ignore abort error.
+          }
+          if (status >= 200 && status < 400) done('alive');
+          else if (status >= 400) done('dead');
+          else done('unknown');
+        }
+      };
+      xhr.ontimeout = () => done('dead');
+      xhr.onerror = () => done('unknown');
+      xhr.send();
+    } catch {
+      done('unknown');
+    }
+  });
+}
+
+export async function probeIptvChannels(
+  channels: Channel[],
+  concurrency = 6,
+): Promise<{ alive: Channel[]; deadUrls: string[]; checked: number }> {
+  const deadUrls: string[] = [];
+  const deadSet = new Set<number>();
+  let cursor = 0;
+
+  const workers = Array.from({ length: Math.min(concurrency, channels.length) }, async () => {
+    while (cursor < channels.length) {
+      const idx = cursor;
+      cursor += 1;
+      const ch = channels[idx];
+      if (!ch?.directStreamUrl) continue;
+      const status = await probeSingleStreamUrl(ch.directStreamUrl, 3800);
+      if (status === 'dead') {
+        deadSet.add(ch.id);
+        deadUrls.push(ch.directStreamUrl);
+      }
+    }
+  });
+
+  await Promise.all(workers);
+  return {
+    alive: channels.filter((c) => !deadSet.has(c.id)),
+    deadUrls,
+    checked: channels.length,
+  };
 }
 
 export async function resolveExternalStream(channel: Channel): Promise<StreamSource> {

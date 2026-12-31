@@ -14,11 +14,16 @@ export interface JioCredentials {
 export type StreamQuality = 'auto' | 'high' | 'medium' | 'low';
 export type AspectMode = 'contain' | 'cover' | 'fill';
 export type ChannelViewMode = 'list' | 'grid';
+export type TextScale = 'normal' | 'large' | 'xlarge';
+export type AppTheme = 'dark' | 'light' | 'system';
 
 export interface AppSettings {
   quality: StreamQuality;
   aspectMode: AspectMode;
   viewMode: ChannelViewMode;
+  textScale: TextScale;
+  theme: AppTheme;
+  autoRemoveOfflineIptv: boolean;
   languages: string[];
   sleepMinutes: number;
   customApiVersion: string;
@@ -45,6 +50,8 @@ const KEYS = {
   channelsCache: 'jtv.channelsCache.v1',
   iptvSources: 'jtv.iptv.v1',
   iptvChannels: 'jtv.iptvChannels.v1',
+  iptvSeeded: 'jtv.iptvSeeded.v1',
+  iptvDead: 'jtv.iptvDead.v1',
   lastChannelId: 'jtv.lastChannelId.v1',
   logs: 'jtv.logs.v1',
 } as const;
@@ -53,6 +60,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   quality: 'auto',
   aspectMode: 'contain',
   viewMode: 'list',
+  textScale: 'normal',
+  theme: 'dark',
+  autoRemoveOfflineIptv: true,
   languages: [],
   sleepMinutes: 0,
   customApiVersion: '422',
@@ -183,6 +193,22 @@ export function loadCachedIptvChannels<T>(): Record<string, T[]> {
 
 export function saveCachedIptvChannels<T>(map: Record<string, T[]>): void {
   writeJson(KEYS.iptvChannels, map);
+}
+
+export function loadDefaultIptvSeeded(): boolean {
+  return localStorage.getItem(KEYS.iptvSeeded) === '1';
+}
+
+export function saveDefaultIptvSeeded(seeded: boolean): void {
+  localStorage.setItem(KEYS.iptvSeeded, seeded ? '1' : '0');
+}
+
+export function loadDeadIptvUrls(): string[] {
+  return readJson<string[]>(KEYS.iptvDead, []);
+}
+
+export function saveDeadIptvUrls(urls: string[]): void {
+  writeJson(KEYS.iptvDead, urls.slice(0, 500));
 }
 
 const memLogs: DiagnosticLogEntry[] = readJson<DiagnosticLogEntry[]>(KEYS.logs, []);

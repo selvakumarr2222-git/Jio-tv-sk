@@ -1,6 +1,11 @@
 import Hls from 'hls.js';
 import { normalizeLanguageName } from '../api/constants';
-import { isPartnerStream } from '../api/streamCache';
+import {
+  extractHdneaToken,
+  isJioStreamHost,
+  isPartnerStream,
+  replaceHdneaToken,
+} from '../api/streamCache';
 import type { StreamSource } from '../api/types';
 import { loadPreferredAudioLang, logDiag, type StreamQuality } from '../platform/storage';
 import { setScreenSaverEnabled } from '../platform/tizen';
@@ -25,6 +30,8 @@ export interface PlayerCallbacks {
   onTracks?: (qualities: QualityOption[], audioTracks: AudioTrackOption[]) => void;
   onEngineInfo?: (info: string) => void;
   onTokenExpired?: (channelId: number, reason: string) => boolean;
+  onStreamStall?: (channelId: number, reason: string) => boolean;
+  onFatalPlaybackError?: (channelId: number, reason: string, isGone: boolean) => boolean;
 }
 
 const FORBIDDEN_XHR_HEADERS = new Set([
@@ -52,7 +59,9 @@ interface ShakaPlayerInstance {
   configure: (config: Record<string, unknown>) => void;
   getNetworkingEngine: () => {
     clearAllRequestFilters?: () => void;
-    registerRequestFilter: (fn: (type: number, request: { headers: Record<string, string> }) => void) => void;
+    registerRequestFilter: (
+      fn: (type: number, request: { uris: string[]; headers: Record<string, string> }) => void,
+    ) => void;
   } | null;
   load: (url: string) => Promise<void>;
   getVariantTracks: () => Array<{
@@ -129,7 +138,14 @@ export class DualStreamPlayer {
   private activeQualityId = 'auto';
   private activeAudioId = '';
   private currentSource: StreamSource | null = null;
+  private latestHdneaToken = '';
   private waitingTimer: number | null = null;
+  private watchdogInterval: number | null = null;
+  private lastProgressTime = -1;
+  private lastProgressAt = 0;
+  private hasPlayedOnce = false;
+  private hlsNetworkRecoveries = 0;
+  private lastMediaErrorAt = 0;
   private autoAudioApplied = false;
   private loadSeq = 0;
 
@@ -139,6 +155,10 @@ export class DualStreamPlayer {
 
     this.video.addEventListener('playing', () => {
       this.clearWaitingTimer();
+      this.hasPlayedOnce = true;
+      this.hlsNetworkRecoveries = 0;
+      this.lastProgressTime = this.video.currentTime;
+      this.lastProgressAt = Date.now();
       setScreenSaverEnabled(false);
       this.cb.onStatus('playing');
     });
@@ -159,8 +179,64 @@ export class DualStreamPlayer {
         if (this.currentSource && !this.video.paused && this.video.readyState < 3) {
           this.cb.onStatus('loading', 'Buffering…');
         }
-      }, 450);
+      }, 550);
     });
+  }
+
+  /** Seamlessly swaps the __hdnea__ token for all subsequent manifest/segment/key requests (zero reload!). */
+  public updateStreamToken(urlOrToken: string): boolean {
+    const token = urlOrToken.includes('__hdnea__=') || urlOrToken.includes('hdnea=')
+      ? extractHdneaToken(urlOrToken)
+      : urlOrToken;
+    if (!token || token === this.latestHdneaToken) return false;
+    this.latestHdneaToken = token;
+    if (this.currentSource) {
+      this.currentSource = {
+        ...this.currentSource,
+        url: replaceHdneaToken(this.currentSource.url, token),
+      };
+    }
+    logDiag('info', 'TOKEN', 'Updated live stream token in-flight (no reload).');
+    return true;
+  }
+
+  private startWatchdog(channelId: number, seq: number): void {
+    this.stopWatchdog();
+    this.lastProgressTime = this.video.currentTime;
+    this.lastProgressAt = Date.now();
+    this.watchdogInterval = window.setInterval(() => {
+      if (seq !== this.loadSeq || !this.currentSource || this.video.paused) {
+        this.lastProgressAt = Date.now();
+        return;
+      }
+      const cur = this.video.currentTime;
+      if (Math.abs(cur - this.lastProgressTime) > 0.05) {
+        this.lastProgressTime = cur;
+        this.lastProgressAt = Date.now();
+        return;
+      }
+      const stalledFor = Date.now() - this.lastProgressAt;
+      const limit = this.hasPlayedOnce ? 7500 : 14000;
+      if (stalledFor >= limit) {
+        this.lastProgressAt = Date.now();
+        logDiag('warn', 'WATCHDOG', `Stream stalled for ${Math.round(stalledFor / 1000)}s — recovering.`);
+        if (this.hls) {
+          try {
+            this.hls.startLoad();
+          } catch {
+            // Fall through to full reopen callback.
+          }
+        }
+        this.cb.onStreamStall?.(channelId, 'Stream stalled');
+      }
+    }, 2000);
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogInterval !== null) {
+      window.clearInterval(this.watchdogInterval);
+      this.watchdogInterval = null;
+    }
   }
 
   private clearWaitingTimer(): void {
@@ -194,10 +270,15 @@ export class DualStreamPlayer {
     if (seq !== this.loadSeq) return;
 
     this.currentSource = source;
+    this.latestHdneaToken = extractHdneaToken(source.url) || '';
+    this.hasPlayedOnce = false;
+    this.hlsNetworkRecoveries = 0;
+    this.lastMediaErrorAt = 0;
     this.autoAudioApplied = false;
     this.activeQualityId = this.preferredQuality !== 'auto' ? this.preferredQuality : 'auto';
     this.activeAudioId = '';
     this.cb.onStatus('loading', source.kind === 'dash' ? 'Opening DASH stream…' : 'Opening HLS stream…');
+    this.startWatchdog(source.channelId, seq);
 
     if (source.kind === 'dash') {
       await this.loadDashShaka(source, seq);
@@ -209,7 +290,7 @@ export class DualStreamPlayer {
   private async loadHls(source: StreamSource, seq: number): Promise<void> {
     this.activeKind = 'hls';
     const isPartner = isPartnerStream(source.url);
-    this.cb.onEngineInfo?.(isPartner ? 'hls.js (partner live buffer)' : 'hls.js (fast live buffer)');
+    this.cb.onEngineInfo?.(isPartner ? 'hls.js (partner live buffer)' : 'hls.js (resilient live)');
 
     if (!Hls.isSupported()) {
       this.activeKind = 'native';
@@ -219,30 +300,53 @@ export class DualStreamPlayer {
       return;
     }
 
+    const BaseLoader = Hls.DefaultConfig.loader;
+    const getToken = (): string => this.latestHdneaToken;
+    // Rewrite outgoing Jio manifest/segment/key URLs with the newest refreshed __hdnea__ token.
+    class TokenAwareHlsLoader extends BaseLoader {
+      override load(
+        context: Parameters<InstanceType<typeof BaseLoader>['load']>[0],
+        config: Parameters<InstanceType<typeof BaseLoader>['load']>[1],
+        callbacks: Parameters<InstanceType<typeof BaseLoader>['load']>[2],
+      ): void {
+        const tok = getToken();
+        if (tok && isJioStreamHost(context.url)) {
+          context.url = replaceHdneaToken(context.url, tok);
+        }
+        super.load(context, config, callbacks);
+      }
+    }
+
     const hls = new Hls({
       enableWorker: true,
       enableSoftwareAES: true,
       lowLatencyMode: false,
       startFragPrefetch: true,
       liveDurationInfinity: true,
-      liveSyncDurationCount: isPartner ? 6 : 4,
-      liveMaxLatencyDurationCount: isPartner ? 12 : 10,
-      maxBufferLength: isPartner ? 20 : 18,
-      maxMaxBufferLength: 36,
-      backBufferLength: 24,
+      liveSyncDurationCount: isPartner ? 7 : 5,
+      liveMaxLatencyDurationCount: isPartner ? 16 : 14,
+      maxBufferLength: isPartner ? 30 : 28,
+      maxMaxBufferLength: 60,
+      backBufferLength: 18,
       highBufferWatchdogPeriod: 2,
-      maxBufferHole: 0.5,
-      nudgeMaxRetry: 5,
-      fragLoadingMaxRetry: isPartner ? 2 : 4,
-      fragLoadingTimeOut: isPartner ? 7000 : 12000,
-      manifestLoadingMaxRetry: isPartner ? 2 : 3,
-      manifestLoadingTimeOut: isPartner ? 7000 : 10000,
+      maxBufferHole: 0.6,
+      nudgeOffset: 0.2,
+      nudgeMaxRetry: 10,
+      fragLoadingMaxRetry: 6,
+      fragLoadingRetryDelay: 500,
+      fragLoadingTimeOut: isPartner ? 8000 : 12000,
+      levelLoadingMaxRetry: 6,
+      levelLoadingRetryDelay: 600,
+      manifestLoadingMaxRetry: 6,
+      manifestLoadingRetryDelay: 600,
+      manifestLoadingTimeOut: isPartner ? 8000 : 11000,
+      loader: TokenAwareHlsLoader,
       // Optimistic initial estimate so HD channels start crisp instead of ramping from ~320p.
       abrEwmaDefaultEstimate: 3_500_000,
-      abrBandWidthUpFactor: 0.85,
-      abrBandWidthFactor: 0.9,
+      abrBandWidthUpFactor: 0.8,
+      abrBandWidthFactor: 0.85,
       abrEwmaFastLive: 3.0,
-      abrEwmaSlowLive: 9.0,
+      abrEwmaSlowLive: 12.0,
       xhrSetup: (xhr, url) => {
         if (!needsAuthHeaders(url)) return;
         for (const [k, v] of Object.entries(source.headers)) {
@@ -293,6 +397,9 @@ export class DualStreamPlayer {
         if (this.cb.onTokenExpired?.(source.channelId, `HTTP ${status}`)) {
           return;
         }
+        if (this.cb.onFatalPlaybackError?.(source.channelId, `HTTP ${status}`, status === 410)) {
+          return;
+        }
         this.cb.onStatus(
           'error',
           `Stream/key rejected (HTTP ${status}). On Tizen, Jio's key server often blocks the browser Origin header — a local .NET 8 proxy (.tpk) solves this.`,
@@ -301,10 +408,28 @@ export class DualStreamPlayer {
       }
 
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        const now = Date.now();
+        if (now - this.lastMediaErrorAt < 15000) {
+          logDiag('warn', 'HLS', 'Repeated media error — swapping audio codec & recovering.');
+          hls.swapAudioCodec();
+        }
+        this.lastMediaErrorAt = now;
         hls.recoverMediaError();
         return;
       }
 
+      // Soft network recovery before tearing down playback.
+      const isGone = status === 404 || status === 410;
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !isGone && this.hlsNetworkRecoveries < 2) {
+        this.hlsNetworkRecoveries += 1;
+        logDiag('warn', 'HLS', `Soft network recovery #${this.hlsNetworkRecoveries} via startLoad()`);
+        hls.startLoad();
+        return;
+      }
+
+      if (this.cb.onFatalPlaybackError?.(source.channelId, `${detail}${status ? ` (HTTP ${status})` : ''}`, isGone)) {
+        return;
+      }
       this.cb.onStatus('error', `Playback error: ${detail}${status ? ` (HTTP ${status})` : ''}`);
     });
 
@@ -368,6 +493,17 @@ export class DualStreamPlayer {
             );
             return;
           }
+          if (
+            (code === 1001 || code === 1002 || code === 1003 || code === 3016) &&
+            this.hasPlayedOnce &&
+            this.cb.onStreamStall?.(this.currentSource.channelId, `Shaka ${code}`)
+          ) {
+            return;
+          }
+          const isGone = httpStatus === 404 || httpStatus === 410;
+          if (this.cb.onFatalPlaybackError?.(this.currentSource.channelId, `DASH ${code ?? '?'}: ${msg}`, isGone)) {
+            return;
+          }
           this.cb.onStatus('error', `DASH error (code ${code ?? '?'}): ${msg}`);
         });
       } else {
@@ -405,15 +541,15 @@ export class DualStreamPlayer {
           defaultBandwidthEstimate: 3_500_000,
           bandwidthUpgradeTarget: 0.85,
           bandwidthDowngradeTarget: 0.95,
-          switchInterval: 10,
-          minBufferAheadToUpgrade: 4,
+          switchInterval: 15,
+          minBufferAheadToUpgrade: 6,
           clearBufferSwitch: false,
         },
         streaming: {
-          bufferingGoal: isPartner ? 20 : 16,
-          rebufferingGoal: 2.0,
-          bufferBehind: 24,
-          smallGapLimit: 1.5,
+          bufferingGoal: isPartner ? 30 : 24,
+          rebufferingGoal: 2.5,
+          bufferBehind: 16,
+          smallGapLimit: 2.0,
           ignoreTextStreamFailures: true,
           disableTextPrefetch: true,
           segmentPrefetchLimit: 2,
@@ -423,16 +559,16 @@ export class DualStreamPlayer {
           safeSeekEndOffset: 0.5,
           liveSync: {
             enabled: true,
-            targetLatency: isPartner ? 36 : 18,
+            targetLatency: isPartner ? 36 : 20,
             targetLatencyTolerance: 1.5,
             maxPlaybackRate: 1.005,
             minPlaybackRate: 0.995,
           },
           retryParameters: {
-            maxAttempts: isPartner ? 2 : 4,
+            maxAttempts: isPartner ? 4 : 6,
             baseDelay: 350,
-            backoffFactor: 1.7,
-            timeout: isPartner ? 7000 : 12000,
+            backoffFactor: 1.6,
+            timeout: isPartner ? 8000 : 12000,
           },
         },
       });
@@ -441,6 +577,10 @@ export class DualStreamPlayer {
       netEngine?.clearAllRequestFilters?.();
       const licenseType = shaka.net?.NetworkingEngine?.RequestType?.LICENSE ?? 2;
       netEngine?.registerRequestFilter((type, request) => {
+        const tok = this.latestHdneaToken;
+        if (tok && Array.isArray(request.uris)) {
+          request.uris = request.uris.map((u) => (isJioStreamHost(u) ? replaceHdneaToken(u, tok) : u));
+        }
         if (type === licenseType) {
           for (const [k, v] of Object.entries(source.headers)) {
             if (!v || FORBIDDEN_XHR_HEADERS.has(k.toLowerCase())) continue;
@@ -460,6 +600,9 @@ export class DualStreamPlayer {
       if (seq !== this.loadSeq) return;
       const msg = (err as Error).message || 'Failed to start DASH stream';
       logDiag('error', 'SHAKA', msg);
+      if (this.cb.onFatalPlaybackError?.(source.channelId, msg, /404|410/.test(msg))) {
+        return;
+      }
       this.cb.onStatus('error', msg);
     }
   }
@@ -746,7 +889,10 @@ export class DualStreamPlayer {
 
   public async stop(keepWarmShaka = false): Promise<void> {
     this.clearWaitingTimer();
+    this.stopWatchdog();
     this.currentSource = null;
+    this.latestHdneaToken = '';
+    this.hasPlayedOnce = false;
     if (!keepWarmShaka) {
       setScreenSaverEnabled(true);
     }

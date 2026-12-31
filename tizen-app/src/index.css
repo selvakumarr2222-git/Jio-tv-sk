@@ -31,8 +31,45 @@
 
   --nav-width: 196px;
   --cat-width: 248px;
+  --ui-scale-font: clamp(14px, 1.05vw, 20px);
 
   --font-sans: 'Inter', 'SamsungOne', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Light Theme (crisp high-contrast daytime viewing) */
+html[data-theme="light"] {
+  --bg-canvas: #f3f4f7;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e9ecf2;
+  --bg-hover: #dfe4ee;
+  --bg-glass: rgba(255, 255, 255, 0.92);
+  --bg-glass-strong: rgba(248, 249, 252, 0.96);
+
+  --border-subtle: rgba(15, 23, 42, 0.1);
+  --border-strong: rgba(15, 23, 42, 0.22);
+
+  --text-primary: #111827;
+  --text-secondary: #374151;
+  --text-muted: #6b7280;
+
+  --accent: #d97706;
+  --accent-bright: #b45309;
+  --accent-soft: rgba(217, 119, 6, 0.13);
+  --accent-border: rgba(217, 119, 6, 0.95);
+  --danger-red: #dc2626;
+}
+
+/* Large & Extra-Large Text Scales for 65"+ living-room TVs */
+html[data-text-scale="large"] {
+  --ui-scale-font: clamp(17px, 1.28vw, 23px);
+  --nav-width: 220px;
+  --cat-width: 274px;
+}
+
+html[data-text-scale="xlarge"] {
+  --ui-scale-font: clamp(19px, 1.48vw, 26px);
+  --nav-width: 242px;
+  --cat-width: 296px;
 }
 
 *,
@@ -51,12 +88,17 @@ body {
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: clamp(14px, 1.05vw, 20px);
+  font-size: var(--ui-scale-font);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   user-select: none;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+html[data-theme="light"],
+html[data-theme="light"] body {
+  scrollbar-color: rgba(15, 23, 42, 0.24) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -71,6 +113,10 @@ body {
 *::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.16);
   border-radius: 999px;
+}
+
+html[data-theme="light"] *::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
 }
 
 *::-webkit-scrollbar-thumb:hover {
@@ -92,8 +138,13 @@ input {
 [data-focusable="true"]:focus {
   border-color: var(--accent-border) !important;
   background-color: var(--bg-hover) !important;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45), 0 10px 24px rgba(0, 0, 0, 0.44);
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.55), 0 10px 24px rgba(0, 0, 0, 0.44);
   z-index: 3;
+}
+
+html[data-theme="light"] .tv-focused,
+html[data-theme="light"] [data-focusable="true"]:focus {
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.65), 0 8px 20px rgba(15, 23, 42, 0.18);
 }
 
 .opt-pill.is-selected.tv-focused,
@@ -102,6 +153,32 @@ input {
   color: #100c05 !important;
   border-color: #ffffff !important;
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+html[data-theme="light"] .opt-pill.is-selected {
+  background-color: var(--accent) !important;
+  color: #ffffff !important;
+  border-color: var(--accent) !important;
+}
+
+html[data-theme="light"] .opt-pill.is-selected.tv-focused,
+html[data-theme="light"] .opt-pill.is-selected:focus {
+  background-color: var(--accent-bright) !important;
+  color: #ffffff !important;
+  border-color: #111827 !important;
+  box-shadow: 0 0 0 2.5px rgba(17, 24, 39, 0.5), 0 8px 20px rgba(15, 23, 42, 0.16);
+}
+
+/* Tap-to-edit inputs: keep readonly during D-pad nav so Samsung TV keyboard only opens on OK */
+.tv-input[readonly] {
+  cursor: pointer;
+}
+
+.tv-input:not([readonly]) {
+  border-color: var(--accent-bright) !important;
+  background-color: var(--bg-surface) !important;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.45) !important;
+  user-select: text;
 }
 
 /* Subtle warm ambient background depth */
@@ -115,6 +192,30 @@ input {
     radial-gradient(ellipse 50% 45% at 10% 95%, rgba(255, 255, 255, 0.03), transparent 60%),
     var(--bg-canvas);
   overflow: hidden;
+}
+
+html[data-theme="light"] .app-shell {
+  background:
+    radial-gradient(ellipse 65% 50% at 88% 8%, rgba(217, 119, 6, 0.09), transparent 60%),
+    var(--bg-canvas);
+}
+
+/* Keep fullscreen video overlays cleanly dark regardless of app theme */
+.player-layer {
+  --bg-canvas: #09090c;
+  --bg-surface: #111116;
+  --bg-elevated: #17171e;
+  --bg-hover: #1f1f29;
+  --bg-glass: rgba(14, 14, 19, 0.86);
+  --bg-glass-strong: rgba(10, 10, 14, 0.94);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1ad;
+  --text-muted: #6f6f7c;
+  --accent: #f59e0b;
+  --accent-bright: #fbbf24;
+  color: #f5f5f7;
 }
 
 /* Left Navigation Rail */
@@ -1310,21 +1411,22 @@ input {
   letter-spacing: -0.02em;
 }
 
-/* Digit Jump Overlay */
+/* Global Digit Jump Overlay (works in both Live TV & fullscreen player) */
 .digit-osd {
-  position: absolute;
+  position: fixed;
   top: 2.1rem;
   right: 2.4rem;
   padding: 0.7rem 1.35rem;
   border-radius: var(--radius-md);
   background: var(--bg-glass-strong);
-  border: 1.5px solid var(--accent-border);
+  border: 2px solid var(--accent-border);
   font-size: 2rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.1em;
   color: var(--accent-bright);
-  z-index: 50;
+  z-index: 95;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
 }
 
 .digit-osd.is-hidden {
@@ -1341,11 +1443,123 @@ input {
   border-radius: 999px;
   background: #1c1c24;
   border: 1px solid var(--border-strong);
-  color: var(--text-primary);
+  color: #f5f5f7;
   font-size: 0.84rem;
   font-weight: 500;
-  z-index: 90;
+  z-index: 96;
   box-shadow: 0 14px 35px rgba(0, 0, 0, 0.45);
+}
+
+html[data-theme="light"] .toast {
+  background: #111827;
+  color: #ffffff;
+}
+
+html[data-theme="light"] .badge-iptv {
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.14);
+}
+
+html[data-theme="light"] .badge-addon {
+  color: #7e22ce;
+  background: rgba(168, 85, 247, 0.14);
+}
+
+html[data-theme="light"] .badge-hd {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+html[data-theme="light"] .badge-drm {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.14);
+}
+
+html[data-theme="light"] .badge-multi {
+  color: #4338ca;
+  background: rgba(99, 102, 241, 0.13);
+}
+
+html[data-theme="light"] .iptv-source-error {
+  color: #b91c1c;
+}
+
+html[data-theme="light"] .nav-rail {
+  background: linear-gradient(180deg, #ffffff 0%, #f4f6fa 100%);
+  border-right: 1px solid rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme="light"] .btn-danger {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(220, 38, 38, 0.45);
+  color: #b91c1c;
+}
+
+html[data-theme="light"] .btn-secondary {
+  background: #e9ecf2;
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #111827;
+}
+
+html[data-theme="light"] .btn-primary {
+  background: #d97706;
+  border-color: #d97706;
+  color: #ffffff;
+}
+
+html[data-theme="light"] .btn-primary.tv-focused,
+html[data-theme="light"] .btn-primary:focus {
+  background: #b45309 !important;
+  color: #ffffff !important;
+  border-color: #111827 !important;
+}
+
+html[data-theme="light"] .tv-input {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18);
+  color: #111827;
+}
+
+html[data-theme="light"] .opt-pill {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1f2937;
+}
+
+html[data-theme="light"] .ch-logo {
+  background: rgba(15, 23, 42, 0.06);
+  color: #1f2937;
+}
+
+html[data-theme="light"] .epg-header-row,
+html[data-theme="light"] .epg-corner {
+  background: #e9ecf2;
+}
+
+html[data-theme="light"] .epg-prog {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme="light"] .login-card {
+  background: linear-gradient(180deg, #ffffff 0%, #f5f7fb 100%);
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.14);
+}
+
+html[data-theme="light"] .diag-log-box {
+  background: #111827;
+  color: #e5e7eb;
+}
+
+html[data-theme="light"] .diag-log-box .log-info {
+  color: #cbd5e1;
+}
+
+html[data-theme="light"] .digit-osd {
+  background: rgba(255, 255, 255, 0.96);
+  color: #b45309;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
 }
 
 .toast.is-hidden {

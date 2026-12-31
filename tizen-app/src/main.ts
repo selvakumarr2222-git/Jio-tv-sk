@@ -10,10 +10,18 @@ import {
   verifyOtp,
 } from './api/jiotv';
 import { LANGUAGE_NAMES, inferAudioLanguages, normalizeLanguageName } from './api/constants';
-import { StreamUrlCache, zapNeighbourIndices } from './api/streamCache';
 import {
+  StreamUrlCache,
+  extractHdneaToken,
+  extractTokenExpiryEpochSec,
+  reopenWaitMs,
+  zapNeighbourIndices,
+} from './api/streamCache';
+import {
+  DEFAULT_TAMIL_IPTV_SOURCE,
   fetchIptvSource,
   isValidHttpUrl,
+  probeIptvChannels,
   resolveExternalStream,
 } from './api/iptv';
 import type { Channel, EpgProgram, IptvSource, IptvSourceKind } from './api/types';
@@ -29,6 +37,8 @@ import {
   getDiagLogs,
   loadCachedIptvChannels,
   loadCredentials,
+  loadDeadIptvUrls,
+  loadDefaultIptvSeeded,
   loadFavorites,
   loadHiddenChannels,
   loadIptvSources,
@@ -40,6 +50,8 @@ import {
   logDiag,
   pushRecent,
   saveCachedIptvChannels,
+  saveDeadIptvUrls,
+  saveDefaultIptvSeeded,
   saveFavorites,
   saveHiddenChannels,
   saveIptvSources,
@@ -47,9 +59,11 @@ import {
   savePreferredAudioLang,
   saveSettings,
   type AppSettings,
+  type AppTheme,
   type AspectMode,
   type ChannelViewMode,
   type StreamQuality,
+  type TextScale,
 } from './platform/storage';
 import {
   exitTizenApp,
@@ -82,6 +96,7 @@ const state = {
   searchQuery: '',
   manageQuery: '',
   manageShowHiddenOnly: false,
+  manageRespectLangFilter: true,
   epgWindowStartMs: getDefaultEpgWindowStart(),
   guideChannelLimit: 40,
   selectedEpgProg: null as EpgProgram | null,
@@ -90,11 +105,13 @@ const state = {
   channels: [] as Channel[],
   iptvSources: loadIptvSources<IptvSource>(),
   iptvChannelsBySource: loadCachedIptvChannels<Channel>(),
+  deadIptvUrls: loadDeadIptvUrls(),
   iptvFormName: '',
   iptvFormUrl: '',
   iptvFormKind: 'm3u' as IptvSourceKind,
   iptvFormTamilOnly: true,
   iptvBusy: false,
+  iptvCheckingId: '' as string,
   iptvFormError: '',
   channelsLoading: false,
   channelsError: '',
@@ -139,6 +156,12 @@ let okHeldSuppressUntil = 0;
 let tuneSeq = 0;
 let preloadTimer: number | null = null;
 let startupPreloadTimer: number | null = null;
+let tokenRefreshTimer: number | null = null;
+let reopenTimer: number | null = null;
+let reopenTries = 0;
+let reopenTroubleStartTs = 0;
+let playerReachedPlaying = false;
+let steadyResetTimer: number | null = null;
 let preloadSeq = 0;
 const streamCache = new StreamUrlCache(10, 20);
 const autoRecoverAt = new Map<number, number>();
@@ -335,6 +358,25 @@ function toggleFavorite(channelId: number): void {
   showToast(exists ? `Removed ${ch?.name || 'channel'} from Favourites` : `Added ${ch?.name || 'channel'} to Favourites`);
 }
 
+function applyTextScale(scale: TextScale = state.settings.textScale): void {
+  document.documentElement.dataset.textScale = scale;
+}
+
+const systemThemeQuery =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: light)')
+    : null;
+
+function applyTheme(theme: AppTheme = state.settings.theme): void {
+  const resolved =
+    theme === 'system' ? (systemThemeQuery?.matches ? 'light' : 'dark') : theme;
+  document.documentElement.dataset.theme = resolved;
+}
+
+systemThemeQuery?.addEventListener?.('change', () => {
+  if (state.settings.theme === 'system') applyTheme('system');
+});
+
 function updateSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]): void {
   state.settings = { ...state.settings, [key]: value };
   saveSettings(state.settings);
@@ -343,6 +385,12 @@ function updateSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K
   }
   if (key === 'sleepMinutes') {
     scheduleSleepTimer(value as number);
+  }
+  if (key === 'textScale') {
+    applyTextScale(value as TextScale);
+  }
+  if (key === 'theme') {
+    applyTheme(value as AppTheme);
   }
 }
 
@@ -454,13 +502,90 @@ function scheduleStartupPreload(): void {
   }, 600);
 }
 
+function getDeadUrlSet(): Set<string> {
+  return new Set(state.deadIptvUrls);
+}
+
+function markIptvUrlOffline(channel: Channel, reason: string): boolean {
+  if (!state.settings.autoRemoveOfflineIptv || !channel.directStreamUrl) return false;
+  if (channel.sourceType !== 'iptv' && channel.sourceType !== 'addon') return false;
+  const deadUrl = channel.directStreamUrl;
+  if (!state.deadIptvUrls.includes(deadUrl)) {
+    state.deadIptvUrls = [deadUrl, ...state.deadIptvUrls].slice(0, 500);
+    saveDeadIptvUrls(state.deadIptvUrls);
+  }
+  if (channel.playlistId && state.iptvChannelsBySource[channel.playlistId]) {
+    const filtered = state.iptvChannelsBySource[channel.playlistId].filter(
+      (c) => c.directStreamUrl !== deadUrl,
+    );
+    state.iptvChannelsBySource = {
+      ...state.iptvChannelsBySource,
+      [channel.playlistId]: filtered,
+    };
+    saveCachedIptvChannels(state.iptvChannelsBySource);
+    state.iptvSources = state.iptvSources.map((s) =>
+      s.id === channel.playlistId ? { ...s, channelCount: filtered.length } : s,
+    );
+    saveIptvSources(state.iptvSources);
+  }
+  rebuildChannelsList();
+  logDiag('warn', 'IPTV', `Removed offline channel "${channel.name}" (${reason})`);
+  showToast(`Removed offline channel: ${channel.name}`, 3000);
+  return true;
+}
+
+async function checkAndCleanIptvSource(sourceId: string): Promise<void> {
+  const src = state.iptvSources.find((s) => s.id === sourceId);
+  const existing = state.iptvChannelsBySource[sourceId] || [];
+  if (!src || existing.length === 0) {
+    showToast('No channels loaded to check');
+    return;
+  }
+  state.iptvCheckingId = sourceId;
+  renderApp(false);
+  showToast(`Checking ${existing.length} channels in ${src.name}…`, 2200);
+  try {
+    const res = await probeIptvChannels(existing, 6);
+    if (res.deadUrls.length > 0) {
+      const deadSet = new Set([...state.deadIptvUrls, ...res.deadUrls]);
+      state.deadIptvUrls = Array.from(deadSet).slice(0, 500);
+      saveDeadIptvUrls(state.deadIptvUrls);
+    }
+    state.iptvChannelsBySource = { ...state.iptvChannelsBySource, [sourceId]: res.alive };
+    saveCachedIptvChannels(state.iptvChannelsBySource);
+    state.iptvSources = state.iptvSources.map((s) =>
+      s.id === sourceId ? { ...s, channelCount: res.alive.length, lastSyncTs: Date.now() } : s,
+    );
+    saveIptvSources(state.iptvSources);
+    rebuildChannelsList();
+    showToast(
+      res.deadUrls.length > 0
+        ? `Removed ${res.deadUrls.length} offline channel${res.deadUrls.length === 1 ? '' : 's'} (${res.alive.length} active)`
+        : `All ${res.checked} channels reachable or protected`,
+      3200,
+    );
+  } finally {
+    state.iptvCheckingId = '';
+    renderApp(false);
+  }
+}
+
+function seedDefaultTamilIptvIfNeeded(): void {
+  if (loadDefaultIptvSeeded()) return;
+  saveDefaultIptvSeeded(true);
+  if (!state.iptvSources.some((s) => s.id === DEFAULT_TAMIL_IPTV_SOURCE.id)) {
+    state.iptvSources = [{ ...DEFAULT_TAMIL_IPTV_SOURCE }, ...state.iptvSources];
+    saveIptvSources(state.iptvSources);
+  }
+}
+
 async function syncIptvSource(sourceId: string, silent = false): Promise<void> {
   const idx = state.iptvSources.findIndex((s) => s.id === sourceId);
   if (idx === -1) return;
   const src = state.iptvSources[idx];
   const baseNumber = src.kind === 'addon' ? 9501 + idx * 100 : 9001 + idx * 100;
   try {
-    const channels = await fetchIptvSource(src, baseNumber);
+    const channels = await fetchIptvSource(src, baseNumber, getDeadUrlSet());
     state.iptvChannelsBySource = { ...state.iptvChannelsBySource, [src.id]: channels };
     saveCachedIptvChannels(state.iptvChannelsBySource);
     const updated: IptvSource = {
@@ -496,6 +621,7 @@ async function loadCatalog(force = false, preserveFocus = false): Promise<void> 
   renderApp(false);
 
   try {
+    seedDefaultTamilIptvIfNeeded();
     if (state.demoMode) {
       const demo = buildDemoChannels();
       state.baseChannels = demo;
@@ -513,6 +639,20 @@ async function loadCatalog(force = false, preserveFocus = false): Promise<void> 
     }
     rebuildChannelsList();
     scheduleStartupPreload();
+    // Quietly refresh any enabled IPTV playlist that hasn't been synced yet.
+    const pendingSync = state.iptvSources.filter(
+      (s) => s.enabled && (s.lastSyncTs === 0 || (state.iptvChannelsBySource[s.id]?.length || 0) === 0),
+    );
+    if (pendingSync.length > 0 && !state.demoMode) {
+      void (async () => {
+        for (const s of pendingSync) {
+          await syncIptvSource(s.id, true);
+        }
+        if (!state.playerOpen && (state.tab === 'live' || state.tab === 'settings')) {
+          renderApp(false);
+        }
+      })();
+    }
   } catch (err) {
     state.channelsError = (err as Error).message;
   } finally {
@@ -528,12 +668,15 @@ function captureFocusSelector(el: Element | null): string | null {
     'data-setting-quality',
     'data-setting-aspect',
     'data-setting-view',
+    'data-setting-textscale',
+    'data-setting-theme',
     'data-setting-sleep',
     'data-toggle-lang',
     'data-pref-audio',
     'data-iptv-kind',
     'data-iptv-toggle',
     'data-iptv-tamil',
+    'data-iptv-check',
     'data-iptv-refresh',
     'data-iptv-delete',
     'data-manage-toggle',
@@ -550,6 +693,92 @@ function captureFocusSelector(el: Element | null): string | null {
   return null;
 }
 
+function cancelTokenRefresh(): void {
+  if (tokenRefreshTimer !== null) {
+    window.clearTimeout(tokenRefreshTimer);
+    tokenRefreshTimer = null;
+  }
+}
+
+function cancelReopenTimers(): void {
+  if (reopenTimer !== null) {
+    window.clearTimeout(reopenTimer);
+    reopenTimer = null;
+  }
+  if (steadyResetTimer !== null) {
+    window.clearTimeout(steadyResetTimer);
+    steadyResetTimer = null;
+  }
+}
+
+/** Proactively fetches a fresh __hdnea__ token ~35s BEFORE expiry and swaps it in-flight (zero drop!). */
+function scheduleLiveTokenRefresh(channel: Channel, streamUrl: string, myTuneSeq: number): void {
+  cancelTokenRefresh();
+  if (
+    state.demoMode ||
+    state.playerCatchup ||
+    channel.sourceType === 'iptv' ||
+    channel.sourceType === 'addon'
+  ) {
+    return;
+  }
+  const expSec = extractTokenExpiryEpochSec(extractHdneaToken(streamUrl));
+  if (!expSec) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Refresh 35s before expiry (minimum 20s wait so we never spin in a tight loop).
+  const delaySec = Math.max(20, expSec - nowSec - 35);
+  tokenRefreshTimer = window.setTimeout(() => {
+    tokenRefreshTimer = null;
+    if (myTuneSeq !== tuneSeq || !state.playerOpen || state.playerChannel?.id !== channel.id) {
+      return;
+    }
+    void (async () => {
+      try {
+        const fresh = await resolveStreamUrl(channel, undefined, false);
+        if (myTuneSeq !== tuneSeq || !state.playerOpen || state.playerChannel?.id !== channel.id) {
+          return;
+        }
+        playerInstance?.updateStreamToken(fresh.url);
+        scheduleLiveTokenRefresh(channel, fresh.url, myTuneSeq);
+      } catch {
+        // Retry once more in 12s before the token actually expires.
+        if (myTuneSeq === tuneSeq && state.playerOpen) {
+          tokenRefreshTimer = window.setTimeout(() => {
+            tokenRefreshTimer = null;
+            if (myTuneSeq === tuneSeq && state.playerOpen) {
+              scheduleLiveTokenRefresh(channel, streamUrl, myTuneSeq);
+            }
+          }, 12_000);
+        }
+      }
+    })();
+  }, delaySec * 1000);
+}
+
+function scheduleReopen(channel: Channel, reason: string, isGone: boolean): boolean {
+  if (!state.playerOpen || state.playerChannel?.id !== channel.id) return false;
+  if (reopenTimer !== null) return true;
+  if (reopenTroubleStartTs === 0) reopenTroubleStartTs = Date.now();
+  const troubleMs = Date.now() - reopenTroubleStartTs;
+  const waitMs = reopenWaitMs(reopenTries, troubleMs, playerReachedPlaying, isGone);
+  if (waitMs === null) {
+    reopenTroubleStartTs = 0;
+    return false;
+  }
+  reopenTries += 1;
+  logDiag('warn', 'RECOVER', `Reconnecting ${channel.name} in ${waitMs}ms (try #${reopenTries}, ${reason})`);
+  if (playerReachedPlaying) {
+    showToast('Reconnecting stream…', 1800);
+  }
+  const mySeq = tuneSeq;
+  reopenTimer = window.setTimeout(() => {
+    reopenTimer = null;
+    if (mySeq !== tuneSeq || !state.playerOpen || state.playerChannel?.id !== channel.id) return;
+    void openPlayer(channel, state.playerPlaylist, state.playerCatchup || undefined, true, true);
+  }, waitMs);
+  return true;
+}
+
 function buildShellIfNeeded(): void {
   if (document.getElementById('shell-root')) return;
   appRoot.innerHTML = `
@@ -557,14 +786,21 @@ function buildShellIfNeeded(): void {
     <div id="player-layer" class="player-layer is-hidden">
       <video id="player-video" class="player-video aspect-contain" playsinline autoplay></video>
       <div id="player-status" class="player-status-card" style="display:none"></div>
-      <div id="digit-osd" class="digit-osd is-hidden"></div>
       <div id="player-center-osd" class="player-center-osd is-hidden"></div>
       <div id="player-card-osd" class="player-card-osd is-hidden"></div>
       <div id="player-drawer-left" class="player-drawer-left is-hidden"></div>
       <div id="player-drawer-right" class="player-drawer-right is-hidden"></div>
     </div>
+    <div id="digit-osd" class="digit-osd is-hidden"></div>
     <div id="tv-toast" class="toast is-hidden"></div>
   `;
+
+  window.addEventListener('online', () => {
+    if (state.playerOpen && state.playerChannel && state.playerStatus === 'error') {
+      showToast('Back online — resuming channel…', 2000);
+      void openPlayer(state.playerChannel, state.playerPlaylist, state.playerCatchup || undefined, true);
+    }
+  });
 
   const videoEl = document.getElementById('player-video') as HTMLVideoElement;
   videoEl.addEventListener('click', () => {
@@ -582,6 +818,21 @@ function buildShellIfNeeded(): void {
       state.playerMessage = detail || '';
       updatePlayerStatusCard();
       if (!state.playerOpen) return;
+      if (status === 'playing') {
+        playerReachedPlaying = true;
+        if (steadyResetTimer === null) {
+          const isExternal =
+            state.playerChannel?.sourceType === 'iptv' ||
+            state.playerChannel?.sourceType === 'addon';
+          steadyResetTimer = window.setTimeout(() => {
+            steadyResetTimer = null;
+            if (state.playerOpen && state.playerStatus === 'playing') {
+              reopenTries = 0;
+              reopenTroubleStartTs = 0;
+            }
+          }, isExternal ? 15_000 : 60_000);
+        }
+      }
       if (status === 'paused') {
         showPlayerCardOsd(false, state.playerCenterFocused);
       } else if (status === 'playing' && state.playerOsdVisible) {
@@ -617,13 +868,54 @@ function buildShellIfNeeded(): void {
         return false;
       }
       const last = autoRecoverAt.get(channelId) || 0;
-      if (Date.now() - last < 30_000) return false;
+      if (Date.now() - last < 15_000) return false;
       autoRecoverAt.set(channelId, Date.now());
       streamCache.remove(channelId);
-      logDiag('warn', 'PLAYBACK', `Auto-recovering ${ch.name} after ${reason}…`);
-      showToast('Refreshing stream…', 1600);
-      void openPlayer(ch, state.playerPlaylist, state.playerCatchup || undefined, true);
+      logDiag('warn', 'PLAYBACK', `Refreshing token for ${ch.name} after ${reason}…`);
+      const mySeq = tuneSeq;
+      void (async () => {
+        try {
+          const fresh = await resolveStreamUrl(ch, state.playerCatchup || undefined, false);
+          if (mySeq !== tuneSeq || !state.playerOpen) return;
+          if (!playerInstance?.updateStreamToken(fresh.url)) {
+            void openPlayer(ch, state.playerPlaylist, state.playerCatchup || undefined, true, true);
+          } else {
+            scheduleLiveTokenRefresh(ch, fresh.url, mySeq);
+          }
+        } catch {
+          void openPlayer(ch, state.playerPlaylist, state.playerCatchup || undefined, true, true);
+        }
+      })();
       return true;
+    },
+    onStreamStall: (channelId, reason) => {
+      const ch = state.playerChannel;
+      if (!state.playerOpen || !ch || ch.id !== channelId) return false;
+      return scheduleReopen(ch, reason, false);
+    },
+    onFatalPlaybackError: (channelId, reason, isGone) => {
+      const ch = state.playerChannel;
+      if (!state.playerOpen || !ch || ch.id !== channelId) return false;
+      // For offline external IPTV channels that never played or returned 404/410, auto-clean them!
+      const isExternal = ch.sourceType === 'iptv' || ch.sourceType === 'addon';
+      if (isExternal && !playerReachedPlaying && (isGone || reopenTries >= 1)) {
+        if (markIptvUrlOffline(ch, reason)) {
+          state.playerStatus = 'error';
+          state.playerMessage = `Offline channel removed (${reason}). Press ↑/↓ to watch another channel.`;
+          updatePlayerStatusCard();
+          return true;
+        }
+      }
+      if (scheduleReopen(ch, reason, isGone)) {
+        return true;
+      }
+      if (isExternal && markIptvUrlOffline(ch, reason)) {
+        state.playerStatus = 'error';
+        state.playerMessage = `Offline channel removed (${reason}). Press ↑/↓ to watch another channel.`;
+        updatePlayerStatusCard();
+        return true;
+      }
+      return false;
     },
   });
   playerInstance.setPreferredQuality(state.settings.quality);
@@ -701,7 +993,7 @@ function renderLoginHtml(): string {
               <div>
                 <label class="field-label" for="input-mobile">Jio Mobile Number (+91)</label>
                 <input id="input-mobile" class="tv-input" style="width:100%" type="tel" maxlength="10"
-                       inputmode="numeric" placeholder="9876543210"
+                       inputmode="numeric" placeholder="9876543210" readonly data-tv-input="true"
                        value="${escapeHtml(state.loginMobile)}" data-focusable="true" data-focus-group="login" />
               </div>
               <div class="login-actions">
@@ -714,7 +1006,7 @@ function renderLoginHtml(): string {
               <div>
                 <label class="field-label" for="input-otp">Enter OTP sent to +91 ${escapeHtml(state.loginMobile)}</label>
                 <input id="input-otp" class="tv-input" style="width:100%;letter-spacing:0.25em;font-size:1.25rem;text-align:center"
-                       type="tel" maxlength="6" inputmode="numeric" placeholder="••••••"
+                       type="tel" maxlength="6" inputmode="numeric" placeholder="••••••" readonly data-tv-input="true"
                        value="${escapeHtml(state.loginOtp)}" data-focusable="true" data-focus-group="login" />
               </div>
               <div class="login-actions">
@@ -870,9 +1162,6 @@ function renderLiveTab(filtered: Channel[]): string {
       <div class="stage-meta">
         ${state.demoMode ? '<span class="badge-amber">Demo Mode</span>' : ''}
         <span>${visible.length} in ${escapeHtml(state.selectedCategory)}</span>
-        <button id="btn-toggle-view" class="opt-pill" data-focusable="true">
-          ${state.settings.viewMode === 'list' ? 'Grid View' : 'List View'}
-        </button>
       </div>
     </header>
     <div class="two-pane">
@@ -1055,7 +1344,7 @@ function renderSearchTab(filtered: Channel[]): string {
       <div class="stage-meta"><span>${matches.length} ${matches.length === 1 ? 'result' : 'results'}</span></div>
     </header>
     <div class="search-bar-row">
-      <input id="input-search" class="tv-input" type="text"
+      <input id="input-search" class="tv-input" type="text" readonly data-tv-input="true"
              placeholder="Search channel name, number, language, or genre…"
              value="${escapeHtml(state.searchQuery)}" data-focusable="true" data-focus-group="search-bar" />
       <button id="btn-clear-search" class="btn-secondary" data-focusable="true" data-focus-group="search-bar">Clear</button>
@@ -1103,9 +1392,17 @@ function renderSettingsTab(): string {
   const info = state.tizenInfo;
 
   const mq = state.manageQuery.trim().toLowerCase();
+  const hasLangFilter = state.settings.languages.length > 0;
+  const langFilteredBase =
+    hasLangFilter && state.manageRespectLangFilter && !state.manageShowHiddenOnly
+      ? state.channels.filter((c) => {
+          const chLangs = getChannelLanguages(c);
+          return chLangs.some((l) => state.settings.languages.includes(l));
+        })
+      : state.channels;
   const manageBase = state.manageShowHiddenOnly
     ? state.channels.filter((c) => isChannelHidden(c.id))
-    : state.channels;
+    : langFilteredBase;
   const manageAllMatches = mq
     ? manageBase.filter(
         (c) =>
@@ -1120,12 +1417,52 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.6.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.7.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
         <section class="settings-card">
-          <h3>Playback Defaults</h3>
+          <h3>Display & Playback</h3>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Text Size</div>
+              <div class="setting-hint">Larger fonts for 55"–65"+ TVs</div>
+            </div>
+            <div class="pill-group">
+              ${(
+                [
+                  { id: 'normal', label: 'Normal' },
+                  { id: 'large', label: 'Large' },
+                  { id: 'xlarge', label: 'XL' },
+                ] as Array<{ id: TextScale; label: string }>
+              )
+                .map(
+                  (s) => `<button class="opt-pill ${state.settings.textScale === s.id ? 'is-selected' : ''}"
+                  data-setting-textscale="${s.id}" data-focusable="true">${s.label}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Appearance Theme</div>
+              <div class="setting-hint">Follow system or pick manually</div>
+            </div>
+            <div class="pill-group">
+              ${(
+                [
+                  { id: 'dark', label: 'Dark' },
+                  { id: 'light', label: 'Light' },
+                  { id: 'system', label: 'System' },
+                ] as Array<{ id: AppTheme; label: string }>
+              )
+                .map(
+                  (t) => `<button class="opt-pill ${state.settings.theme === t.id ? 'is-selected' : ''}"
+                  data-setting-theme="${t.id}" data-focusable="true">${t.label}</button>`,
+                )
+                .join('')}
+            </div>
+          </div>
           <div class="setting-row">
             <div>
               <div class="setting-label">Picture Quality</div>
@@ -1143,27 +1480,13 @@ function renderSettingsTab(): string {
           <div class="setting-row">
             <div>
               <div class="setting-label">Aspect Ratio</div>
-              <div class="setting-hint">Fit or fill your 55" panel</div>
+              <div class="setting-hint">Fit or fill your TV panel</div>
             </div>
             <div class="pill-group">
               ${(['contain', 'cover', 'fill'] as AspectMode[])
                 .map(
                   (a) => `<button class="opt-pill ${state.settings.aspectMode === a ? 'is-selected' : ''}"
                   data-setting-aspect="${a}" data-focusable="true">${a}</button>`,
-                )
-                .join('')}
-            </div>
-          </div>
-          <div class="setting-row">
-            <div>
-              <div class="setting-label">Channel Browser View</div>
-              <div class="setting-hint">List or tile cards in Live TV</div>
-            </div>
-            <div class="pill-group">
-              ${(['list', 'grid'] as ChannelViewMode[])
-                .map(
-                  (m) => `<button class="opt-pill ${state.settings.viewMode === m ? 'is-selected' : ''}"
-                  data-setting-view="${m}" data-focusable="true">${m}</button>`,
                 )
                 .join('')}
             </div>
@@ -1199,8 +1522,10 @@ function renderSettingsTab(): string {
           <div class="setting-row" style="gap:0.6rem">
             <label class="setting-label" for="input-api-ver">API versionCode</label>
             <input id="input-api-ver" class="tv-input" style="max-width:6.5rem;padding:0.4rem 0.65rem"
-                   inputmode="numeric" value="${escapeHtml(state.settings.customApiVersion)}" data-focusable="true" />
+                   inputmode="numeric" readonly data-tv-input="true" title="Press OK to edit"
+                   value="${escapeHtml(state.settings.customApiVersion)}" data-focusable="true" />
           </div>
+          <div class="setting-hint">Remote tip: text boxes stay locked while browsing — press <strong>OK</strong> only when you want to type.</div>
           <div class="pill-group">
             <button id="btn-refresh-channels" class="btn-secondary" data-focusable="true">Refresh Channels</button>
             <button id="btn-sign-out" class="btn-danger" data-focusable="true">
@@ -1242,8 +1567,18 @@ function renderSettingsTab(): string {
         <section class="settings-card" style="grid-column: 1 / -1">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
             <h3 style="margin:0">IPTV Playlists & Live TV Addons <span class="row-count">(${state.iptvSources.length} added)</span></h3>
-            <span class="setting-hint">Supports M3U playlists, direct .m3u8/.mpd streams & Stremio-style Live TV addon manifest.json</span>
+            <div class="pill-group">
+              <button id="btn-iptv-auto-clean" class="opt-pill ${state.settings.autoRemoveOfflineIptv ? 'is-selected' : ''}" data-focusable="true">
+                ${state.settings.autoRemoveOfflineIptv ? '✓ Auto-Remove Offline' : 'Keep Offline'}
+              </button>
+              ${
+                state.deadIptvUrls.length > 0
+                  ? `<button id="btn-iptv-restore-dead" class="opt-pill" data-focusable="true">Restore Offline (${state.deadIptvUrls.length})</button>`
+                  : ''
+              }
+            </div>
           </div>
+          <div class="setting-hint">Preloaded with free public Tamil channels (Mei Alai TV, Oli TV, DD Tamil HD, Kalaignar TV, Polimer News & more). Press OK on a text box to edit.</div>
           <div class="iptv-form">
             <div class="pill-group">
               ${(
@@ -1261,17 +1596,17 @@ function renderSettingsTab(): string {
             </div>
             <div class="iptv-form-grid">
               <input id="input-iptv-name" class="tv-input" style="padding:0.5rem 0.75rem;font-size:0.86rem"
-                     type="text" placeholder="${
-                       state.iptvFormKind === 'm3u8' ? 'Channel Name (e.g. Sun TV HD)' : 'List / Addon Name'
+                     type="text" readonly data-tv-input="true" placeholder="${
+                       state.iptvFormKind === 'm3u8' ? 'Channel Name (press OK to edit)' : 'List / Addon Name (OK to edit)'
                      }"
                      value="${escapeHtml(state.iptvFormName)}" data-focusable="true" />
               <input id="input-iptv-url" class="tv-input" style="padding:0.5rem 0.75rem;font-size:0.86rem"
-                     type="url" placeholder="${
+                     type="url" readonly data-tv-input="true" placeholder="${
                        state.iptvFormKind === 'm3u'
-                         ? 'https://example.com/playlist.m3u'
+                         ? 'https://example.com/playlist.m3u (OK to edit)'
                          : state.iptvFormKind === 'm3u8'
-                           ? 'https://example.com/live/stream.m3u8'
-                           : 'https://example.com/manifest.json'
+                           ? 'https://example.com/live/stream.m3u8 (OK to edit)'
+                           : 'https://example.com/manifest.json (OK to edit)'
                      }"
                      value="${escapeHtml(state.iptvFormUrl)}" data-focusable="true" />
             </div>
@@ -1310,6 +1645,9 @@ function renderSettingsTab(): string {
                     <button class="opt-pill" data-iptv-tamil="${escapeHtml(src.id)}" data-focusable="true">
                       ${src.tamilOnly ? 'Tamil' : 'All'}
                     </button>
+                    <button class="opt-pill" data-iptv-check="${escapeHtml(src.id)}" data-focusable="true" ${
+                      state.iptvCheckingId === src.id ? 'disabled' : ''
+                    }>${state.iptvCheckingId === src.id ? 'Checking…' : 'Clean Offline'}</button>
                     <button class="opt-pill" data-iptv-refresh="${escapeHtml(src.id)}" data-focusable="true">Refresh</button>
                     <button class="opt-pill" data-iptv-delete="${escapeHtml(src.id)}" data-focusable="true">Delete</button>
                   </div>
@@ -1322,8 +1660,15 @@ function renderSettingsTab(): string {
 
         <section class="settings-card" style="grid-column: 1 / -1">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
-            <h3 style="margin:0">Manage / Remove Channels <span class="row-count">(${state.hiddenIds.length} removed)</span></h3>
+            <h3 style="margin:0">Manage / Remove Channels <span class="row-count">(${manageAllMatches.length} shown · ${state.hiddenIds.length} removed)</span></h3>
             <div class="pill-group">
+              ${
+                hasLangFilter
+                  ? `<button id="btn-manage-toggle-lang" class="opt-pill ${state.manageRespectLangFilter ? 'is-selected' : ''}" data-focusable="true">
+                      ${state.manageRespectLangFilter ? escapeHtml(state.settings.languages.join(', ')) : 'All Languages'}
+                    </button>`
+                  : ''
+              }
               <button id="btn-manage-toggle-hidden" class="opt-pill ${state.manageShowHiddenOnly ? 'is-selected' : ''}" data-focusable="true">
                 ${state.manageShowHiddenOnly ? 'Showing Removed' : `Removed Only (${state.hiddenIds.length})`}
               </button>
@@ -1336,7 +1681,7 @@ function renderSettingsTab(): string {
           </div>
           <div class="manage-toolbar">
             <input id="input-manage-search" class="tv-input" style="padding:0.5rem 0.8rem;font-size:0.86rem"
-                   type="text" placeholder="Filter channels to remove or restore (name, #, language)…"
+                   type="text" readonly data-tv-input="true" placeholder="Filter channels (press OK to type)…"
                    value="${escapeHtml(state.manageQuery)}" data-focusable="true" />
           </div>
           ${
@@ -1609,6 +1954,34 @@ function wireShellEvents(): void {
   });
 
   // Settings
+  shell.querySelectorAll<HTMLInputElement>('input[data-tv-input="true"]').forEach((inp) => {
+    inp.addEventListener('click', () => {
+      if (inp.hasAttribute('readonly')) {
+        inp.removeAttribute('readonly');
+        inp.focus();
+      }
+    });
+    inp.addEventListener('blur', () => {
+      inp.setAttribute('readonly', 'true');
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-setting-textscale]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.settingTextscale as TextScale;
+      updateSetting('textScale', next);
+      showToast(`Text size: ${next === 'xlarge' ? 'Extra Large' : next}`);
+      renderApp(false);
+    });
+  });
+  shell.querySelectorAll<HTMLElement>('[data-setting-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.settingTheme as AppTheme;
+      updateSetting('theme', next);
+      showToast(`Theme: ${next === 'system' ? 'System Default' : next}`);
+      renderApp(false);
+    });
+  });
   shell.querySelectorAll<HTMLElement>('[data-setting-quality]').forEach((btn) => {
     btn.addEventListener('click', () => {
       updateSetting('quality', btn.dataset.settingQuality as StreamQuality);
@@ -1660,6 +2033,23 @@ function wireShellEvents(): void {
       showToast(lang ? `Preferred audio: ${lang}` : 'Preferred audio: Auto');
       renderApp(false);
     });
+  });
+
+  document.getElementById('btn-iptv-auto-clean')?.addEventListener('click', () => {
+    const next = !state.settings.autoRemoveOfflineIptv;
+    updateSetting('autoRemoveOfflineIptv', next);
+    showToast(next ? 'Auto-remove offline IPTV channels ON' : 'Keeping offline IPTV channels');
+    renderApp(false);
+  });
+
+  document.getElementById('btn-iptv-restore-dead')?.addEventListener('click', async () => {
+    state.deadIptvUrls = [];
+    saveDeadIptvUrls([]);
+    showToast('Restored removed offline links — refreshing playlists…', 2200);
+    for (const s of state.iptvSources) {
+      if (s.enabled) await syncIptvSource(s.id, true);
+    }
+    renderApp(false);
   });
 
   shell.querySelectorAll<HTMLElement>('[data-iptv-kind]').forEach((btn) => {
@@ -1749,6 +2139,13 @@ function wireShellEvents(): void {
     });
   });
 
+  shell.querySelectorAll<HTMLElement>('[data-iptv-check]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.iptvCheck || '';
+      await checkAndCleanIptvSource(id);
+    });
+  });
+
   shell.querySelectorAll<HTMLElement>('[data-iptv-refresh]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.iptvRefresh || '';
@@ -1772,6 +2169,11 @@ function wireShellEvents(): void {
       showToast(`Removed ${src?.name || 'IPTV source'}`);
       renderApp(false);
     });
+  });
+
+  document.getElementById('btn-manage-toggle-lang')?.addEventListener('click', () => {
+    state.manageRespectLangFilter = !state.manageRespectLangFilter;
+    renderApp(false);
   });
 
   document.getElementById('btn-manage-toggle-hidden')?.addEventListener('click', () => {
@@ -1961,10 +2363,18 @@ async function openPlayer(
   playlist: Channel[],
   catchup?: EpgProgram,
   forceFresh = false,
+  isReopen = false,
 ): Promise<void> {
   const seq = ++tuneSeq;
   cancelZapPreload();
   cancelStartupPreload();
+  cancelTokenRefresh();
+  cancelReopenTimers();
+  if (!isReopen) {
+    reopenTries = 0;
+    reopenTroubleStartTs = 0;
+    playerReachedPlaying = false;
+  }
   buildShellIfNeeded();
   state.playerOpen = true;
   state.playerChannel = channel;
@@ -1976,7 +2386,11 @@ async function openPlayer(
   state.playerQualities = [];
   state.playerAudioTracks = [];
   state.playerStatus = 'loading';
-  state.playerMessage = catchup ? `Opening Replay: ${catchup.title}` : `Tuning to ${channel.name}…`;
+  state.playerMessage = isReopen
+    ? `Reconnecting ${channel.name}…`
+    : catchup
+      ? `Opening Replay: ${catchup.title}`
+      : `Tuning to ${channel.name}…`;
   lastFocusedChannelId = channel.id;
   state.lastChannelId = channel.id;
   state.recents = pushRecent(channel.id);
@@ -2045,13 +2459,21 @@ async function openPlayer(
     if (seq !== tuneSeq || !state.playerOpen) return;
     await playerInstance?.load(source);
     if (seq === tuneSeq && state.playerOpen) {
+      scheduleLiveTokenRefresh(channel, source.url, seq);
       scheduleZapPreload(channel, state.playerPlaylist);
     }
   } catch (err) {
     if (seq !== tuneSeq || !state.playerOpen) return;
+    const msg = (err as Error).message;
+    logDiag('error', 'PLAYER', `${channel.name}: ${msg}`);
+    if ((channel.sourceType === 'iptv' || channel.sourceType === 'addon') && markIptvUrlOffline(channel, msg)) {
+      state.playerStatus = 'error';
+      state.playerMessage = `Offline channel removed (${msg}). Press ↑/↓ to watch another channel.`;
+      updatePlayerStatusCard();
+      return;
+    }
     state.playerStatus = 'error';
-    state.playerMessage = (err as Error).message;
-    logDiag('error', 'PLAYER', `${channel.name}: ${state.playerMessage}`);
+    state.playerMessage = msg;
     updatePlayerStatusCard();
   }
 }
@@ -2059,6 +2481,11 @@ async function openPlayer(
 async function closePlayer(): Promise<void> {
   tuneSeq += 1;
   cancelZapPreload();
+  cancelTokenRefresh();
+  cancelReopenTimers();
+  reopenTries = 0;
+  reopenTroubleStartTs = 0;
+  playerReachedPlaying = false;
   state.playerOpen = false;
   state.playerLeftDrawerOpen = false;
   state.playerRightDrawerOpen = false;
@@ -2594,26 +3021,42 @@ function renderPlayerRightDrawer(focusFirst = true): void {
   }
 }
 
+function commitDigitJump(): void {
+  if (digitTimer !== null) {
+    window.clearTimeout(digitTimer);
+    digitTimer = null;
+  }
+  const el = document.getElementById('digit-osd');
+  const raw = state.digitBuffer;
+  state.digitBuffer = '';
+  el?.classList.add('is-hidden');
+  if (!raw) return;
+  const num = Number(raw);
+  const allPlayable = getVisibleChannels();
+  const match = allPlayable.find((c) => c.number === num) || state.channels.find((c) => c.number === num);
+  if (match) {
+    const playlist =
+      state.playerOpen && state.playerPlaylist.length > 0
+        ? state.playerPlaylist
+        : getFilteredChannels();
+    void openPlayer(match, playlist.length > 0 ? playlist : [match]);
+  } else {
+    showToast(`No channel #${num}`);
+  }
+}
+
 function handleDigitJump(digit: string): void {
-  if (state.digitBuffer.length >= 4) state.digitBuffer = '';
+  if (state.digitBuffer.length >= 5) state.digitBuffer = '';
   state.digitBuffer += digit;
   const el = document.getElementById('digit-osd');
   if (el) {
-    el.textContent = state.digitBuffer;
+    el.textContent = `CH ${state.digitBuffer}`;
     el.classList.remove('is-hidden');
   }
   if (digitTimer !== null) window.clearTimeout(digitTimer);
   digitTimer = window.setTimeout(() => {
-    const num = Number(state.digitBuffer);
-    state.digitBuffer = '';
-    el?.classList.add('is-hidden');
-    const match = getVisibleChannels().find((c) => c.number === num);
-    if (match) {
-      void openPlayer(match, state.playerPlaylist);
-    } else {
-      showToast(`No channel #${num}`);
-    }
-  }, 1100);
+    commitDigitJump();
+  }, 1400);
 }
 
 function moveVerticalInDrawer(direction: 'up' | 'down', scope: HTMLElement): void {
@@ -2673,14 +3116,26 @@ function bindGlobalKeys(): void {
   document.addEventListener('keydown', (e) => {
     const { action, digit } = mapKeyEvent(e);
     const active = document.activeElement;
-    const editing = isEditableElement(active);
+    const isTvInput = active instanceof HTMLInputElement && active.dataset.tvInput === 'true';
+    const isLockedInput = isTvInput && active.hasAttribute('readonly');
+    const editing = isEditableElement(active) && !isLockedInput;
 
-    // Let users type freely in inputs (phone, OTP, search, API version) except Arrow Up/Down & Back.
-    if (editing && (action === 'left' || action === 'right' || action === 'digit' || action === 'play_pause' || action === 'unknown')) {
-      return;
-    }
-    if (editing && e.key === 'Backspace') {
-      return;
+    // While actively typing in an unlocked input: let keys type freely; Back/Escape/Up/Down exits editing cleanly.
+    if (editing) {
+      if (action === 'back') {
+        e.preventDefault();
+        if (isTvInput) active.setAttribute('readonly', 'true');
+        return;
+      }
+      if (action === 'up' || action === 'down') {
+        if (isTvInput) active.setAttribute('readonly', 'true');
+        // Fall through to D-pad navigation below.
+      } else if (action === 'ok') {
+        if (isTvInput) active.setAttribute('readonly', 'true');
+        return;
+      } else {
+        return;
+      }
     }
 
     if (action === 'unknown') return;
@@ -2824,6 +3279,11 @@ function bindGlobalKeys(): void {
         return;
       }
       if (action === 'ok' || action === 'info') {
+        if (action === 'ok' && state.digitBuffer) {
+          e.preventDefault();
+          commitDigitJump();
+          return;
+        }
         const osdEl = document.getElementById('player-card-osd');
         const centerEl = document.getElementById('player-center-osd');
         const errEl = document.getElementById('player-status');
@@ -2866,9 +3326,37 @@ function bindGlobalKeys(): void {
       return;
     }
 
-    // Browse mode deterministic jumps for Live TV nav rail, categories & view toggle.
+    // Direct channel number entry works everywhere (Live TV, Guide, Search, Favourites)!
+    if (action === 'digit' && digit && (state.signedIn || state.demoMode)) {
+      e.preventDefault();
+      handleDigitJump(digit);
+      return;
+    }
+
+    if (action === 'ok' && state.digitBuffer) {
+      e.preventDefault();
+      commitDigitJump();
+      return;
+    }
+
+    // Unlock a readonly TV text input ONLY when the user explicitly presses OK.
+    if (action === 'ok' && isLockedInput && active instanceof HTMLInputElement) {
+      e.preventDefault();
+      active.removeAttribute('readonly');
+      active.focus();
+      try {
+        const len = active.value.length;
+        active.setSelectionRange(len, len);
+      } catch {
+        // Ignore non-text input selection error.
+      }
+      showToast('Editing — press Back or OK when done', 1600);
+      return;
+    }
+
+    // Browse mode deterministic jumps for Live TV & Settings.
+    const cur = getActiveFocusable();
     if (state.tab === 'live') {
-      const cur = getActiveFocusable();
       if (
         action === 'right' &&
         (cur?.id === 'nav-live' || cur?.dataset.focusGroup === 'cats')
@@ -2886,15 +3374,49 @@ function bindGlobalKeys(): void {
           return;
         }
       }
-      if (action === 'down' && cur?.id === 'btn-toggle-view') {
-        const target =
-          document.querySelector<HTMLElement>('.pane-list [data-focusable="true"]') ||
-          document.querySelector<HTMLElement>('.cat-pill.is-selected');
-        if (target) {
+    }
+
+    if (state.tab === 'settings') {
+      if (action === 'right' && cur?.id === 'nav-settings') {
+        const firstSetting = document.querySelector<HTMLElement>('.settings-grid [data-focusable="true"]');
+        if (firstSetting) {
           e.preventDefault();
-          focusElement(target);
+          focusElement(firstSetting);
           return;
         }
+      }
+      if ((action === 'left' || action === 'right') && cur && cur.closest('.settings-grid')) {
+        const scope = document.querySelector<HTMLElement>('.settings-grid')!;
+        const curRect = cur.getBoundingClientRect();
+        const curCy = curRect.top + curRect.height / 2;
+        const candidates = Array.from(
+          scope.querySelectorAll<HTMLElement>('[data-focusable="true"]'),
+        ).filter((el) => {
+          if (el === cur || el.offsetParent === null || el.hasAttribute('disabled')) return false;
+          const r = el.getBoundingClientRect();
+          const cy = r.top + r.height / 2;
+          if (Math.abs(cy - curCy) > 20) return false;
+          return action === 'left' ? r.right <= curRect.left + 8 : r.left >= curRect.right - 8;
+        });
+
+        e.preventDefault();
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            const da = action === 'left' ? curRect.left - ra.right : ra.left - curRect.right;
+            const db = action === 'left' ? curRect.left - rb.right : rb.left - curRect.right;
+            return Math.abs(da) - Math.abs(db);
+          });
+          focusElement(candidates[0]);
+          return;
+        }
+
+        if (action === 'left') {
+          const navBtn = document.getElementById('nav-settings');
+          if (navBtn) focusElement(navBtn);
+        }
+        return;
       }
     }
 
@@ -2922,6 +3444,15 @@ function bindGlobalKeys(): void {
 
     if (action === 'back') {
       e.preventDefault();
+      if (state.digitBuffer) {
+        state.digitBuffer = '';
+        if (digitTimer !== null) {
+          window.clearTimeout(digitTimer);
+          digitTimer = null;
+        }
+        document.getElementById('digit-osd')?.classList.add('is-hidden');
+        return;
+      }
       if (state.tab !== 'live' && (state.signedIn || state.demoMode)) {
         state.tab = 'live';
         renderApp(true);
@@ -2940,6 +3471,8 @@ function bindGlobalKeys(): void {
 }
 
 async function init(): Promise<void> {
+  applyTextScale(state.settings.textScale);
+  applyTheme(state.settings.theme);
   loadWebApisIfTizen();
   registerTizenRemoteKeys();
   bindGlobalKeys();

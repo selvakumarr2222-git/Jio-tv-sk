@@ -22,7 +22,11 @@ Designed specifically as a **Phase 1 pure-web `.wgt`** targeting **2026 Samsung 
   - Streamlined navigation: opens straight on **Live TV** (no Home tab); press `→` from **Live TV** to jump straight into the channel list.
   - In-player overlays: press `OK` to bring up the **centered Play/Pause + `-10s` Rewind / `+10s` Forward** overlay along with the bottom channel card (auto-hides reliably once playback starts). Traditional TV zapping: `↑`/`CH+` goes to the **next** channel and `↓`/`CH-` goes to the **previous** channel. `←` opens the **floating rounded** channel drawer (browse with `↑`/`↓`, press `OK` to tune), `→` opens the Options panel, digits jump by channel number.
   - **IPTV & Live TV Addons** (`Settings → IPTV Playlists & Live TV Addons`): add custom M3U playlists, direct `.m3u8`/`.mpd` live URLs, or Stremio-style Live TV addon `manifest.json` URLs with a **Tamil Only** filter toggle.
-  - **Early Channel Preloading**: pre-resolves the last watched channel after catalog load and nearby `±1, ±2` channels in the background so switching feels instant.
+  - **Large TV Reading & Themes** (`Settings → Display & Playback`): `Normal` / `Large` / `XL` text sizes for 55"–65"+ TVs plus `Dark` / `Light` / `System` appearance themes.
+  - **Tap-to-Edit Remote Inputs**: text boxes stay `readonly` during D-pad navigation so the Samsung TV keyboard only opens when you press **OK**.
+  - **Default Free Tamil IPTV & Offline Cleanup** (`Settings → IPTV Playlists & Live TV Addons`): preloaded with free public Tamil channels via `iptv-org` (Mei Alai TV, Oli TV, DD Tamil HD, Kalaignar TV, Polimer News & more), auto-removes dead/offline channels on playback failure, plus a one-click **Clean Offline** check.
+  - **Direct Channel Number Entry**: press `0–9` from either **Live TV** or fullscreen playback to jump directly to a channel number (press `OK` to tune immediately).
+  - **Seamless Mid-Stream Playback**: proactive in-flight `__hdnea__` token rewriting (`hls.js` custom loader + Shaka request filter) before expiry, stall watchdog, soft `startLoad()`/`swapAudioCodec()` recovery, and progressive reconnect backoff adapted from `F-e-n-y-x/JioTV-AndroidTV-` (Apache 2.0).
 - **On-TV Diagnostics** (`Settings → Samsung Tizen TV Diagnostics`): Displays detected model, Tizen version, `webapis`/`AVPlay` availability, Widevine EME support, and live XHR / HLS / Shaka error logs.
 
 ## Build & Package `.wgt`
@@ -32,7 +36,7 @@ npm install
 npm run package
 ```
 
-Output: `out/JTV-Tizen-0.6.0-unsigned.wgt` (plus SHA-256 hash).
+Output: `out/JTV-Tizen-0.7.0-unsigned.wgt` (plus SHA-256 hash).
 
 For local browser preview:
 ```bash
@@ -42,7 +46,7 @@ npm run dev
 ## Install on a 2026 Samsung TV (Tizen 10)
 1. On the TV, press **Home → Apps**, scroll down to **App Settings**, then type **`12345`** on the remote.
 2. Turn **Developer Mode ON**, enter the IP address of your phone or PC, then power-cycle the TV (hold Power ~2 seconds).
-3. Sideload `out/JTV-Tizen-0.6.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
+3. Sideload `out/JTV-Tizen-0.7.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
    ```bash
    TIZEN_PROFILE=<your-profile> npm run package
    ```

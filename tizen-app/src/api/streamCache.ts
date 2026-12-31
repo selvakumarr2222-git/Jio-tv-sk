@@ -35,6 +35,48 @@ export function isStreamTokenExpired(url: string, marginSec = 5, nowSec = Math.f
   return nowSec >= exp - marginSec;
 }
 
+export function isJioStreamHost(url: string): boolean {
+  try {
+    const h = new URL(url).hostname.toLowerCase();
+    return h === 'jio.com' || h.endsWith('.jio.com') || h.endsWith('.jio.in') || h.includes('jiotv');
+  } catch {
+    return false;
+  }
+}
+
+/** Rewrite an outgoing stream/segment URL with a newer __hdnea__ token without reloading the player. */
+export function replaceHdneaToken(url: string, newToken: string): string {
+  if (!newToken) return url;
+  const encoded = encodeURIComponent(newToken);
+  if (/[?&;]__hdnea__=/i.test(url)) {
+    return url.replace(/([?&;]__hdnea__=)[^&;\s]+/i, `$1${encoded}`);
+  }
+  if (/[?&;/]hdnea=/i.test(url)) {
+    return url.replace(/([?&;/]hdnea=)[^&;\s/]+/i, `$1${encoded}`);
+  }
+  return url;
+}
+
+export const REOPEN_FOR_MS = 90_000;
+const REOPEN_WAITS_S = [0, 1, 2, 3, 5, 8, 10];
+
+/**
+ * Progressive reconnect schedule inspired by ZapRecovery.kt (Apache 2.0).
+ * Returns wait ms before reopening the stream, or null to stop and surface an error.
+ */
+export function reopenWaitMs(
+  tries: number,
+  troubleMs: number,
+  played: boolean,
+  gone = false,
+): number | null {
+  if (!played && gone && tries >= 1) return null;
+  if (!played) return tries < 4 ? 800 * (tries + 1) : null;
+  if (troubleMs >= REOPEN_FOR_MS) return null;
+  const idx = Math.max(0, Math.min(REOPEN_WAITS_S.length - 1, tries));
+  return REOPEN_WAITS_S[idx] * 1000;
+}
+
 export function zapNeighbourIndices(index: number, size: number, radius = 2): number[] {
   if (size <= 1 || index < 0 || index >= size || radius <= 0) return [];
   const seen = new Set<number>([index]);
