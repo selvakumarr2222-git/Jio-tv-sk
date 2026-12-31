@@ -222,6 +222,7 @@ object M3uParser {
     }
 
     private val langTokenSplitRegex = Regex("""[,;/\s|_]+""")
+    private val tamilScriptRegex = Regex("""[\u0B80-\u0BFF]""")
     private val langWordPatterns: List<Pair<Regex, AppLanguage>> = listOf(
         Regex("""\btamil\b""", RegexOption.IGNORE_CASE) to AppLanguage.TAMIL,
         Regex("""\bhindi\b""", RegexOption.IGNORE_CASE) to AppLanguage.HINDI,
@@ -244,11 +245,13 @@ object M3uParser {
         """\b(malay|malaysia|bahasa|berita rtm|tv1|tv2|okey|sukan rtm|tv6|awani|bernama|monara tv|tv derana|hiru tv|sirasa)\b""",
         RegexOption.IGNORE_CASE
     )
-    private val nonTamilTokenRegex = Regex("""^(ms|msa|may|malay|bahasa|si|sin|sinhala|ur|urd|urdu|pa|pan|punjabi|gu|guj|gujarati|or|ori|odia|oriya|as|asm|assamese|id|ind|indonesian)$""", RegexOption.IGNORE_CASE)
+    // Note: intentionally exclude "ind" because addons frequently put ISO-3166 country code "IND" (India) in metadata!
+    private val nonTamilTokenRegex = Regex("""^(ms|msa|may|malay|bahasa|si|sin|sinhala|ur|urd|urdu|pa|pan|punjabi|gu|guj|gujarati|or|ori|odia|oriya|as|asm|assamese|id|indonesian)$""", RegexOption.IGNORE_CASE)
     private val knownEnglishHindiRegex = Regex(
         """\b(movies now|ndtv good times|travelxp|dd sports)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val countryOnlyTokenRegex = Regex("""^(in|ind|india|us|usa|uk|gbr|sg|sgp|my|mys|lk|lka|ae|are|ca|can|au|aus)$""", RegexOption.IGNORE_CASE)
 
     private fun inferLanguageFromToken(token: String): AppLanguage? = when (token.lowercase()) {
         "ta", "tam", "tamil" -> AppLanguage.TAMIL
@@ -267,45 +270,93 @@ object M3uParser {
         tvgId: String = "",
         group: String,
         name: String,
-        fallback: AppLanguage = AppLanguage.TAMIL
+        fallback: AppLanguage = AppLanguage.TAMIL,
+        extraContext: String = ""
     ): Pair<AppLanguage, List<String>> {
-        val hasExplicitTamil = explicitTamilProtectRegex.containsMatchIn("$group $name")
+        val groupAndName = "$group $name"
+        val hasExplicitTamil = explicitTamilProtectRegex.containsMatchIn(groupAndName) ||
+            tamilScriptRegex.containsMatchIn(groupAndName)
+        val hasExplicitNameTamil = explicitTamilProtectRegex.containsMatchIn(name) ||
+            tamilScriptRegex.containsMatchIn(name)
         val idLower = tvgId.lowercase()
         val isMalaysianRtmOrFeed = idLower.contains(".my@") && !hasExplicitTamil
-        val tokens = if (tvgLang.isNotBlank()) tvgLang.split(langTokenSplitRegex).map { it.trim() } else emptyList()
-
-        // 1. Explicit ISO / language tag from M3U metadata wins
-        for (token in tokens) {
-            if (nonTamilTokenRegex.matches(token) && !hasExplicitTamil) {
-                val code = token.lowercase().take(2)
-                return AppLanguage.ENGLISH to listOf(code)
-            }
-            val matched = inferLanguageFromToken(token)
-            if (matched != null) return matched to inferAudioLanguages(name, matched)
+        val tokens = if (tvgLang.isNotBlank()) {
+            tvgLang.split(langTokenSplitRegex)
+                .map { it.trim().trim('[', ']', '"', '\'') }
+                .filter { it.isNotEmpty() && !countryOnlyTokenRegex.matches(it) }
+        } else {
+            emptyList()
         }
 
-        val groupAndName = "$group $name"
+        // Gather ALL recognized language tokens (so "en,ta" never drops Tamil!)
+        val matchedLangs = mutableListOf<AppLanguage>()
+        val nonTamilCodes = mutableListOf<String>()
+        for (token in tokens) {
+            if (nonTamilTokenRegex.matches(token)) {
+                nonTamilCodes += token.lowercase().take(2)
+                continue
+            }
+            val matched = inferLanguageFromToken(token)
+            if (matched != null && matched !in matchedLangs) {
+                matchedLangs += matched
+            }
+        }
+
+        // 1. Explicit ISO / language tags from metadata
+        if (matchedLangs.isNotEmpty()) {
+            val primary = when {
+                // If channel name/group/catalog explicitly says Tamil and metadata only says generic English or includes Tamil
+                hasExplicitTamil && (AppLanguage.TAMIL in matchedLangs || matchedLangs.all { it == AppLanguage.ENGLISH }) ->
+                    AppLanguage.TAMIL
+                // Prefer non-English regional language when both English & a regional language are listed (e.g., "en,ta")
+                AppLanguage.ENGLISH in matchedLangs && matchedLangs.size > 1 ->
+                    matchedLangs.first { it != AppLanguage.ENGLISH }
+                else -> matchedLangs.first()
+            }
+            val mergedAudio = (inferAudioLanguages(name, primary) + matchedLangs.map { it.isoCode } + nonTamilCodes).distinct()
+            return primary to mergedAudio
+        }
+        if (nonTamilCodes.isNotEmpty() && !hasExplicitTamil) {
+            return AppLanguage.ENGLISH to nonTamilCodes.distinct()
+        }
 
         // 2. Explicit Malay / Malaysian RTM feeds (keep out of Tamil filter!)
         if ((isMalaysianRtmOrFeed || nonTamilMalayRegex.containsMatchIn(groupAndName)) && !hasExplicitTamil) {
             return AppLanguage.ENGLISH to listOf("ms")
         }
 
-        // 3. Explicit language words in group or channel name
+        // 3. Explicit Tamil Unicode script in channel name or context
+        if (hasExplicitNameTamil) {
+            return AppLanguage.TAMIL to inferAudioLanguages(name, AppLanguage.TAMIL)
+        }
+
+        // 4. Explicit language words in group or channel name (takes priority over generic catalog description)
         for ((pattern, lang) in langWordPatterns) {
             if (pattern.containsMatchIn(groupAndName)) {
                 return lang to inferAudioLanguages(name, lang)
             }
         }
 
-        // 4. Known Malayalam networks (e.g. Asianet, Surya TV, Manorama, etc.) — protect Tamil Suriya TV / Tamil Janam
+        // 5. Known Malayalam networks (e.g. Asianet, Surya TV, Manorama, etc.) — protect Tamil Suriya TV / Tamil Janam
         if (!hasExplicitTamil && knownMalayalamRegex.containsMatchIn(name)) {
             return AppLanguage.MALAYALAM to listOf("ml")
         }
 
-        // 5. Known pan-India English/Hindi channels mislabeled in community Tamil playlists
+        // 6. Known pan-India English/Hindi channels mislabeled in community Tamil playlists
         if (!hasExplicitTamil && knownEnglishHindiRegex.containsMatchIn(name)) {
             return AppLanguage.ENGLISH to listOf("en", "hi")
+        }
+
+        // 7. Extra addon context (catalog.name / catalog.id / description / manifest.name)
+        if (extraContext.isNotBlank()) {
+            if (tamilScriptRegex.containsMatchIn(extraContext)) {
+                return AppLanguage.TAMIL to inferAudioLanguages(name, AppLanguage.TAMIL)
+            }
+            for ((pattern, lang) in langWordPatterns) {
+                if (pattern.containsMatchIn(extraContext)) {
+                    return lang to inferAudioLanguages(name, lang)
+                }
+            }
         }
 
         return fallback to inferAudioLanguages(name, fallback)

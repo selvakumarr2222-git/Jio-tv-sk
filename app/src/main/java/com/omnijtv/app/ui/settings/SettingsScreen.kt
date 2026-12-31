@@ -133,6 +133,7 @@ fun SettingsScreen(
     onShareSettingsBackup: () -> Unit = {},
     onImportSettingsBackupFile: () -> Unit = {},
     onImportSettingsBackupJson: (String) -> Unit = {},
+    onImportSettingsJsonSync: ((String) -> String)? = null,
     onSetBufferProfile: (BufferProfile) -> Unit,
     onSetMaxRetryCount: (Int) -> Unit,
     onSetAudioPriority: (List<String>) -> Unit,
@@ -1123,9 +1124,9 @@ fun SettingsScreen(
                     }
                     Text(
                         text = if (isTv) {
-                            "No file picker on TV? Use Phone Browser (Wi-Fi) to upload/download JSON or paste M3U8/addon links from your phone."
+                            "Includes all IPTV, .m3u8 & addon links (auto-synced on import). Use Phone Browser (Wi-Fi) to upload/download JSON without a TV file picker."
                         } else {
-                            "Excludes Jio login & phone number for safe sharing."
+                            "Includes IPTV, .m3u8 & addon links (auto-synced on import). Excludes Jio login & phone number."
                         },
                         color = OmniColors.TextMuted,
                         fontSize = scaledSp(11.5f)
@@ -1139,6 +1140,7 @@ fun SettingsScreen(
         PhoneTransferDialog(
             onExportSettingsJson = onExportSettingsJson,
             onImportSettingsJson = onImportSettingsBackupJson,
+            onImportSettingsJsonSync = onImportSettingsJsonSync,
             onAddIptvLink = { url, name -> onAddAdditionalM3uUrl(url, name, AppLanguage.TAMIL) },
             onDismiss = { showPhoneTransferDialog = false }
         )
@@ -1349,6 +1351,7 @@ fun SettingsScreen(
 private fun PhoneTransferDialog(
     onExportSettingsJson: () -> String,
     onImportSettingsJson: (String) -> Unit,
+    onImportSettingsJsonSync: ((String) -> String)? = null,
     onAddIptvLink: (url: String, name: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1360,16 +1363,20 @@ private fun PhoneTransferDialog(
         val server = com.omnijtv.app.server.TvTransferServer(
             getSettingsJson = onExportSettingsJson,
             onImportSettingsJson = { raw ->
-                val valid = com.omnijtv.app.data.local.SettingsBackupManager.parseBackupJson(raw)
-                if (valid.isSuccess) {
-                    mainHandler.post {
-                        onImportSettingsJson(raw)
-                        lastEvent = "Settings JSON imported from phone!"
-                    }
-                    "Imported successfully on TV!"
+                val resultMsg = if (onImportSettingsJsonSync != null) {
+                    // Runs on TvTransferServer background thread — waits for actual DataStore commit!
+                    onImportSettingsJsonSync(raw)
                 } else {
-                    "Invalid JSON: ${valid.exceptionOrNull()?.message ?: "check format"}"
+                    val valid = com.omnijtv.app.data.local.SettingsBackupManager.parseBackupJson(raw)
+                    if (valid.isSuccess) {
+                        mainHandler.post { onImportSettingsJson(raw) }
+                        "Imported successfully on TV!"
+                    } else {
+                        "Invalid JSON: ${valid.exceptionOrNull()?.message ?: "check format"}"
+                    }
                 }
+                mainHandler.post { lastEvent = resultMsg }
+                resultMsg
             },
             onAddIptvLink = { url, name ->
                 mainHandler.post {

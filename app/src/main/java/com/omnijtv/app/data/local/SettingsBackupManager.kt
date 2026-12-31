@@ -48,6 +48,7 @@ data class SettingsBackupPayload(
     val customCategoryChannelIds: List<String> = emptyList(),
     val includeIptvOrgTamil: Boolean = true,
     val additionalM3uUrls: List<String> = emptyList(),
+    val customM3uUrl: String = "",
     val useCompatibilityVideoView: Boolean = false,
     val deadIptvChannelIds: List<String> = emptyList()
 )
@@ -89,6 +90,7 @@ object SettingsBackupManager {
             customCategoryChannelIds = prefs.customCategoryChannelIds.toList(),
             includeIptvOrgTamil = prefs.includeIptvOrgTamil,
             additionalM3uUrls = prefs.additionalM3uUrls,
+            customM3uUrl = prefs.customM3uUrl,
             useCompatibilityVideoView = prefs.useCompatibilityVideoView,
             deadIptvChannelIds = prefs.deadIptvChannelIds.toList()
         )
@@ -96,7 +98,9 @@ object SettingsBackupManager {
     }
 
     fun parseBackupJson(rawJson: String): Result<SettingsBackupPayload> = runCatching {
-        val trimmed = rawJson.trim()
+        val trimmed = rawJson
+            .replace("\uFEFF", "")
+            .trim()
         require(trimmed.startsWith("{")) { "Selected file is not a valid Omni JTV settings JSON." }
         json.decodeFromString(SettingsBackupPayload.serializer(), trimmed)
     }

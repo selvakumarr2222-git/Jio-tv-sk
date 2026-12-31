@@ -45,4 +45,16 @@ class ExtraIptvImporterTest {
         assertEquals(AppLanguage.TAMIL, tamilStream.language)
         assertTrue(tamilStream.id.startsWith("extra_87654321_"))
     }
+
+    @Test
+    fun `detects Tamil script and dash mpd direct stream channels accurately`() {
+        val tamilScriptStream = ExtraIptvImporter.buildSingleStreamChannel(
+            url = "https://cdn.example.com/live/channel.mpd",
+            prefix = "extra_11223344_",
+            customName = "புதிய தலைமுறை",
+            defaultLanguage = AppLanguage.ENGLISH
+        )
+        assertEquals(AppLanguage.TAMIL, tamilScriptStream.language)
+        assertEquals("application/dash+xml", tamilScriptStream.mimeType)
+    }
 }

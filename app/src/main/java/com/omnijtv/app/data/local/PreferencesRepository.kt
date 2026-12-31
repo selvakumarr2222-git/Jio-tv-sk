@@ -306,6 +306,9 @@ class PreferencesRepository(private val context: Context) {
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .joinToString("\n")
+            if (payload.customM3uUrl.isNotBlank()) {
+                prefs[Keys.CUSTOM_M3U_URL] = payload.customM3uUrl.trim()
+            }
             prefs[Keys.USE_COMPAT_VIDEO_VIEW] = payload.useCompatibilityVideoView
             prefs[Keys.DEAD_IPTV_CHANNEL_IDS] = payload.deadIptvChannelIds.joinToString("\n")
         }

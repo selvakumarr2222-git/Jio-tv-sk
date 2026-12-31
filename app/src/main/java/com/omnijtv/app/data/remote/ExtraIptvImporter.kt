@@ -41,7 +41,8 @@ data class ExtraImportResult(
  */
 object ExtraIptvImporter {
 
-    private const val MAX_ADDON_CHANNELS = 150
+    private const val MAX_ADDON_CHANNELS = 400
+    private const val MAX_ADDON_CATALOGS = 12
 
     fun normalizeLink(rawUrl: String): String {
         val trimmed = rawUrl.trim()
@@ -286,15 +287,18 @@ object ExtraIptvImporter {
                 it.substringBeforeLast('/')
             }
         }
+        val manifestName = manifest.optString("name").trim()
         val catalogs = manifest.optJSONArray("catalogs") ?: return ApiResult.Error("Addon manifest has no catalogs.")
-        val tvCatalogs = mutableListOf<Pair<String, String>>()
+        data class AddonCatalog(val type: String, val id: String, val name: String)
+        val tvCatalogs = mutableListOf<AddonCatalog>()
         for (i in 0 until catalogs.length()) {
             val cat = catalogs.optJSONObject(i) ?: continue
             val type = cat.optString("type").trim()
             val id = cat.optString("id").trim()
+            val catName = cat.optString("name").trim()
             if (type.isNotEmpty() && id.isNotEmpty()) {
                 if (type.equals("tv", true) || type.equals("channel", true) || type.equals("live", true)) {
-                    tvCatalogs.add(type to id)
+                    tvCatalogs.add(AddonCatalog(type, id, catName))
                 }
             }
         }
@@ -302,27 +306,40 @@ object ExtraIptvImporter {
             val first = catalogs.optJSONObject(0)
             val t = first?.optString("type").orEmpty()
             val id = first?.optString("id").orEmpty()
-            if (t.isNotEmpty() && id.isNotEmpty()) tvCatalogs.add(t to id)
+            val catName = first?.optString("name").orEmpty()
+            if (t.isNotEmpty() && id.isNotEmpty()) tvCatalogs.add(AddonCatalog(t, id, catName))
         }
         if (tvCatalogs.isEmpty()) {
             return ApiResult.Error("Addon contains no Live TV / channel catalogs.")
         }
 
-        val metas = mutableListOf<Triple<String, String, JSONObject>>()
+        // Prioritize catalogs mentioning Tamil or the user's default language so they are never truncated
+        val prioritizedCatalogs = tvCatalogs.sortedByDescending { cat ->
+            val label = "${cat.name} ${cat.id}".lowercase()
+            when {
+                label.contains("tamil") || Regex("""\bta(m)?\b""").containsMatchIn(label) -> 3
+                label.contains(defaultLanguage.displayName.lowercase()) -> 2
+                else -> 0
+            }
+        }
+
+        data class AddonMeta(val type: String, val metaId: String, val obj: JSONObject, val catalogLabel: String)
+        val metas = mutableListOf<AddonMeta>()
         val seenMetaIds = mutableSetOf<String>()
-        for ((type, catId) in tvCatalogs.take(4)) {
+        for (cat in prioritizedCatalogs.take(MAX_ADDON_CATALOGS)) {
             if (metas.size >= MAX_ADDON_CHANNELS) break
-            val catUrl = "$baseUrl/catalog/${encodePath(type)}/${encodePath(catId)}.json"
+            val catUrl = "$baseUrl/catalog/${encodePath(cat.type)}/${encodePath(cat.id)}.json"
             val catResp = JioTvGoClient.fetchUrlText(catUrl)
             if (catResp is ApiResult.Success) {
                 val arr = runCatching { JSONObject(catResp.data.trimStart('\uFEFF')).optJSONArray("metas") }.getOrNull()
                 if (arr != null) {
+                    val catLabel = listOf(cat.name, cat.id).filter { it.isNotBlank() }.joinToString(" ")
                     for (i in 0 until arr.length()) {
                         if (metas.size >= MAX_ADDON_CHANNELS) break
                         val obj = arr.optJSONObject(i) ?: continue
                         val metaId = obj.optString("id").trim()
                         if (metaId.isNotEmpty() && seenMetaIds.add(metaId)) {
-                            metas.add(Triple(type, metaId, obj))
+                            metas.add(AddonMeta(cat.type, metaId, obj, catLabel))
                         }
                     }
                 }
@@ -334,14 +351,24 @@ object ExtraIptvImporter {
 
         val semaphore = Semaphore(4)
         val resolvedRaw = coroutineScope {
-            metas.map { (type, metaId, metaObj) ->
+            metas.map { meta ->
                 async {
                     try {
+                        val metaObj = meta.obj
+                        val metaId = meta.metaId
                         val name = metaObj.optString("name").ifBlank { metaId }
                         val logo = metaObj.optString("poster").ifBlank { metaObj.optString("logo") }
-                        val genres = jsonArrayToList(metaObj.optJSONArray("genres")).joinToString(";")
-                        val langHint = metaObj.optString("language")
-                            .ifBlank { metaObj.optString("country") }
+                        val genresList = jsonArrayToList(metaObj.optJSONArray("genres"))
+                            .ifEmpty { jsonArrayToList(metaObj.optJSONArray("genre")) }
+                        val genres = genresList.joinToString(";")
+                        val langHint = extractLanguageHint(metaObj)
+                        val description = metaObj.optString("description").trim()
+                        val effectiveGroup = listOf(genres, meta.catalogLabel)
+                            .filter { it.isNotBlank() }
+                            .joinToString(";")
+                        val extraContext = listOf(description, manifestName)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ")
 
                         val inlineStream = metaObj.optString("streamUrl")
                             .ifBlank { metaObj.optString("url") }
@@ -349,7 +376,7 @@ object ExtraIptvImporter {
                             inlineStream
                         } else {
                             semaphore.withPermit {
-                                val sUrl = "$baseUrl/stream/${encodePath(type)}/${encodePath(metaId)}.json"
+                                val sUrl = "$baseUrl/stream/${encodePath(meta.type)}/${encodePath(metaId)}.json"
                                 when (val sResp = JioTvGoClient.fetchUrlText(sUrl)) {
                                     is ApiResult.Success -> pickStreamUrlFromAddonJson(sResp.data)
                                     is ApiResult.Error -> ""
@@ -361,9 +388,10 @@ object ExtraIptvImporter {
                         val (lang, audio) = M3uParser.inferLanguageAndAudio(
                             tvgLang = langHint,
                             tvgId = metaId,
-                            group = genres,
+                            group = effectiveGroup,
                             name = name,
-                            fallback = defaultLanguage
+                            fallback = defaultLanguage,
+                            extraContext = extraContext
                         )
                         val noPipe = streamUrl.substringBefore('|').lowercase()
                         val mime = when {
@@ -470,8 +498,11 @@ object ExtraIptvImporter {
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
             val name = o.optString("name").ifBlank { o.optString("title") }.ifBlank { deriveNameFromStreamUrl(url) }
             val logo = o.optString("logo").ifBlank { o.optString("poster") }.ifBlank { o.optString("tvgLogo") }
-            val langHint = o.optString("language").ifBlank { o.optString("lang") }
-            val group = o.optString("group").ifBlank { o.optString("category") }
+            val langHint = extractLanguageHint(o)
+            val group = o.optString("group")
+                .ifBlank { o.optString("category") }
+                .ifBlank { jsonArrayToList(o.optJSONArray("genres")).joinToString(";") }
+            val description = o.optString("description").trim()
             val rawId = o.optString("id").ifBlank { name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_') }
             var id = "$prefix$rawId"
             var dup = 2
@@ -486,7 +517,8 @@ object ExtraIptvImporter {
                 tvgId = rawId,
                 group = group,
                 name = name,
-                fallback = defaultLanguage
+                fallback = defaultLanguage,
+                extraContext = description
             )
             val noPipe = url.substringBefore('|').lowercase()
             val mime = when {
@@ -511,6 +543,25 @@ object ExtraIptvImporter {
             )
         }
         return out
+    }
+
+    internal fun extractLanguageHint(obj: JSONObject): String {
+        val parts = mutableListOf<String>()
+        listOf("language", "languages", "lang", "audioLanguage").forEach { key ->
+            when (val raw = obj.opt(key)) {
+                is JSONArray -> {
+                    for (i in 0 until raw.length()) {
+                        val s = raw.optString(i).trim()
+                        if (s.isNotEmpty()) parts += s
+                    }
+                }
+                is String -> {
+                    val s = raw.trim()
+                    if (s.isNotEmpty()) parts += s
+                }
+            }
+        }
+        return parts.distinct().joinToString(",")
     }
 
     private fun jsonArrayToList(arr: JSONArray?): List<String> {

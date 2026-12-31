@@ -80,9 +80,9 @@ enum class BufferProfile(
     val playbackStartMs: Int,
     val rebufferMs: Int
 ) {
-    LOW_LATENCY("Fast Zapping (Low Latency)", 5_000, 18_000, 1_500, 2_500),
-    BALANCED("Balanced (Recommended)", 12_000, 40_000, 2_500, 4_500),
-    HIGH_BUFFER("High Buffer (Weak Wi-Fi)", 25_000, 75_000, 4_000, 8_000)
+    LOW_LATENCY("Fast Zapping (Low Latency)", 5_000, 18_000, 600, 3_000),
+    BALANCED("Balanced (Recommended)", 12_000, 40_000, 1_000, 4_500),
+    HIGH_BUFFER("High Buffer (Weak Wi-Fi)", 25_000, 75_000, 2_500, 8_000)
 }
 
 @Serializable

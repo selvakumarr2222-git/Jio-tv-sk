@@ -1633,16 +1633,119 @@ class MainViewModel(
 
     fun exportSettingsJson(): String = SettingsBackupManager.exportToJson(preferences.value)
 
-    fun importSettingsJson(rawJson: String) {
+    fun importSettingsJson(
+        rawJson: String,
+        onComplete: ((Result<String>) -> Unit)? = null
+    ) {
         viewModelScope.launch {
             SettingsBackupManager.parseBackupJson(rawJson)
                 .onSuccess { payload ->
-                    preferencesRepository.applyBackup(payload)
-                    _statusMessage.value = "Settings imported successfully!"
+                    runCatching {
+                        preferencesRepository.applyBackup(payload)
+                    }.onSuccess {
+                        val urlsToSync = payload.additionalM3uUrls
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                        val customUrl = payload.customM3uUrl.trim()
+                        val syncSummary = when {
+                            urlsToSync.isNotEmpty() ->
+                                "Settings imported! Auto-syncing ${urlsToSync.size} IPTV/addon link(s)..."
+                            customUrl.isNotBlank() && preferences.value.channelSourceType != ChannelSourceType.JIOTV_GO ->
+                                "Settings imported! Auto-syncing custom M3U URL..."
+                            else -> "Settings imported successfully!"
+                        }
+                        _statusMessage.value = syncSummary
+                        onComplete?.invoke(Result.success(syncSummary))
+                        autoSyncRestoredSources(
+                            additionalUrls = urlsToSync,
+                            customM3uUrl = customUrl,
+                            includeIptvOrgTamil = payload.includeIptvOrgTamil
+                        )
+                    }.onFailure { err ->
+                        val msg = "Could not save settings: ${err.message ?: "storage error"}"
+                        _statusMessage.value = msg
+                        onComplete?.invoke(Result.failure(err))
+                    }
                 }
                 .onFailure { err ->
-                    _statusMessage.value = "Could not import settings: ${err.message ?: "invalid file"}"
+                    val msg = "Invalid JSON: ${err.message ?: "invalid file"}"
+                    _statusMessage.value = msg
+                    onComplete?.invoke(Result.failure(err))
                 }
+        }
+    }
+
+    /**
+     * Synchronous wrapper intended ONLY for [com.omnijtv.app.server.TvTransferServer]'s
+     * background worker thread so the HTTP response is sent only after DataStore commits.
+     */
+    fun importSettingsJsonBlocking(rawJson: String): String {
+        val result = kotlinx.coroutines.CompletableDeferred<String>()
+        importSettingsJson(rawJson) { res ->
+            res.onSuccess { msg -> result.complete(msg) }
+                .onFailure { err ->
+                    result.complete(err.message?.let { "Invalid JSON: $it" } ?: "Invalid JSON")
+                }
+        }
+        return runCatching {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeout(10_000L) { result.await() }
+            }
+        }.getOrElse { "Could not finish saving settings in time — please retry." }
+    }
+
+    private fun autoSyncRestoredSources(
+        additionalUrls: List<String>,
+        customM3uUrl: String,
+        includeIptvOrgTamil: Boolean
+    ) {
+        if (additionalUrls.isEmpty() && customM3uUrl.isBlank() && !includeIptvOrgTamil) return
+        viewModelScope.launch {
+            var totalChannels = 0
+            var syncedSources = 0
+            var failedSources = 0
+            if (additionalUrls.isNotEmpty()) {
+                for (rawUrl in additionalUrls) {
+                    val normalized = com.omnijtv.app.data.remote.ExtraIptvImporter.normalizeLink(rawUrl)
+                    when (
+                        val res = channelRepository.syncAdditionalSource(
+                            rawUrl = normalized,
+                            customName = null,
+                            defaultLanguage = preferences.value.appLanguage.takeIf { it != AppLanguage.ALL }
+                                ?: AppLanguage.TAMIL
+                        )
+                    ) {
+                        is ApiResult.Success -> {
+                            totalChannels += res.data.channels.size
+                            syncedSources++
+                        }
+                        is ApiResult.Error -> failedSources++
+                    }
+                }
+            }
+            if (customM3uUrl.isNotBlank() && preferences.value.channelSourceType != ChannelSourceType.JIOTV_GO) {
+                val normalized = JioTvGoClient.normalizeServerUrl(customM3uUrl)
+                when (val res = JioTvGoClient.fetchUrlText(normalized)) {
+                    is ApiResult.Success -> {
+                        val c = channelRepository.importM3uPlaylist(res.data)
+                        if (c > 0) {
+                            totalChannels += c
+                            syncedSources++
+                            preferencesRepository.setCustomM3uSource(normalized)
+                        }
+                    }
+                    is ApiResult.Error -> failedSources++
+                }
+            }
+            if (includeIptvOrgTamil && !channelRepository.hasIptvOrgChannels()) {
+                val c = channelRepository.syncIptvOrgTamil()
+                if (c > 0) totalChannels += c
+            }
+            if (additionalUrls.isNotEmpty() || customM3uUrl.isNotBlank()) {
+                val failNote = if (failedSources > 0) " ($failedSources offline)" else ""
+                _statusMessage.value = "Restored & synced $totalChannels channel(s) from $syncedSources link(s)$failNote."
+            }
         }
     }
 

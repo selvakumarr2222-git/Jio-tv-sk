@@ -467,6 +467,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onImportSettingsBackupJson = viewModel::importSettingsJson,
+                                    onImportSettingsJsonSync = viewModel::importSettingsJsonBlocking,
                                     onSetBufferProfile = viewModel::setBufferProfile,
                                     onSetMaxRetryCount = viewModel::setMaxRetryCount,
                                     onSetAudioPriority = viewModel::setAudioPriority,

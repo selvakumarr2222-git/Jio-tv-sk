@@ -290,6 +290,7 @@ fun PlayerScreen(
                     created.apply {
                         useController = false
                         keepScreenOn = true
+                        setKeepContentOnPlayerReset(true)
                         player = exoPlayer
                         val applyKey = listOf(
                             effectiveAspectRatio,
@@ -348,8 +349,17 @@ fun PlayerScreen(
             )
         }
 
-        // Buffering Indicator (clean centered animation only)
-        if (playbackState.isBuffering && playbackState.errorMessage == null) {
+        // Delayed Buffering Indicator (700 ms threshold, inspired by Fenyx JTV so quick zaps feel instant)
+        var showDelayedSpinner by remember { mutableStateOf(false) }
+        LaunchedEffect(playbackState.isBuffering, playbackState.errorMessage) {
+            if (playbackState.isBuffering && playbackState.errorMessage == null) {
+                delay(700L)
+                showDelayedSpinner = true
+            } else {
+                showDelayedSpinner = false
+            }
+        }
+        if (showDelayedSpinner && playbackState.errorMessage == null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)

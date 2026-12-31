@@ -140,4 +140,44 @@ class M3uParserTest {
         assertTrue(byName["Dup One"]!!.streamUrl.contains("User-Agent=CleanUA%2F2.0"))
         assertFalse(byName["Dup One"]!!.streamUrl.contains("EXTVLCOPT"))
     }
+
+    @Test
+    fun `addon Tamil channels survive en-ta tags IND country codes Tamil script and generic en metadata`() {
+        val (enTaLang, enTaAudio) = M3uParser.inferLanguageAndAudio(
+            tvgLang = "en,ta",
+            group = "Live TV",
+            name = "Kalaignar TV"
+        )
+        assertEquals(AppLanguage.TAMIL, enTaLang)
+        assertTrue("ta" in enTaAudio && "en" in enTaAudio)
+
+        val (indLang, _) = M3uParser.inferLanguageAndAudio(
+            tvgLang = "IND",
+            group = "Tamil Channels",
+            name = "Makkal TV"
+        )
+        assertEquals(AppLanguage.TAMIL, indLang)
+
+        val (genericEnLang, _) = M3uParser.inferLanguageAndAudio(
+            tvgLang = "en",
+            group = "Tamil Live;Entertainment",
+            name = "Vendhar TV"
+        )
+        assertEquals(AppLanguage.TAMIL, genericEnLang)
+
+        val (scriptLang, _) = M3uParser.inferLanguageAndAudio(
+            tvgLang = "",
+            group = "Live",
+            name = "வசந்த் டிவி"
+        )
+        assertEquals(AppLanguage.TAMIL, scriptLang)
+
+        val (malLang, _) = M3uParser.inferLanguageAndAudio(
+            tvgLang = "",
+            group = "Live",
+            name = "Asianet",
+            extraContext = "Tamil & Malayalam Live TV Addon"
+        )
+        assertEquals(AppLanguage.MALAYALAM, malLang)
+    }
 }
