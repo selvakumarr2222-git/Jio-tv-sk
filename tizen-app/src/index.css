@@ -1239,24 +1239,46 @@ input {
   font-size: 0.68rem;
 }
 
-/* Two-pane In-Player Channel Drawer (Left Arrow) */
+/* Floating Rounded Two-Pane In-Player Channel Drawer (Left Arrow) */
 .player-drawer-left {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: min(38rem, 72vw);
+  top: 1.5rem;
+  bottom: 1.5rem;
+  left: 1.5rem;
+  width: min(39rem, 72vw);
   background: var(--bg-glass-strong);
-  backdrop-filter: blur(22px);
-  border-right: 1px solid var(--border-strong);
+  backdrop-filter: blur(24px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
   z-index: 48;
   display: flex;
-  padding: 1.4rem 1.2rem;
-  gap: 0.9rem;
+  flex-direction: column;
+  padding: 1.15rem 1.1rem 0.85rem;
+  gap: 0.7rem;
+  overflow: hidden;
 }
 
 .player-drawer-left.is-hidden {
   display: none;
+}
+
+.drawer-left-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 0.9rem;
+}
+
+.drawer-left-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.72rem;
+  color: var(--text-secondary);
 }
 
 /* Options Side Panel (Right Arrow) */
@@ -1532,6 +1554,67 @@ input {
 
 .center-ctrl-btn.is-muted {
   opacity: 0.58;
+}
+
+.badge-iptv {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.badge-addon {
+  color: #d8b4fe;
+  background: rgba(192, 132, 252, 0.15);
+}
+
+.iptv-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.75rem;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.iptv-form-grid {
+  display: grid;
+  grid-template-columns: minmax(11rem, 0.4fr) minmax(0, 1fr);
+  gap: 0.65rem;
+}
+
+.iptv-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.iptv-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.iptv-source-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.iptv-source-row.is-disabled {
+  opacity: 0.62;
+}
+
+.iptv-source-error {
+  font-size: 0.74rem;
+  color: #fca5a5;
+  margin-top: 0.18rem;
 }
 
 /* Compact viewport adaptation (for laptop previews) */

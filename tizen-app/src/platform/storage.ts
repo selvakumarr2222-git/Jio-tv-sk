@@ -43,6 +43,8 @@ const KEYS = {
   learnedAudioLangs: 'jtv.audioLangs.v1',
   preferredAudioLang: 'jtv.prefAudioLang.v1',
   channelsCache: 'jtv.channelsCache.v1',
+  iptvSources: 'jtv.iptv.v1',
+  iptvChannels: 'jtv.iptvChannels.v1',
   lastChannelId: 'jtv.lastChannelId.v1',
   logs: 'jtv.logs.v1',
 } as const;
@@ -165,6 +167,22 @@ export function loadCachedJson<T>(suffix: string): { ts: number; data: T } | nul
 
 export function saveCachedJson<T>(suffix: string, data: T): void {
   writeJson(`${KEYS.channelsCache}.${suffix}`, { ts: Date.now(), data });
+}
+
+export function loadIptvSources<T>(): T[] {
+  return readJson<T[]>(KEYS.iptvSources, []);
+}
+
+export function saveIptvSources<T>(sources: T[]): void {
+  writeJson(KEYS.iptvSources, sources);
+}
+
+export function loadCachedIptvChannels<T>(): Record<string, T[]> {
+  return readJson<Record<string, T[]>>(KEYS.iptvChannels, {});
+}
+
+export function saveCachedIptvChannels<T>(map: Record<string, T[]>): void {
+  writeJson(KEYS.iptvChannels, map);
 }
 
 const memLogs: DiagnosticLogEntry[] = readJson<DiagnosticLogEntry[]>(KEYS.logs, []);

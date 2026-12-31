@@ -35,11 +35,24 @@ export function isStreamTokenExpired(url: string, marginSec = 5, nowSec = Math.f
   return nowSec >= exp - marginSec;
 }
 
-export function zapNeighbourIndices(index: number, size: number): number[] {
-  if (size <= 1 || index < 0 || index >= size) return [];
-  const prev = ((index - 1) % size + size) % size;
-  const next = (index + 1) % size;
-  return prev === next ? [prev] : [prev, next];
+export function zapNeighbourIndices(index: number, size: number, radius = 2): number[] {
+  if (size <= 1 || index < 0 || index >= size || radius <= 0) return [];
+  const seen = new Set<number>([index]);
+  const out: number[] = [];
+  for (let step = 1; step <= radius; step += 1) {
+    // Prioritize forward (+step) first because Up arrow goes to the next channel.
+    const next = (index + step) % size;
+    if (!seen.has(next)) {
+      seen.add(next);
+      out.push(next);
+    }
+    const prev = ((index - step) % size + size) % size;
+    if (!seen.has(prev)) {
+      seen.add(prev);
+      out.push(prev);
+    }
+  }
+  return out;
 }
 
 interface CacheEntry {
@@ -55,7 +68,7 @@ export class StreamUrlCache {
   private readonly map = new Map<number, CacheEntry>();
 
   constructor(
-    maxEntries = 6,
+    maxEntries = 10,
     marginSec = 20,
     nowSec: () => number = () => Math.floor(Date.now() / 1000),
   ) {

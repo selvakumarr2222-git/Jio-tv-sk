@@ -14,6 +14,29 @@ export interface Channel {
   isDrmHint: boolean;
   demoStreamUrl?: string;
   demoStreamType?: 'hls' | 'dash';
+  sourceType?: 'jiotv' | 'iptv' | 'addon';
+  directStreamUrl?: string;
+  directStreamType?: 'hls' | 'dash';
+  directHeaders?: Record<string, string>;
+  playlistId?: string;
+  addonBaseUrl?: string;
+  addonMetaId?: string;
+}
+
+export type IptvSourceKind = 'm3u' | 'm3u8' | 'addon';
+
+export interface IptvSource {
+  id: string;
+  name: string;
+  kind: IptvSourceKind;
+  url: string;
+  enabled: boolean;
+  tamilOnly: boolean;
+  categoryFallback: string;
+  languageFallback: string;
+  lastSyncTs: number;
+  channelCount: number;
+  lastError?: string;
 }
 
 export interface EpgProgram {

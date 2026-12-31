@@ -11,7 +11,12 @@ import {
 } from './api/jiotv';
 import { LANGUAGE_NAMES, inferAudioLanguages, normalizeLanguageName } from './api/constants';
 import { StreamUrlCache, zapNeighbourIndices } from './api/streamCache';
-import type { Channel, EpgProgram } from './api/types';
+import {
+  fetchIptvSource,
+  isValidHttpUrl,
+  resolveExternalStream,
+} from './api/iptv';
+import type { Channel, EpgProgram, IptvSource, IptvSourceKind } from './api/types';
 import {
   DualStreamPlayer,
   type AudioTrackOption,
@@ -22,9 +27,11 @@ import { clearFocusHighlight, focusElement, getActiveFocusable, moveFocus } from
 import {
   clearDiagLogs,
   getDiagLogs,
+  loadCachedIptvChannels,
   loadCredentials,
   loadFavorites,
   loadHiddenChannels,
+  loadIptvSources,
   loadLastChannelId,
   loadLearnedAudioLanguages,
   loadPreferredAudioLang,
@@ -32,8 +39,10 @@ import {
   loadSettings,
   logDiag,
   pushRecent,
+  saveCachedIptvChannels,
   saveFavorites,
   saveHiddenChannels,
+  saveIptvSources,
   saveLearnedAudioLanguages,
   savePreferredAudioLang,
   saveSettings,
@@ -53,7 +62,7 @@ import {
 } from './platform/tizen';
 import { ICONS, escapeHtml, initialsFor } from './ui/icons';
 
-type TabId = 'home' | 'live' | 'guide' | 'search' | 'favorites' | 'settings';
+type TabId = 'live' | 'guide' | 'search' | 'favorites' | 'settings';
 type LoginStep = 'phone' | 'otp';
 
 const appRoot = document.getElementById('app')!;
@@ -68,7 +77,7 @@ const state = {
   loginBusy: false,
   loginError: '',
 
-  tab: 'home' as TabId,
+  tab: 'live' as TabId,
   selectedCategory: 'All',
   searchQuery: '',
   manageQuery: '',
@@ -77,7 +86,16 @@ const state = {
   guideChannelLimit: 40,
   selectedEpgProg: null as EpgProgram | null,
 
+  baseChannels: [] as Channel[],
   channels: [] as Channel[],
+  iptvSources: loadIptvSources<IptvSource>(),
+  iptvChannelsBySource: loadCachedIptvChannels<Channel>(),
+  iptvFormName: '',
+  iptvFormUrl: '',
+  iptvFormKind: 'm3u' as IptvSourceKind,
+  iptvFormTamilOnly: true,
+  iptvBusy: false,
+  iptvFormError: '',
   channelsLoading: false,
   channelsError: '',
   epgCache: new Map<number, EpgProgram[]>(),
@@ -120,8 +138,9 @@ let okHeldSuppressChannelId: number | null = null;
 let okHeldSuppressUntil = 0;
 let tuneSeq = 0;
 let preloadTimer: number | null = null;
+let startupPreloadTimer: number | null = null;
 let preloadSeq = 0;
-const streamCache = new StreamUrlCache(6, 20);
+const streamCache = new StreamUrlCache(10, 20);
 const autoRecoverAt = new Map<number, number>();
 let clockInterval: number | null = null;
 let lastFocusedChannelId: number | null = null;
@@ -369,9 +388,105 @@ async function ensureEpgForChannels(list: Channel[], limit = 18): Promise<void> 
 
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
-    if (!state.playerOpen && (state.tab === 'guide' || state.tab === 'home' || state.tab === 'live')) {
+    if (!state.playerOpen && (state.tab === 'guide' || state.tab === 'live')) {
       renderApp(false);
     }
+  }
+}
+
+function rebuildChannelsList(): void {
+  const merged: Channel[] = [...state.baseChannels];
+  const seenIds = new Set<number>(merged.map((c) => c.id));
+  for (const src of state.iptvSources) {
+    if (!src.enabled) continue;
+    const list = state.iptvChannelsBySource[src.id] || [];
+    for (const ch of list) {
+      if (seenIds.has(ch.id)) continue;
+      seenIds.add(ch.id);
+      merged.push(ch);
+    }
+  }
+  state.channels = merged;
+}
+
+function cancelStartupPreload(): void {
+  if (startupPreloadTimer !== null) {
+    window.clearTimeout(startupPreloadTimer);
+    startupPreloadTimer = null;
+  }
+}
+
+// Pre-warm the last watched (or first favourite/live) Jio channel right after catalog loads.
+function scheduleStartupPreload(): void {
+  cancelStartupPreload();
+  if (state.demoMode || state.playerOpen || !state.signedIn) return;
+  const creds = loadCredentials();
+  if (!creds?.accessToken) return;
+  const filtered = getFilteredChannels().filter(
+    (c) => c.sourceType !== 'iptv' && c.sourceType !== 'addon',
+  );
+  const candidates = [
+    filtered.find((c) => c.id === state.lastChannelId),
+    filtered.find((c) => state.favorites.includes(c.id)),
+    filtered[0],
+  ].filter((c, i, arr): c is Channel => Boolean(c) && arr.findIndex((x) => x?.id === c!.id) === i);
+  if (candidates.length === 0) return;
+
+  const tokenAtStart = creds.accessToken;
+  startupPreloadTimer = window.setTimeout(() => {
+    startupPreloadTimer = null;
+    void (async () => {
+      for (const target of candidates.slice(0, 2)) {
+        if (state.playerOpen || state.demoMode || !state.signedIn) return;
+        if (streamCache.hasValid(target.id, tokenAtStart)) continue;
+        try {
+          const src = await resolveStreamUrl(target, undefined, false);
+          if (state.playerOpen) return;
+          const latestToken = loadCredentials()?.accessToken || tokenAtStart;
+          if (streamCache.put(target.id, src, latestToken)) {
+            logDiag('info', 'PRELOAD', `Pre-warmed startup channel #${target.number} ${target.name}.`);
+          }
+        } catch {
+          // Ignore quiet background warm failure.
+        }
+      }
+    })();
+  }, 600);
+}
+
+async function syncIptvSource(sourceId: string, silent = false): Promise<void> {
+  const idx = state.iptvSources.findIndex((s) => s.id === sourceId);
+  if (idx === -1) return;
+  const src = state.iptvSources[idx];
+  const baseNumber = src.kind === 'addon' ? 9501 + idx * 100 : 9001 + idx * 100;
+  try {
+    const channels = await fetchIptvSource(src, baseNumber);
+    state.iptvChannelsBySource = { ...state.iptvChannelsBySource, [src.id]: channels };
+    saveCachedIptvChannels(state.iptvChannelsBySource);
+    const updated: IptvSource = {
+      ...src,
+      lastSyncTs: Date.now(),
+      channelCount: channels.length,
+      lastError: undefined,
+    };
+    state.iptvSources = state.iptvSources.map((s) => (s.id === src.id ? updated : s));
+    saveIptvSources(state.iptvSources);
+    rebuildChannelsList();
+    if (!silent) {
+      showToast(
+        channels.length === 0
+          ? `Synced ${src.name}: 0 ${src.tamilOnly ? 'Tamil ' : ''}channels matched`
+          : `Synced ${src.name}: ${channels.length} channel${channels.length === 1 ? '' : 's'}`,
+      );
+    }
+    logDiag('info', 'IPTV', `Synced "${src.name}" (${src.kind}): ${channels.length} channels`);
+  } catch (err) {
+    const msg = (err as Error).message || 'Failed to load source';
+    const updated: IptvSource = { ...src, lastError: msg };
+    state.iptvSources = state.iptvSources.map((s) => (s.id === src.id ? updated : s));
+    saveIptvSources(state.iptvSources);
+    if (!silent) showToast(`IPTV error: ${msg}`, 3400);
+    logDiag('warn', 'IPTV', `"${src.name}" sync failed: ${msg}`);
   }
 }
 
@@ -383,7 +498,7 @@ async function loadCatalog(force = false, preserveFocus = false): Promise<void> 
   try {
     if (state.demoMode) {
       const demo = buildDemoChannels();
-      state.channels = demo;
+      state.baseChannels = demo;
       for (const ch of demo) {
         state.epgCache.set(ch.id, buildDemoEpg(ch, 0));
       }
@@ -393,9 +508,11 @@ async function loadCatalog(force = false, preserveFocus = false): Promise<void> 
       }
     } else {
       const result = await fetchChannels(force);
-      state.channels = result.channels;
+      state.baseChannels = result.channels;
       void ensureEpgForChannels(result.channels.slice(0, 14), 14);
     }
+    rebuildChannelsList();
+    scheduleStartupPreload();
   } catch (err) {
     state.channelsError = (err as Error).message;
   } finally {
@@ -414,6 +531,11 @@ function captureFocusSelector(el: Element | null): string | null {
     'data-setting-sleep',
     'data-toggle-lang',
     'data-pref-audio',
+    'data-iptv-kind',
+    'data-iptv-toggle',
+    'data-iptv-tamil',
+    'data-iptv-refresh',
+    'data-iptv-delete',
     'data-manage-toggle',
     'data-category',
     'data-nav',
@@ -459,8 +581,15 @@ function buildShellIfNeeded(): void {
       state.playerStatus = status;
       state.playerMessage = detail || '';
       updatePlayerStatusCard();
-      if (state.playerOpen && (status === 'paused' || (prev === 'paused' && status === 'playing'))) {
-        showPlayerCardOsd(status !== 'paused', state.playerCenterFocused);
+      if (!state.playerOpen) return;
+      if (status === 'paused') {
+        showPlayerCardOsd(false, state.playerCenterFocused);
+      } else if (status === 'playing' && state.playerOsdVisible) {
+        if (prev === 'paused' || prev === 'loading') {
+          showPlayerCardOsd(true, state.playerCenterFocused);
+        } else {
+          resetOsdAutoHide(true);
+        }
       }
     },
     onTracks: (qualities, audioTracks) => {
@@ -477,7 +606,16 @@ function buildShellIfNeeded(): void {
     },
     onTokenExpired: (channelId, reason) => {
       const ch = state.playerChannel;
-      if (!state.playerOpen || !ch || ch.id !== channelId || state.demoMode) return false;
+      if (
+        !state.playerOpen ||
+        !ch ||
+        ch.id !== channelId ||
+        state.demoMode ||
+        ch.sourceType === 'iptv' ||
+        ch.sourceType === 'addon'
+      ) {
+        return false;
+      }
       const last = autoRecoverAt.get(channelId) || 0;
       if (Date.now() - last < 30_000) return false;
       autoRecoverAt.set(channelId, Date.now());
@@ -606,7 +744,6 @@ function renderLoginHtml(): string {
 
 function renderNavRailHtml(): string {
   const items: Array<{ id: TabId; label: string; icon: string }> = [
-    { id: 'home', label: 'Home', icon: ICONS.home },
     { id: 'live', label: 'Live TV', icon: ICONS.tv },
     { id: 'guide', label: 'Guide', icon: ICONS.guide },
     { id: 'search', label: 'Search', icon: ICONS.search },
@@ -649,6 +786,12 @@ function renderNavRailHtml(): string {
   `;
 }
 
+function sourceBadgeHtml(ch: Channel): string {
+  if (ch.sourceType === 'iptv') return '<span class="badge-subtle badge-iptv">IPTV</span>';
+  if (ch.sourceType === 'addon') return '<span class="badge-subtle badge-addon">Addon</span>';
+  return '';
+}
+
 function renderTabHtml(filtered: Channel[]): string {
   if (state.channelsLoading && state.channels.length === 0) {
     return `
@@ -673,8 +816,6 @@ function renderTabHtml(filtered: Channel[]): string {
   }
 
   switch (state.tab) {
-    case 'home':
-      return renderHomeTab(filtered);
     case 'live':
       return renderLiveTab(filtered);
     case 'guide':
@@ -701,6 +842,7 @@ function renderChannelCard(ch: Channel, group: string, prefix: string): string {
         <div class="ch-info">
           <div class="ch-num">
             <span>CH ${ch.number}</span>
+            ${sourceBadgeHtml(ch)}
             ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
             ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
             ${isMulti ? `<span class="badge-subtle badge-multi" title="${escapeHtml(langs.join(', '))}">${langs.length}A</span>` : ''}
@@ -715,102 +857,6 @@ function renderChannelCard(ch: Channel, group: string, prefix: string): string {
   `;
 }
 
-function renderHomeTab(filtered: Channel[]): string {
-  const featured =
-    filtered.find((c) => c.id === state.lastChannelId) ||
-    filtered.find((c) => state.favorites.includes(c.id)) ||
-    filtered[0];
-  const recentChannels = state.recents
-    .map((id) => filtered.find((c) => c.id === id))
-    .filter((c): c is Channel => Boolean(c))
-    .slice(0, 6);
-  const favChannels = state.favorites
-    .map((id) => filtered.find((c) => c.id === id))
-    .filter((c): c is Channel => Boolean(c))
-    .slice(0, 6);
-  const hdChannels = filtered.filter((c) => c.isHd).slice(0, 12);
-  const featuredEpg = featured ? getNowAndNext(featured) : { progress: 0 };
-
-  return `
-    <header class="stage-header">
-      <h1 class="stage-title">Home</h1>
-      <div class="stage-meta">
-        ${state.demoMode ? '<span class="badge-amber">Demo Mode</span>' : ''}
-        <span>${filtered.length} channels</span>
-      </div>
-    </header>
-    <div class="stage-scroll">
-      ${
-        featured
-          ? `
-        <section class="hero-banner">
-          <div style="min-width:0;flex:1">
-            <div class="hero-eyebrow">${featuredEpg.now ? 'On Now · Live' : 'Quick Watch'}</div>
-            <h2 class="hero-title">${escapeHtml(featuredEpg.now?.title || featured.name)}</h2>
-            <p class="hero-desc">${escapeHtml(
-              featuredEpg.now?.description ||
-                `Watch ${featured.name} (${featured.language} · ${featured.category}) live on your Samsung TV.`,
-            )}</p>
-            <div class="hero-actions">
-              <button id="hero-play" class="btn-primary" data-play-id="${featured.id}" data-focusable="true" data-focus-group="hero">
-                <span style="width:0.9rem;height:0.9rem;display:inline-flex">${ICONS.play}</span>
-                <span>Watch ${escapeHtml(featured.name)}</span>
-              </button>
-              <button id="hero-fav" class="btn-secondary" data-fav-id="${featured.id}" data-focusable="true" data-focus-group="hero">
-                ${state.favorites.includes(featured.id) ? '★ Favourited' : '☆ Add Favourite'}
-              </button>
-            </div>
-          </div>
-          <div class="hero-channel-meta">
-            <div class="hero-logo-wrap">
-              ${
-                featured.logoUrl
-                  ? `<img src="${escapeHtml(featured.logoUrl)}" alt="" />`
-                  : escapeHtml(initialsFor(featured.name))
-              }
-            </div>
-            <div style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-muted)">
-              CH ${featured.number} · ${escapeHtml(featured.category)}
-            </div>
-          </div>
-        </section>`
-          : ''
-      }
-
-      ${
-        recentChannels.length > 0
-          ? `
-        <section class="row-section">
-          <h3 class="row-heading"><span>Recently Watched</span><span class="row-count">${recentChannels.length}</span></h3>
-          <div class="channel-row">
-            ${recentChannels.map((c) => renderChannelCard(c, 'recent-row', 'rec')).join('')}
-          </div>
-        </section>`
-          : ''
-      }
-
-      ${
-        favChannels.length > 0
-          ? `
-        <section class="row-section">
-          <h3 class="row-heading"><span>Your Favourites</span><span class="row-count">Hold OK to toggle</span></h3>
-          <div class="channel-row">
-            ${favChannels.map((c) => renderChannelCard(c, 'fav-row', 'hfav')).join('')}
-          </div>
-        </section>`
-          : ''
-      }
-
-      <section class="row-section">
-        <h3 class="row-heading"><span>Popular HD Channels</span><span class="row-count">${hdChannels.length} shown</span></h3>
-        <div class="channel-row">
-          ${hdChannels.map((c) => renderChannelCard(c, 'hd-row', 'hd')).join('')}
-        </div>
-      </section>
-    </div>
-  `;
-}
-
 function renderLiveTab(filtered: Channel[]): string {
   const categories = getCategories(filtered);
   if (!categories.some((c) => c.name === state.selectedCategory)) {
@@ -822,6 +868,7 @@ function renderLiveTab(filtered: Channel[]): string {
     <header class="stage-header">
       <h1 class="stage-title">Live TV</h1>
       <div class="stage-meta">
+        ${state.demoMode ? '<span class="badge-amber">Demo Mode</span>' : ''}
         <span>${visible.length} in ${escapeHtml(state.selectedCategory)}</span>
         <button id="btn-toggle-view" class="opt-pill" data-focusable="true">
           ${state.settings.viewMode === 'list' ? 'Grid View' : 'List View'}
@@ -863,6 +910,7 @@ function renderLiveTab(filtered: Channel[]): string {
                       <span class="ch-show">${escapeHtml(now?.title || `${isMulti ? langs.slice(0, 3).join(', ') : ch.language} · ${ch.category}`)}</span>
                       <span class="ch-row-badges">
                         ${isFav ? '<span class="fav-star">★</span>' : ''}
+                        ${sourceBadgeHtml(ch)}
                         ${isMulti ? `<span class="badge-subtle badge-multi">${langs.length} Audio</span>` : ''}
                         ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
                         ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
@@ -1072,7 +1120,7 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.5.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.6.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -1188,6 +1236,87 @@ function renderSettingsTab(): string {
                 )
                 .join('')}
             </div>
+          </div>
+        </section>
+
+        <section class="settings-card" style="grid-column: 1 / -1">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+            <h3 style="margin:0">IPTV Playlists & Live TV Addons <span class="row-count">(${state.iptvSources.length} added)</span></h3>
+            <span class="setting-hint">Supports M3U playlists, direct .m3u8/.mpd streams & Stremio-style Live TV addon manifest.json</span>
+          </div>
+          <div class="iptv-form">
+            <div class="pill-group">
+              ${(
+                [
+                  { id: 'm3u', label: 'M3U Playlist' },
+                  { id: 'm3u8', label: 'Direct M3U8' },
+                  { id: 'addon', label: 'Live TV Addon' },
+                ] as Array<{ id: IptvSourceKind; label: string }>
+              )
+                .map(
+                  (k) => `<button class="opt-pill ${state.iptvFormKind === k.id ? 'is-selected' : ''}"
+                  data-iptv-kind="${k.id}" data-focusable="true">${k.label}</button>`,
+                )
+                .join('')}
+            </div>
+            <div class="iptv-form-grid">
+              <input id="input-iptv-name" class="tv-input" style="padding:0.5rem 0.75rem;font-size:0.86rem"
+                     type="text" placeholder="${
+                       state.iptvFormKind === 'm3u8' ? 'Channel Name (e.g. Sun TV HD)' : 'List / Addon Name'
+                     }"
+                     value="${escapeHtml(state.iptvFormName)}" data-focusable="true" />
+              <input id="input-iptv-url" class="tv-input" style="padding:0.5rem 0.75rem;font-size:0.86rem"
+                     type="url" placeholder="${
+                       state.iptvFormKind === 'm3u'
+                         ? 'https://example.com/playlist.m3u'
+                         : state.iptvFormKind === 'm3u8'
+                           ? 'https://example.com/live/stream.m3u8'
+                           : 'https://example.com/manifest.json'
+                     }"
+                     value="${escapeHtml(state.iptvFormUrl)}" data-focusable="true" />
+            </div>
+            ${state.iptvFormError ? `<div class="iptv-source-error">${escapeHtml(state.iptvFormError)}</div>` : ''}
+            <div class="iptv-form-actions">
+              <button id="btn-iptv-tamil-toggle" class="opt-pill ${state.iptvFormTamilOnly ? 'is-selected' : ''}" data-focusable="true">
+                ${state.iptvFormTamilOnly ? '✓ Tamil Channels Only' : 'All Languages'}
+              </button>
+              <button id="btn-iptv-add" class="btn-primary" data-focusable="true" ${state.iptvBusy ? 'disabled' : ''}>
+                ${state.iptvBusy ? 'Loading…' : 'Add & Load'}
+              </button>
+            </div>
+          </div>
+          <div class="iptv-source-list">
+            ${
+              state.iptvSources.length === 0
+                ? '<div class="setting-hint" style="padding:0.4rem 0">No external IPTV playlists or addons added yet. Paste a URL above to merge Tamil live channels into Live TV.</div>'
+                : state.iptvSources
+                    .map(
+                      (src) => `
+                <div class="iptv-source-row ${src.enabled ? '' : 'is-disabled'}">
+                  <div style="min-width:0">
+                    <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap">
+                      <strong style="font-size:0.88rem">${escapeHtml(src.name)}</strong>
+                      <span class="badge-subtle ${src.kind === 'addon' ? 'badge-addon' : 'badge-iptv'}">${src.kind.toUpperCase()}</span>
+                      ${src.tamilOnly ? '<span class="badge-subtle badge-hd">Tamil Only</span>' : '<span class="badge-subtle">All Langs</span>'}
+                      <span class="setting-hint">${src.channelCount} ch</span>
+                    </div>
+                    <div class="setting-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(src.url)}</div>
+                    ${src.lastError ? `<div class="iptv-source-error">${escapeHtml(src.lastError)}</div>` : ''}
+                  </div>
+                  <div class="pill-group">
+                    <button class="opt-pill ${src.enabled ? 'is-selected' : ''}" data-iptv-toggle="${escapeHtml(src.id)}" data-focusable="true">
+                      ${src.enabled ? 'On' : 'Off'}
+                    </button>
+                    <button class="opt-pill" data-iptv-tamil="${escapeHtml(src.id)}" data-focusable="true">
+                      ${src.tamilOnly ? 'Tamil' : 'All'}
+                    </button>
+                    <button class="opt-pill" data-iptv-refresh="${escapeHtml(src.id)}" data-focusable="true">Refresh</button>
+                    <button class="opt-pill" data-iptv-delete="${escapeHtml(src.id)}" data-focusable="true">Delete</button>
+                  </div>
+                </div>`,
+                    )
+                    .join('')
+            }
           </div>
         </section>
 
@@ -1533,6 +1662,118 @@ function wireShellEvents(): void {
     });
   });
 
+  shell.querySelectorAll<HTMLElement>('[data-iptv-kind]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.iptvFormKind = (btn.dataset.iptvKind as IptvSourceKind) || 'm3u';
+      state.iptvFormError = '';
+      renderApp(false);
+    });
+  });
+
+  const iptvNameInput = document.getElementById('input-iptv-name') as HTMLInputElement | null;
+  iptvNameInput?.addEventListener('input', () => {
+    state.iptvFormName = iptvNameInput.value;
+  });
+
+  const iptvUrlInput = document.getElementById('input-iptv-url') as HTMLInputElement | null;
+  iptvUrlInput?.addEventListener('input', () => {
+    state.iptvFormUrl = iptvUrlInput.value;
+  });
+
+  document.getElementById('btn-iptv-tamil-toggle')?.addEventListener('click', () => {
+    state.iptvFormTamilOnly = !state.iptvFormTamilOnly;
+    renderApp(false);
+  });
+
+  document.getElementById('btn-iptv-add')?.addEventListener('click', async () => {
+    const rawUrl = state.iptvFormUrl.trim();
+    if (!isValidHttpUrl(rawUrl)) {
+      state.iptvFormError = 'Enter a valid http:// or https:// URL.';
+      renderApp(false);
+      return;
+    }
+    const fallbackName =
+      state.iptvFormKind === 'm3u8'
+        ? 'Live M3U8'
+        : state.iptvFormKind === 'addon'
+          ? 'Live TV Addon'
+          : 'IPTV Playlist';
+    const newSource: IptvSource = {
+      id: `src-${Date.now()}`,
+      name: state.iptvFormName.trim() || fallbackName,
+      kind: state.iptvFormKind,
+      url: rawUrl,
+      enabled: true,
+      tamilOnly: state.iptvFormTamilOnly,
+      categoryFallback: state.iptvFormKind === 'addon' ? 'Live TV Addon' : 'IPTV',
+      languageFallback: state.iptvFormTamilOnly ? 'Tamil' : 'Other',
+      lastSyncTs: 0,
+      channelCount: 0,
+    };
+    state.iptvFormError = '';
+    state.iptvBusy = true;
+    state.iptvSources = [...state.iptvSources, newSource];
+    saveIptvSources(state.iptvSources);
+    renderApp(false);
+    await syncIptvSource(newSource.id, false);
+    state.iptvBusy = false;
+    const saved = state.iptvSources.find((s) => s.id === newSource.id);
+    if (!saved?.lastError) {
+      state.iptvFormName = '';
+      state.iptvFormUrl = '';
+    }
+    renderApp(false);
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-iptv-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.iptvToggle || '';
+      state.iptvSources = state.iptvSources.map((s) =>
+        s.id === id ? { ...s, enabled: !s.enabled } : s,
+      );
+      saveIptvSources(state.iptvSources);
+      rebuildChannelsList();
+      renderApp(false);
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-iptv-tamil]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.iptvTamil || '';
+      state.iptvSources = state.iptvSources.map((s) =>
+        s.id === id ? { ...s, tamilOnly: !s.tamilOnly } : s,
+      );
+      saveIptvSources(state.iptvSources);
+      await syncIptvSource(id, false);
+      renderApp(false);
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-iptv-refresh]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.iptvRefresh || '';
+      showToast('Refreshing IPTV source…', 1500);
+      await syncIptvSource(id, false);
+      renderApp(false);
+    });
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-iptv-delete]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.iptvDelete || '';
+      const src = state.iptvSources.find((s) => s.id === id);
+      state.iptvSources = state.iptvSources.filter((s) => s.id !== id);
+      const nextMap = { ...state.iptvChannelsBySource };
+      delete nextMap[id];
+      state.iptvChannelsBySource = nextMap;
+      saveIptvSources(state.iptvSources);
+      saveCachedIptvChannels(state.iptvChannelsBySource);
+      rebuildChannelsList();
+      showToast(`Removed ${src?.name || 'IPTV source'}`);
+      renderApp(false);
+    });
+  });
+
   document.getElementById('btn-manage-toggle-hidden')?.addEventListener('click', () => {
     state.manageShowHiddenOnly = !state.manageShowHiddenOnly;
     renderApp(false);
@@ -1588,6 +1829,7 @@ function wireShellEvents(): void {
   document.getElementById('btn-sign-out')?.addEventListener('click', () => {
     logoutJio();
     cancelZapPreload();
+    cancelStartupPreload();
     streamCache.clear();
     autoRecoverAt.clear();
     scheduleSleepTimer(0);
@@ -1596,6 +1838,7 @@ function wireShellEvents(): void {
     state.demoMode = false;
     state.settings = { ...state.settings, demoMode: false, sleepMinutes: 0 };
     saveSettings(state.settings);
+    state.baseChannels = [];
     state.channels = [];
     state.channelsError = '';
     state.epgCache.clear();
@@ -1607,7 +1850,7 @@ function wireShellEvents(): void {
     state.selectedEpgProg = null;
     state.loginStep = 'phone';
     state.loginOtp = '';
-    state.tab = 'home';
+    state.tab = 'live';
     lastFocusedChannelId = null;
     renderApp(true);
   });
@@ -1632,6 +1875,7 @@ function applyVideoAspect(): void {
 }
 
 function ensurePlayerChannelEpg(channel: Channel): void {
+  if (channel.sourceType === 'iptv' || channel.sourceType === 'addon') return;
   if (state.epgCache.has(channel.id) || epgInFlight.has(channel.id)) return;
   if (state.demoMode) {
     state.epgCache.set(channel.id, buildDemoEpg(channel, 0));
@@ -1642,7 +1886,7 @@ function ensurePlayerChannelEpg(channel: Channel): void {
     .then((epg) => {
       state.epgCache.set(channel.id, epg);
       if (state.playerOpen && state.playerChannel?.id === channel.id && state.playerOsdVisible) {
-        showPlayerCardOsd(!playerInstance?.isPaused());
+        showPlayerCardOsd(state.playerStatus !== 'paused', state.playerCenterFocused);
       }
     })
     .catch(() => {
@@ -1661,15 +1905,24 @@ function cancelZapPreload(): void {
   }
 }
 
-// Quietly pre-resolve previous/next channel stream URLs so CH± zaps skip the geturl round-trip.
+// Quietly pre-resolve nearby channel stream URLs (+1, -1, +2, -2) so zaps skip the geturl round-trip.
 function scheduleZapPreload(currentChannel: Channel, playlist: Channel[]): void {
   cancelZapPreload();
-  if (state.demoMode || state.playerCatchup || !state.playerOpen || playlist.length <= 1) return;
+  if (
+    state.demoMode ||
+    state.playerCatchup ||
+    !state.playerOpen ||
+    playlist.length <= 1 ||
+    currentChannel.sourceType === 'iptv' ||
+    currentChannel.sourceType === 'addon'
+  ) {
+    return;
+  }
   const creds = loadCredentials();
   if (!creds?.accessToken) return;
 
   const idx = playlist.findIndex((c) => c.id === currentChannel.id);
-  const neighbours = zapNeighbourIndices(idx, playlist.length);
+  const neighbours = zapNeighbourIndices(idx, playlist.length, 2);
   if (neighbours.length === 0) return;
 
   const myPreloadSeq = preloadSeq;
@@ -1680,7 +1933,14 @@ function scheduleZapPreload(currentChannel: Channel, playlist: Channel[]): void 
       for (const nIdx of neighbours) {
         if (myPreloadSeq !== preloadSeq || !state.playerOpen || state.demoMode) return;
         const target = playlist[nIdx];
-        if (!target || streamCache.hasValid(target.id, tokenAtStart)) continue;
+        if (
+          !target ||
+          target.sourceType === 'iptv' ||
+          target.sourceType === 'addon' ||
+          streamCache.hasValid(target.id, tokenAtStart)
+        ) {
+          continue;
+        }
         try {
           const src = await resolveStreamUrl(target, undefined, false);
           if (myPreloadSeq !== preloadSeq || !state.playerOpen) return;
@@ -1693,7 +1953,7 @@ function scheduleZapPreload(currentChannel: Channel, playlist: Channel[]): void 
         }
       }
     })();
-  }, 1800);
+  }, 400);
 }
 
 async function openPlayer(
@@ -1704,6 +1964,7 @@ async function openPlayer(
 ): Promise<void> {
   const seq = ++tuneSeq;
   cancelZapPreload();
+  cancelStartupPreload();
   buildShellIfNeeded();
   state.playerOpen = true;
   state.playerChannel = channel;
@@ -1736,7 +1997,27 @@ async function openPlayer(
   updatePlayerStatusCard();
 
   try {
-    logDiag('info', 'PLAYER', `Tuning to ${channel.name} (#${channel.number})${state.demoMode ? ' [demo]' : ''}`);
+    logDiag(
+      'info',
+      'PLAYER',
+      `Tuning to ${channel.name} (#${channel.number})${
+        channel.sourceType === 'iptv'
+          ? ' [iptv]'
+          : channel.sourceType === 'addon'
+            ? ' [addon]'
+            : state.demoMode
+              ? ' [demo]'
+              : ''
+      }`,
+    );
+
+    if (channel.sourceType === 'iptv' || channel.sourceType === 'addon') {
+      const extSource = await resolveExternalStream(channel);
+      if (seq !== tuneSeq || !state.playerOpen) return;
+      await playerInstance?.load(extSource);
+      return;
+    }
+
     if (state.demoMode && channel.demoStreamUrl) {
       await playerInstance?.load({
         channelId: channel.id,
@@ -1812,11 +2093,11 @@ function resetOsdAutoHide(autoHide = true): void {
     window.clearTimeout(osdTimer);
     osdTimer = null;
   }
-  const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+  const isPaused = state.playerStatus === 'paused';
   if (autoHide && !isPaused) {
     osdTimer = window.setTimeout(() => {
       hidePlayerCardOsd();
-    }, 5000);
+    }, 4500);
   }
 }
 
@@ -1877,7 +2158,9 @@ function renderCenterPlayerOsd(isPaused: boolean, focusCenter: boolean): void {
     ev.stopPropagation();
     state.playerCenterFocused = true;
     playerInstance?.togglePlayPause();
-    showPlayerCardOsd(!playerInstance?.isPaused(), true);
+    const pausedAfter = Boolean(playerInstance?.isPaused());
+    state.playerStatus = pausedAfter ? 'paused' : 'playing';
+    showPlayerCardOsd(!pausedAfter, true);
   });
 
   document.getElementById('center-btn-forward')?.addEventListener('click', (ev) => {
@@ -1905,7 +2188,8 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
   if (!osd) return;
   const { now, next, progress } = getNowAndNext(ch);
   const activeShow = state.playerCatchup || now;
-  const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+  // Never treat initial 'loading' (video.paused === true) as user-paused, or OSD stays stuck forever!
+  const isPaused = state.playerStatus === 'paused';
   const isFav = state.favorites.includes(ch.id);
   const langs = getChannelLanguages(ch);
 
@@ -1927,11 +2211,12 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
                 ? '<span class="badge-amber">Replay</span>'
                 : '<span class="badge-subtle" style="color:#fca5a5;background:rgba(239,68,68,0.16)">● Live</span>'
           }
+          ${sourceBadgeHtml(ch)}
           ${ch.isHd ? '<span class="badge-subtle badge-hd">HD</span>' : ''}
           ${ch.isDrmHint ? '<span class="badge-subtle badge-drm">DRM</span>' : ''}
           ${langs.length > 1 ? `<span class="badge-subtle badge-multi">${escapeHtml(langs.slice(0, 3).map((l) => l.slice(0, 2).toUpperCase()).join(' · '))}</span>` : ''}
         </div>
-        <div class="osd-show" style="font-weight:600;font-size:1.02rem">${escapeHtml(activeShow?.title || 'Program info loading…')}</div>
+        <div class="osd-show" style="font-weight:600;font-size:1.02rem">${escapeHtml(activeShow?.title || (ch.sourceType === 'iptv' || ch.sourceType === 'addon' ? 'Live external stream' : 'Program info loading…'))}</div>
         <div class="osd-prog-meta">${escapeHtml(timeRange)}</div>
         <div class="ch-progress" style="max-width:28rem;margin-top:0.42rem">
           <span style="width:${Math.round(state.playerCatchup ? 100 : progress)}%"></span>
@@ -1952,7 +2237,7 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
         </button>
       </div>
       <div class="osd-hints">
-        <div><span class="kbd">OK</span> Controls &nbsp; <span class="kbd">↑</span> <span class="kbd">↓</span> Zap</div>
+        <div><span class="kbd">OK</span> Controls &nbsp; <span class="kbd">↑</span> Next &nbsp; <span class="kbd">↓</span> Prev</div>
         <div><span class="kbd">←</span> Channels &nbsp; <span class="kbd">→</span> Options &nbsp; <span class="kbd">Back</span> Exit</div>
       </div>
     </div>
@@ -1961,7 +2246,9 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
   document.getElementById('osd-btn-playpause')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     playerInstance?.togglePlayPause();
-    showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
+    const pausedAfter = Boolean(playerInstance?.isPaused());
+    state.playerStatus = pausedAfter ? 'paused' : 'playing';
+    showPlayerCardOsd(!pausedAfter, state.playerCenterFocused);
     if (!state.playerCenterFocused) {
       focusElement(document.getElementById('osd-btn-playpause'), false);
     }
@@ -1986,7 +2273,7 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
   if (osdRefreshInterval === null) {
     osdRefreshInterval = window.setInterval(() => {
       if (state.playerOpen && state.playerOsdVisible && !state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {
-        const pausedNow = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+        const pausedNow = state.playerStatus === 'paused';
         showPlayerCardOsd(!pausedNow, state.playerCenterFocused);
       }
     }, 30000);
@@ -2064,31 +2351,40 @@ function renderPlayerLeftDrawer(focusTarget: 'list' | 'cat' = 'list'): void {
   const channels = filterByCategory(filtered, state.playerDrawerCategory);
 
   el.innerHTML = `
-    <div class="pane-cats" style="width:11rem">
-      ${cats
-        .map(
-          (cat) => `<button class="cat-pill ${state.playerDrawerCategory === cat.name ? 'is-selected' : ''}"
-          data-drawer-cat="${escapeHtml(cat.name)}" data-focusable="true" data-focus-group="drawer-cats">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(cat.name)}</span>
-          <span class="cat-count">${cat.count}</span>
-        </button>`,
-        )
-        .join('')}
-    </div>
-    <div class="pane-list">
-      <div class="channel-list">
-        ${channels
+    <div class="drawer-left-body">
+      <div class="pane-cats" style="width:11rem">
+        ${cats
           .map(
-            (ch) => `<button class="channel-row-item" style="grid-template-columns:2.4rem 2.2rem minmax(0,1fr) auto"
-            data-drawer-ch="${ch.id}" data-focusable="true" data-focus-group="drawer-list">
-            <span class="ch-index">${ch.number}</span>
-            ${logoMarkup(ch, 'sm')}
-            <span class="ch-name" style="font-size:0.86rem">${escapeHtml(ch.name)}</span>
-            ${ch.id === state.playerChannel?.id ? '<span class="badge-amber">Live</span>' : ''}
+            (cat) => `<button class="cat-pill ${state.playerDrawerCategory === cat.name ? 'is-selected' : ''}"
+            data-drawer-cat="${escapeHtml(cat.name)}" data-focusable="true" data-focus-group="drawer-cats">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(cat.name)}</span>
+            <span class="cat-count">${cat.count}</span>
           </button>`,
           )
           .join('')}
       </div>
+      <div class="pane-list">
+        <div class="channel-list">
+          ${channels
+            .map(
+              (ch) => `<button class="channel-row-item" style="grid-template-columns:2.4rem 2.2rem minmax(0,1fr) auto"
+              data-drawer-ch="${ch.id}" data-focusable="true" data-focus-group="drawer-list">
+              <span class="ch-index">${ch.number}</span>
+              ${logoMarkup(ch, 'sm')}
+              <span class="ch-name" style="font-size:0.86rem">${escapeHtml(ch.name)}</span>
+              <span class="ch-row-badges">
+                ${sourceBadgeHtml(ch)}
+                ${ch.id === state.playerChannel?.id ? '<span class="badge-amber">Live</span>' : ''}
+              </span>
+            </button>`,
+            )
+            .join('')}
+        </div>
+      </div>
+    </div>
+    <div class="drawer-left-hint">
+      <span><span class="kbd">↑</span> <span class="kbd">↓</span> Browse · <span class="kbd">OK</span> Watch</span>
+      <span><span class="kbd">←</span> Categories · <span class="kbd">Back</span> Close</span>
     </div>
   `;
   el.classList.remove('is-hidden');
@@ -2150,7 +2446,7 @@ function renderPlayerRightDrawer(focusFirst = true): void {
   const savedSelector = !focusFirst ? getDrawerFocusSelector(activeInDrawer) : null;
 
   const isFav = state.favorites.includes(ch.id);
-  const isPaused = state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused());
+  const isPaused = state.playerStatus === 'paused';
   const activeQualityId = playerInstance?.getActiveQualityId() || 'auto';
   const activeAudioId = playerInstance?.getActiveAudioId() || '';
   const qualities: QualityOption[] =
@@ -2429,9 +2725,10 @@ function bindGlobalKeys(): void {
           }
           return;
         }
-        if (action === 'up' || action === 'down') {
+        if (action === 'up' || action === 'down' || action === 'ch_up' || action === 'ch_down') {
           e.preventDefault();
-          moveFocus(action, scope);
+          const dir = action === 'ch_up' ? 'up' : action === 'ch_down' ? 'down' : action;
+          moveFocus(dir, scope);
           return;
         }
         return;
@@ -2498,14 +2795,15 @@ function bindGlobalKeys(): void {
         performSeek(10);
         return;
       }
+      // Traditional TV zapping: Up / CH+ goes to NEXT channel, Down / CH- goes to PREVIOUS channel.
       if (action === 'up' || action === 'ch_up') {
         e.preventDefault();
-        zapChannel(-1);
+        zapChannel(1);
         return;
       }
       if (action === 'down' || action === 'ch_down') {
         e.preventDefault();
-        zapChannel(1);
+        zapChannel(-1);
         return;
       }
       if (action === 'left' || action === 'right') {
@@ -2542,10 +2840,7 @@ function bindGlobalKeys(): void {
         e.preventDefault();
         if (state.playerOsdVisible) {
           if (action === 'ok' && !state.playerCenterFocused) {
-            renderCenterPlayerOsd(
-              state.playerStatus === 'paused' || Boolean(playerInstance?.isPaused()),
-              true,
-            );
+            renderCenterPlayerOsd(state.playerStatus === 'paused', true);
             resetOsdAutoHide(true);
           } else {
             hidePlayerCardOsd();
@@ -2558,7 +2853,9 @@ function bindGlobalKeys(): void {
       if (action === 'play_pause') {
         e.preventDefault();
         playerInstance?.togglePlayPause();
-        showPlayerCardOsd(!playerInstance?.isPaused(), state.playerCenterFocused);
+        const pausedNow = Boolean(playerInstance?.isPaused());
+        state.playerStatus = pausedNow ? 'paused' : 'playing';
+        showPlayerCardOsd(!pausedNow, state.playerCenterFocused);
         return;
       }
       if (action === 'digit' && digit) {
@@ -2569,15 +2866,20 @@ function bindGlobalKeys(): void {
       return;
     }
 
-    // Browse mode deterministic jumps for Live TV categories & view toggle.
+    // Browse mode deterministic jumps for Live TV nav rail, categories & view toggle.
     if (state.tab === 'live') {
       const cur = getActiveFocusable();
-      if (action === 'right' && cur?.dataset.focusGroup === 'cats') {
+      if (
+        action === 'right' &&
+        (cur?.id === 'nav-live' || cur?.dataset.focusGroup === 'cats')
+      ) {
         const listPane = document.querySelector<HTMLElement>('.pane-list');
         const target =
           (lastFocusedChannelId !== null
             ? listPane?.querySelector<HTMLElement>(`[data-channel-id="${lastFocusedChannelId}"]`)
-            : null) || listPane?.querySelector<HTMLElement>('[data-focusable="true"]');
+            : null) ||
+          listPane?.querySelector<HTMLElement>('[data-focusable="true"]') ||
+          document.querySelector<HTMLElement>('.cat-pill.is-selected');
         if (target) {
           e.preventDefault();
           focusElement(target);
@@ -2620,8 +2922,8 @@ function bindGlobalKeys(): void {
 
     if (action === 'back') {
       e.preventDefault();
-      if (state.tab !== 'home' && (state.signedIn || state.demoMode)) {
-        state.tab = 'home';
+      if (state.tab !== 'live' && (state.signedIn || state.demoMode)) {
+        state.tab = 'live';
         renderApp(true);
       } else {
         exitTizenApp();
