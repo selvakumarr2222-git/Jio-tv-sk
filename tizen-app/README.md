@@ -8,8 +8,11 @@ Designed specifically as a **Phase 1 pure-web `.wgt`** targeting **2026 Samsung 
 - **Standalone JioTV API client** (`src/api/jiotv.ts`): OTP login, single-flight token refresh (proactive + HTTP `419` only), cached channel catalog, 3-hour EPG time grid with Catch-up/Replay URL support, and `geturl` resolution.
 - **Demo Preview Mode**: Explore the entire UI, D-pad navigation, EPG grid, and HLS player immediately before signing in with Jio OTP.
 - **Dual Stream Engine** (`src/player/engine.ts`):
-  - `hls.js` tuned for fast live startup & low buffering (prefetch enabled, `OPTIONS`-free media segment requests, balanced live buffer & retry limits).
-  - `shaka-player` (lazy-loaded) for DASH + Widevine DRM streams with hardware-first robustness detection (`HW_SECURE_DECODE` → `HW_SECURE_CRYPTO` → `SW_SECURE_CRYPTO`).
+  - `hls.js` tuned for fast HD startup & rock-steady live playback (worker + software AES, prefetch enabled, `OPTIONS`-free media segment requests, 3.5 Mbps optimistic start, deeper `/HLSPartner/` live buffer & 7s timeout, and automatic one-shot `403`/`410` recovery).
+  - `shaka-player` (lazy-loaded) with **warm instance reuse** across consecutive DASH/Widevine zaps (`unload()` instead of `destroy()`), hardware-first DRM robustness (`HW_SECURE_DECODE` → `HW_SECURE_CRYPTO` → `SW_SECURE_CRYPTO`), segment prefetching, and gentle anti-judder `liveSync` (±0.5%).
+- **Fast Channel Zapping** (`src/api/streamCache.ts`):
+  - In-memory LRU `StreamUrlCache` keyed by access token and `__hdnea__` expiry (20s safety margin, consumed once on load).
+  - Quietly pre-resolves the previous and next channels 1.8s after playback begins so `↑`/`↓` (`CH±`) skip the `geturl` round-trip.
 - **Multi-Audio Language Merging**: Channels with multiple audio languages (e.g., Disney, Hungama, Cartoon Network, Pogo, Nick, Sony YAY, Discovery, Nat Geo — from API metadata, pan-India inference, or learned playback tracks) appear inside every matching language list **under their real categories** (e.g., Kids channels under Kids — no separate Multi-Audio category), plus a **Preferred Audio Track** setting.
 - **Channel Removal & Restore**: Hide unnecessary channels from the player Options drawer or **Settings → Manage / Remove Channels**, and restore individual or all removed channels anytime.
 - **Samsung TV Remote & UX** (`src/platform/tizen.ts`, `src/platform/focus.ts`):
@@ -26,7 +29,7 @@ npm install
 npm run package
 ```
 
-Output: `out/JTV-Tizen-0.4.0-unsigned.wgt` (plus SHA-256 hash).
+Output: `out/JTV-Tizen-0.5.0-unsigned.wgt` (plus SHA-256 hash).
 
 For local browser preview:
 ```bash
@@ -36,7 +39,7 @@ npm run dev
 ## Install on a 2026 Samsung TV (Tizen 10)
 1. On the TV, press **Home → Apps**, scroll down to **App Settings**, then type **`12345`** on the remote.
 2. Turn **Developer Mode ON**, enter the IP address of your phone or PC, then power-cycle the TV (hold Power ~2 seconds).
-3. Sideload `out/JTV-Tizen-0.4.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
+3. Sideload `out/JTV-Tizen-0.5.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
    ```bash
    TIZEN_PROFILE=<your-profile> npm run package
    ```
@@ -46,5 +49,6 @@ Because Samsung Tizen 10 no longer exposes `wrt:service` for sideloaded JS backg
 - If Jio's key server rejects browser `Origin` headers (`HTTP 403`) or Shaka returns `6007`/`6008`, the clean upgrade path on Tizen 10 is adding a small **`.NET 8.0` background service (`.tpk`)** in a hybrid package listening on `127.0.0.1` to strip `Origin` and inject auth headers.
 - All JioTV endpoints and `versionCode` live in `src/api/constants.ts` (and `versionCode` can also be edited right inside **Settings**).
 
-## Legal Disclaimer
-Independent, unofficial client for personal use with your own valid Jio account. Not affiliated with or endorsed by Jio, JioTV, or Reliance.
+## Credits & Legal Disclaimer
+- Caching (`StreamUrlCache`), partner-CDN live-offset tuning (`/HLSPartner/`), optimistic HD start, and gentle anti-judder playback ideas are adapted from the open-source [`F-e-n-y-x/JioTV-AndroidTV-`](https://github.com/F-e-n-y-x/JioTV-AndroidTV-) project (Apache License 2.0).
+- Independent, unofficial client for personal use with your own valid Jio account. Not affiliated with or endorsed by Jio, JioTV, or Reliance.

@@ -10,6 +10,7 @@ import {
   verifyOtp,
 } from './api/jiotv';
 import { LANGUAGE_NAMES, inferAudioLanguages, normalizeLanguageName } from './api/constants';
+import { StreamUrlCache, zapNeighbourIndices } from './api/streamCache';
 import type { Channel, EpgProgram } from './api/types';
 import {
   DualStreamPlayer,
@@ -118,6 +119,10 @@ let okHoldTimer: number | null = null;
 let okHeldSuppressChannelId: number | null = null;
 let okHeldSuppressUntil = 0;
 let tuneSeq = 0;
+let preloadTimer: number | null = null;
+let preloadSeq = 0;
+const streamCache = new StreamUrlCache(6, 20);
+const autoRecoverAt = new Map<number, number>();
 let clockInterval: number | null = null;
 let lastFocusedChannelId: number | null = null;
 const epgInFlight = new Set<number>();
@@ -469,6 +474,18 @@ function buildShellIfNeeded(): void {
     onEngineInfo: (info) => {
       state.playerEngineLabel = info;
       if (state.playerRightDrawerOpen) renderPlayerRightDrawer(false);
+    },
+    onTokenExpired: (channelId, reason) => {
+      const ch = state.playerChannel;
+      if (!state.playerOpen || !ch || ch.id !== channelId || state.demoMode) return false;
+      const last = autoRecoverAt.get(channelId) || 0;
+      if (Date.now() - last < 30_000) return false;
+      autoRecoverAt.set(channelId, Date.now());
+      streamCache.remove(channelId);
+      logDiag('warn', 'PLAYBACK', `Auto-recovering ${ch.name} after ${reason}…`);
+      showToast('Refreshing stream…', 1600);
+      void openPlayer(ch, state.playerPlaylist, state.playerCatchup || undefined, true);
+      return true;
     },
   });
   playerInstance.setPreferredQuality(state.settings.quality);
@@ -1055,7 +1072,7 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.4.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.5.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -1570,6 +1587,9 @@ function wireShellEvents(): void {
 
   document.getElementById('btn-sign-out')?.addEventListener('click', () => {
     logoutJio();
+    cancelZapPreload();
+    streamCache.clear();
+    autoRecoverAt.clear();
     scheduleSleepTimer(0);
     hideToast();
     state.signedIn = false;
@@ -1633,8 +1653,57 @@ function ensurePlayerChannelEpg(channel: Channel): void {
     });
 }
 
-async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgProgram): Promise<void> {
+function cancelZapPreload(): void {
+  preloadSeq += 1;
+  if (preloadTimer !== null) {
+    window.clearTimeout(preloadTimer);
+    preloadTimer = null;
+  }
+}
+
+// Quietly pre-resolve previous/next channel stream URLs so CH± zaps skip the geturl round-trip.
+function scheduleZapPreload(currentChannel: Channel, playlist: Channel[]): void {
+  cancelZapPreload();
+  if (state.demoMode || state.playerCatchup || !state.playerOpen || playlist.length <= 1) return;
+  const creds = loadCredentials();
+  if (!creds?.accessToken) return;
+
+  const idx = playlist.findIndex((c) => c.id === currentChannel.id);
+  const neighbours = zapNeighbourIndices(idx, playlist.length);
+  if (neighbours.length === 0) return;
+
+  const myPreloadSeq = preloadSeq;
+  const tokenAtStart = creds.accessToken;
+  preloadTimer = window.setTimeout(() => {
+    preloadTimer = null;
+    void (async () => {
+      for (const nIdx of neighbours) {
+        if (myPreloadSeq !== preloadSeq || !state.playerOpen || state.demoMode) return;
+        const target = playlist[nIdx];
+        if (!target || streamCache.hasValid(target.id, tokenAtStart)) continue;
+        try {
+          const src = await resolveStreamUrl(target, undefined, false);
+          if (myPreloadSeq !== preloadSeq || !state.playerOpen) return;
+          const latestToken = loadCredentials()?.accessToken || tokenAtStart;
+          if (streamCache.put(target.id, src, latestToken)) {
+            logDiag('info', 'PRELOAD', `Pre-resolved #${target.number} ${target.name} for fast zap.`);
+          }
+        } catch {
+          // Ignore silent prefetch errors so active playback is never affected.
+        }
+      }
+    })();
+  }, 1800);
+}
+
+async function openPlayer(
+  channel: Channel,
+  playlist: Channel[],
+  catchup?: EpgProgram,
+  forceFresh = false,
+): Promise<void> {
   const seq = ++tuneSeq;
+  cancelZapPreload();
   buildShellIfNeeded();
   state.playerOpen = true;
   state.playerChannel = channel;
@@ -1679,9 +1748,24 @@ async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgPr
       return;
     }
 
-    const source = await resolveStreamUrl(channel, catchup);
+    const authToken = loadCredentials()?.accessToken || '';
+    let source =
+      !catchup && !forceFresh && authToken
+        ? streamCache.take(channel.id, authToken)
+        : null;
+
+    if (source) {
+      logDiag('info', 'PRELOAD', `Fast-zap cache hit for #${channel.number} ${channel.name}.`);
+    } else {
+      if (forceFresh) streamCache.remove(channel.id);
+      source = await resolveStreamUrl(channel, catchup);
+    }
+
     if (seq !== tuneSeq || !state.playerOpen) return;
     await playerInstance?.load(source);
+    if (seq === tuneSeq && state.playerOpen) {
+      scheduleZapPreload(channel, state.playerPlaylist);
+    }
   } catch (err) {
     if (seq !== tuneSeq || !state.playerOpen) return;
     state.playerStatus = 'error';
@@ -1693,6 +1777,7 @@ async function openPlayer(channel: Channel, playlist: Channel[], catchup?: EpgPr
 
 async function closePlayer(): Promise<void> {
   tuneSeq += 1;
+  cancelZapPreload();
   state.playerOpen = false;
   state.playerLeftDrawerOpen = false;
   state.playerRightDrawerOpen = false;
@@ -1946,7 +2031,7 @@ function updatePlayerStatusCard(): void {
     const retryBtn = document.getElementById('btn-player-retry');
     retryBtn?.addEventListener('click', () => {
       if (state.playerChannel) {
-        void openPlayer(state.playerChannel, state.playerPlaylist, state.playerCatchup || undefined);
+        void openPlayer(state.playerChannel, state.playerPlaylist, state.playerCatchup || undefined, true);
       }
     });
     if (!state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {

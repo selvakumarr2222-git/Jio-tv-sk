@@ -1,5 +1,6 @@
 import Hls from 'hls.js';
 import { normalizeLanguageName } from '../api/constants';
+import { isPartnerStream } from '../api/streamCache';
 import type { StreamSource } from '../api/types';
 import { loadPreferredAudioLang, logDiag, type StreamQuality } from '../platform/storage';
 import { setScreenSaverEnabled } from '../platform/tizen';
@@ -23,6 +24,7 @@ export interface PlayerCallbacks {
   onStatus: (status: PlayerStatus, detail?: string) => void;
   onTracks?: (qualities: QualityOption[], audioTracks: AudioTrackOption[]) => void;
   onEngineInfo?: (info: string) => void;
+  onTokenExpired?: (channelId: number, reason: string) => boolean;
 }
 
 const FORBIDDEN_XHR_HEADERS = new Set([
@@ -45,9 +47,11 @@ function needsAuthHeaders(url: string): boolean {
 // Minimal type facade for shaka-player dynamic import so strict TS builds stay clean across versions.
 interface ShakaPlayerInstance {
   attach: (video: HTMLVideoElement) => Promise<void>;
+  unload?: (initializeMediaSource?: boolean, keepAdManager?: boolean, isSwitchingContent?: boolean) => Promise<void>;
   destroy: () => Promise<void>;
   configure: (config: Record<string, unknown>) => void;
   getNetworkingEngine: () => {
+    clearAllRequestFilters?: () => void;
     registerRequestFilter: (fn: (type: number, request: { headers: Record<string, string> }) => void) => void;
   } | null;
   load: (url: string) => Promise<void>;
@@ -69,7 +73,7 @@ interface ShakaPlayerInstance {
   }>;
   selectAudioTrack?: (audioTrack: unknown, safeMargin?: number) => void;
   selectAudioLanguage?: (lang: string) => void;
-  addEventListener: (name: string, fn: (ev: { detail?: { code?: number; message?: string } }) => void) => void;
+  addEventListener: (name: string, fn: (ev: { detail?: { code?: number; message?: string; data?: unknown[] } }) => void) => void;
 }
 
 interface ShakaModule {
@@ -119,6 +123,7 @@ export class DualStreamPlayer {
   private cb: PlayerCallbacks;
   private hls: Hls | null = null;
   private shaka: ShakaPlayerInstance | null = null;
+  private shakaMod: ShakaModule | null = null;
   private activeKind: 'hls' | 'dash' | 'native' | 'none' = 'none';
   private preferredQuality: StreamQuality = 'auto';
   private activeQualityId = 'auto';
@@ -126,6 +131,7 @@ export class DualStreamPlayer {
   private currentSource: StreamSource | null = null;
   private waitingTimer: number | null = null;
   private autoAudioApplied = false;
+  private loadSeq = 0;
 
   constructor(video: HTMLVideoElement, callbacks: PlayerCallbacks) {
     this.video = video;
@@ -182,7 +188,11 @@ export class DualStreamPlayer {
   }
 
   public async load(source: StreamSource): Promise<void> {
-    await this.stop();
+    const seq = ++this.loadSeq;
+    const reuseWarmShaka = source.kind === 'dash' && this.shaka !== null && this.activeKind === 'dash';
+    await this.stop(reuseWarmShaka);
+    if (seq !== this.loadSeq) return;
+
     this.currentSource = source;
     this.autoAudioApplied = false;
     this.activeQualityId = this.preferredQuality !== 'auto' ? this.preferredQuality : 'auto';
@@ -190,15 +200,16 @@ export class DualStreamPlayer {
     this.cb.onStatus('loading', source.kind === 'dash' ? 'Opening DASH stream…' : 'Opening HLS stream…');
 
     if (source.kind === 'dash') {
-      await this.loadDashShaka(source);
+      await this.loadDashShaka(source, seq);
     } else {
-      await this.loadHls(source);
+      await this.loadHls(source, seq);
     }
   }
 
-  private async loadHls(source: StreamSource): Promise<void> {
+  private async loadHls(source: StreamSource, seq: number): Promise<void> {
     this.activeKind = 'hls';
-    this.cb.onEngineInfo?.('hls.js (fast live buffer)');
+    const isPartner = isPartnerStream(source.url);
+    this.cb.onEngineInfo?.(isPartner ? 'hls.js (partner live buffer)' : 'hls.js (fast live buffer)');
 
     if (!Hls.isSupported()) {
       this.activeKind = 'native';
@@ -210,20 +221,28 @@ export class DualStreamPlayer {
 
     const hls = new Hls({
       enableWorker: true,
+      enableSoftwareAES: true,
       lowLatencyMode: false,
       startFragPrefetch: true,
-      liveSyncDurationCount: 3,
-      liveMaxLatencyDurationCount: 10,
-      maxBufferLength: 10,
-      maxMaxBufferLength: 20,
-      backBufferLength: 30,
+      liveDurationInfinity: true,
+      liveSyncDurationCount: isPartner ? 6 : 4,
+      liveMaxLatencyDurationCount: isPartner ? 12 : 10,
+      maxBufferLength: isPartner ? 20 : 18,
+      maxMaxBufferLength: 36,
+      backBufferLength: 24,
+      highBufferWatchdogPeriod: 2,
       maxBufferHole: 0.5,
       nudgeMaxRetry: 5,
-      fragLoadingMaxRetry: 4,
-      fragLoadingTimeOut: 12000,
-      manifestLoadingMaxRetry: 3,
-      manifestLoadingTimeOut: 10000,
-      abrEwmaDefaultEstimate: 2_000_000,
+      fragLoadingMaxRetry: isPartner ? 2 : 4,
+      fragLoadingTimeOut: isPartner ? 7000 : 12000,
+      manifestLoadingMaxRetry: isPartner ? 2 : 3,
+      manifestLoadingTimeOut: isPartner ? 7000 : 10000,
+      // Optimistic initial estimate so HD channels start crisp instead of ramping from ~320p.
+      abrEwmaDefaultEstimate: 3_500_000,
+      abrBandWidthUpFactor: 0.85,
+      abrBandWidthFactor: 0.9,
+      abrEwmaFastLive: 3.0,
+      abrEwmaSlowLive: 9.0,
       xhrSetup: (xhr, url) => {
         if (!needsAuthHeaders(url)) return;
         for (const [k, v] of Object.entries(source.headers)) {
@@ -240,27 +259,43 @@ export class DualStreamPlayer {
     this.hls = hls;
 
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      this.emitHlsTracks();
-      if (this.preferredQuality !== 'auto') {
-        this.applyQuality(this.preferredQuality);
+      if (seq !== this.loadSeq || this.hls !== hls) return;
+      if (this.preferredQuality !== 'auto' && hls.levels.length > 0) {
+        const sorted = hls.levels
+          .map((l, idx) => ({ idx, h: l.height || 0 }))
+          .sort((a, b) => b.h - a.h);
+        const pick =
+          this.preferredQuality === 'high'
+            ? sorted[0]
+            : this.preferredQuality === 'low'
+              ? sorted[sorted.length - 1]
+              : sorted[Math.floor(sorted.length / 2)];
+        hls.startLevel = pick.idx;
+        hls.currentLevel = pick.idx;
+        this.activeQualityId = String(pick.idx);
       }
+      this.emitHlsTracks();
       void this.safePlay();
     });
 
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+      if (seq !== this.loadSeq || this.hls !== hls) return;
       this.emitHlsTracks();
     });
 
     hls.on(Hls.Events.ERROR, (_ev, data) => {
-      if (!data.fatal) return;
+      if (!data.fatal || seq !== this.loadSeq || this.hls !== hls) return;
       const status = data.response?.code;
       const detail = data.details || 'HLS error';
       logDiag('error', 'HLS', `${detail} (HTTP ${status ?? 'N/A'}) — ${data.url || ''}`);
 
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && status === 403) {
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && (status === 403 || status === 410)) {
+        if (this.cb.onTokenExpired?.(source.channelId, `HTTP ${status}`)) {
+          return;
+        }
         this.cb.onStatus(
           'error',
-          `Stream/key rejected (HTTP 403). On Tizen, Jio's key server often blocks the browser Origin header — a local .NET 8 proxy (.tpk) solves this.`,
+          `Stream/key rejected (HTTP ${status}). On Tizen, Jio's key server often blocks the browser Origin header — a local .NET 8 proxy (.tpk) solves this.`,
         );
         return;
       }
@@ -277,49 +312,75 @@ export class DualStreamPlayer {
     hls.attachMedia(this.video);
   }
 
-  private async loadDashShaka(source: StreamSource): Promise<void> {
+  private async loadDashShaka(source: StreamSource, seq: number): Promise<void> {
     this.activeKind = 'dash';
+    const isPartner = isPartnerStream(source.url);
     this.cb.onEngineInfo?.(source.licenseUrl ? 'Shaka Player (DASH + Widevine)' : 'Shaka Player (DASH)');
 
     try {
-      const mod = (await import('shaka-player')) as unknown as { default?: ShakaModule } & ShakaModule;
-      const shaka = mod.default?.Player ? mod.default : mod;
-      shaka.polyfill?.installAll?.();
+      if (!this.shakaMod) {
+        const mod = (await import('shaka-player')) as unknown as { default?: ShakaModule } & ShakaModule;
+        const shaka = mod.default?.Player ? mod.default : mod;
+        shaka.polyfill?.installAll?.();
+        this.shakaMod = shaka;
+      }
+      if (seq !== this.loadSeq) return;
+      const shaka = this.shakaMod;
 
       if (!shaka.Player?.isBrowserSupported?.()) {
         this.cb.onStatus('error', 'DASH/EME playback is not supported in this browser runtime.');
         return;
       }
 
-      const player = new shaka.Player();
-      this.shaka = player;
-      await player.attach(this.video);
+      let player = this.shaka;
+      let isWarmReuse = false;
+      if (!player) {
+        player = new shaka.Player();
+        this.shaka = player;
+        await player.attach(this.video);
+        if (seq !== this.loadSeq) return;
 
-      player.addEventListener('error', (ev) => {
-        const code = ev.detail?.code;
-        const msg = ev.detail?.message || 'Shaka playback error';
-        logDiag('error', 'SHAKA', `Code ${code}: ${msg}`);
-        if (code === 6001) {
-          this.cb.onStatus(
-            'error',
-            'Widevine CDM unavailable on this origin (Shaka 6001). Test inside the signed Tizen .wgt on TV or relay via a local HTTPS proxy.',
-          );
-          return;
-        }
-        if (code === 6007 || code === 6008) {
-          this.cb.onStatus(
-            'error',
-            `Widevine license request rejected (Shaka ${code}). Jio may require stripped Origin/User-Agent headers via a local .NET 8 relay.`,
-          );
-          return;
-        }
-        this.cb.onStatus('error', `DASH error (code ${code ?? '?'}): ${msg}`);
-      });
+        player.addEventListener('error', (ev) => {
+          if (this.shaka !== player || !this.currentSource) return;
+          const code = ev.detail?.code;
+          const msg = ev.detail?.message || 'Shaka playback error';
+          logDiag('error', 'SHAKA', `Code ${code}: ${msg}`);
+          const httpStatus = Array.isArray(ev.detail?.data) ? Number(ev.detail?.data[1]) : 0;
+          if (code === 1001 && (httpStatus === 403 || httpStatus === 410)) {
+            if (this.cb.onTokenExpired?.(this.currentSource.channelId, `Shaka 1001 / HTTP ${httpStatus}`)) {
+              return;
+            }
+          }
+          if (code === 6001) {
+            this.cb.onStatus(
+              'error',
+              'Widevine CDM unavailable on this origin (Shaka 6001). Test inside the signed Tizen .wgt on TV or relay via a local HTTPS proxy.',
+            );
+            return;
+          }
+          if (code === 6007 || code === 6008) {
+            if (this.cb.onTokenExpired?.(this.currentSource.channelId, `Shaka ${code}`)) {
+              return;
+            }
+            this.cb.onStatus(
+              'error',
+              `Widevine license request rejected (Shaka ${code}). Jio may require stripped Origin/User-Agent headers via a local .NET 8 relay.`,
+            );
+            return;
+          }
+          this.cb.onStatus('error', `DASH error (code ${code ?? '?'}): ${msg}`);
+        });
+      } else {
+        isWarmReuse = true;
+      }
 
       const drmConfig: Record<string, unknown> = {};
       if (source.licenseUrl) {
         const robustness = await detectWidevineRobustness();
-        this.cb.onEngineInfo?.(`Shaka DASH (${robustness.video.startsWith('HW') ? 'HW DRM' : 'SW DRM'})`);
+        if (seq !== this.loadSeq) return;
+        this.cb.onEngineInfo?.(
+          `Shaka DASH (${robustness.video.startsWith('HW') ? 'HW DRM' : 'SW DRM'}${isWarmReuse ? ' · warm' : ''})`,
+        );
         drmConfig.servers = { 'com.widevine.alpha': source.licenseUrl };
         drmConfig.advanced = {
           'com.widevine.alpha': {
@@ -327,28 +388,57 @@ export class DualStreamPlayer {
             audioRobustness: robustness.audio,
           },
         };
+      } else if (isWarmReuse) {
+        this.cb.onEngineInfo?.('Shaka Player (DASH · warm)');
       }
 
       player.configure({
         drm: drmConfig,
+        manifest: {
+          dash: {
+            enableFastSwitching: true,
+            autoCorrectDrift: true,
+          },
+        },
         abr: {
-          defaultBandwidthEstimate: 2_000_000,
+          enabled: true,
+          defaultBandwidthEstimate: 3_500_000,
+          bandwidthUpgradeTarget: 0.85,
+          bandwidthDowngradeTarget: 0.95,
+          switchInterval: 10,
+          minBufferAheadToUpgrade: 4,
+          clearBufferSwitch: false,
         },
         streaming: {
-          bufferingGoal: 8,
-          rebufferingGoal: 1.5,
-          bufferBehind: 30,
+          bufferingGoal: isPartner ? 20 : 16,
+          rebufferingGoal: 2.0,
+          bufferBehind: 24,
           smallGapLimit: 1.5,
+          ignoreTextStreamFailures: true,
+          disableTextPrefetch: true,
+          segmentPrefetchLimit: 2,
+          stallEnabled: true,
+          stallThreshold: 1.5,
+          stallSkip: 0.5,
+          safeSeekEndOffset: 0.5,
+          liveSync: {
+            enabled: true,
+            targetLatency: isPartner ? 36 : 18,
+            targetLatencyTolerance: 1.5,
+            maxPlaybackRate: 1.005,
+            minPlaybackRate: 0.995,
+          },
           retryParameters: {
-            maxAttempts: 4,
-            baseDelay: 400,
-            backoffFactor: 1.8,
-            timeout: 12000,
+            maxAttempts: isPartner ? 2 : 4,
+            baseDelay: 350,
+            backoffFactor: 1.7,
+            timeout: isPartner ? 7000 : 12000,
           },
         },
       });
 
       const netEngine = player.getNetworkingEngine();
+      netEngine?.clearAllRequestFilters?.();
       const licenseType = shaka.net?.NetworkingEngine?.RequestType?.LICENSE ?? 2;
       netEngine?.registerRequestFilter((type, request) => {
         if (type === licenseType) {
@@ -360,9 +450,14 @@ export class DualStreamPlayer {
       });
 
       await player.load(source.url);
+      if (seq !== this.loadSeq) return;
+      if (this.preferredQuality !== 'auto') {
+        this.applyQuality(this.preferredQuality);
+      }
       this.emitShakaTracks();
       await this.safePlay();
     } catch (err) {
+      if (seq !== this.loadSeq) return;
       const msg = (err as Error).message || 'Failed to start DASH stream';
       logDiag('error', 'SHAKA', msg);
       this.cb.onStatus('error', msg);
@@ -649,10 +744,12 @@ export class DualStreamPlayer {
     };
   }
 
-  public async stop(): Promise<void> {
+  public async stop(keepWarmShaka = false): Promise<void> {
     this.clearWaitingTimer();
     this.currentSource = null;
-    setScreenSaverEnabled(true);
+    if (!keepWarmShaka) {
+      setScreenSaverEnabled(true);
+    }
 
     if (this.hls) {
       try {
@@ -664,6 +761,14 @@ export class DualStreamPlayer {
     }
 
     if (this.shaka) {
+      if (keepWarmShaka && typeof this.shaka.unload === 'function') {
+        try {
+          await this.shaka.unload(true, false, true);
+          return;
+        } catch {
+          // Fall through to full destroy if warm unload fails.
+        }
+      }
       try {
         await this.shaka.destroy();
       } catch {
