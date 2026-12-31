@@ -10,7 +10,11 @@ export function isPartnerStream(url: string): boolean {
 
 export function extractHdneaToken(url: string): string | null {
   const match = url.match(/[?&;]__hdnea__=([^&;\s]+)/i) || url.match(/[?&;/]hdnea=([^&;\s/]+)/i);
-  return match ? decodeURIComponent(match[1]) : null;
+  if (!match) return null;
+  // Preserve Akamai EdgeAuth tokens verbatim (NEVER force-encode ~, =, /, *!).
+  // Only decode if a caller previously percent-encoded the whole token.
+  const raw = match[1];
+  return /%3d|%7e/i.test(raw) ? decodeURIComponent(raw) : raw;
 }
 
 export function extractTokenExpiryEpochSec(token: string | null): number | null {
@@ -44,15 +48,20 @@ export function isJioStreamHost(url: string): boolean {
   }
 }
 
-/** Rewrite an outgoing stream/segment URL with a newer __hdnea__ token without reloading the player. */
+/**
+ * Rewrite an outgoing stream/segment URL with a newer __hdnea__ token without reloading the player.
+ * Keeps Akamai EdgeAuth delimiters (=, ~, /, *) RAW — percent-encoding them triggers HTTP 403 / Shaka 1001!
+ */
 export function replaceHdneaToken(url: string, newToken: string): string {
   if (!newToken) return url;
-  const encoded = encodeURIComponent(newToken);
+  const cleanToken = /%3d|%7e/i.test(newToken) ? decodeURIComponent(newToken) : newToken;
+  const current = extractHdneaToken(url);
+  if (current === cleanToken) return url;
   if (/[?&;]__hdnea__=/i.test(url)) {
-    return url.replace(/([?&;]__hdnea__=)[^&;\s]+/i, `$1${encoded}`);
+    return url.replace(/([?&;]__hdnea__=)[^&;\s]+/i, `$1${cleanToken}`);
   }
   if (/[?&;/]hdnea=/i.test(url)) {
-    return url.replace(/([?&;/]hdnea=)[^&;\s/]+/i, `$1${encoded}`);
+    return url.replace(/([?&;/]hdnea=)[^&;\s/]+/i, `$1${cleanToken}`);
   }
   return url;
 }

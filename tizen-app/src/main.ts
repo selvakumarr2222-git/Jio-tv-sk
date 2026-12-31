@@ -66,6 +66,13 @@ import {
   type TextScale,
 } from './platform/storage';
 import {
+  applyBackupPayload,
+  buildBackupPayload,
+  downloadBackupFile,
+  parseBackupText,
+  serializeBackupJson,
+} from './platform/backup';
+import {
   exitTizenApp,
   getTizenDiagnostics,
   isEditableElement,
@@ -97,6 +104,8 @@ const state = {
   manageQuery: '',
   manageShowHiddenOnly: false,
   manageRespectLangFilter: true,
+  backupText: '',
+  backupError: '',
   epgWindowStartMs: getDefaultEpgWindowStart(),
   guideChannelLimit: 40,
   selectedEpgProg: null as EpgProgram | null,
@@ -1417,7 +1426,7 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.7.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.8.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -1716,6 +1725,25 @@ function renderSettingsTab(): string {
         </section>
 
         <section class="settings-card" style="grid-column: 1 / -1">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+            <h3 style="margin:0">Backup & Restore</h3>
+            <span class="setting-hint">Saves settings, theme, text size, language filter, favourites, removed channels, IPTV/addon URLs & offline list</span>
+          </div>
+          <div class="pill-group">
+            <button id="btn-backup-export-file" class="btn-primary" data-focusable="true">Export JSON File</button>
+            <button id="btn-backup-show" class="btn-secondary" data-focusable="true">Generate Backup Text</button>
+            <button id="btn-backup-copy" class="btn-secondary" data-focusable="true">Copy Backup</button>
+            <button id="btn-backup-import-file" class="btn-secondary" data-focusable="true">Import JSON File</button>
+            <button id="btn-backup-restore-text" class="opt-pill is-selected" data-focusable="true">Restore from Text</button>
+            <input id="input-backup-file" type="file" accept=".json,application/json" style="display:none" />
+          </div>
+          <textarea id="input-backup-text" class="backup-textarea" readonly data-tv-input="true"
+                    placeholder="Click 'Generate Backup Text' to view your backup, or press OK here to paste a JTV backup JSON / JTV1: code…"
+                    data-focusable="true">${escapeHtml(state.backupText)}</textarea>
+          ${state.backupError ? `<div class="iptv-source-error">${escapeHtml(state.backupError)}</div>` : ''}
+        </section>
+
+        <section class="settings-card" style="grid-column: 1 / -1">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem">
             <h3 style="margin:0">Samsung Tizen TV Diagnostics</h3>
             <div class="pill-group">
@@ -1954,17 +1982,21 @@ function wireShellEvents(): void {
   });
 
   // Settings
-  shell.querySelectorAll<HTMLInputElement>('input[data-tv-input="true"]').forEach((inp) => {
-    inp.addEventListener('click', () => {
-      if (inp.hasAttribute('readonly')) {
-        inp.removeAttribute('readonly');
-        inp.focus();
-      }
+  shell
+    .querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+      'input[data-tv-input="true"], textarea[data-tv-input="true"]',
+    )
+    .forEach((inp) => {
+      inp.addEventListener('click', () => {
+        if (inp.hasAttribute('readonly')) {
+          inp.removeAttribute('readonly');
+          inp.focus();
+        }
+      });
+      inp.addEventListener('blur', () => {
+        inp.setAttribute('readonly', 'true');
+      });
     });
-    inp.addEventListener('blur', () => {
-      inp.setAttribute('readonly', 'true');
-    });
-  });
 
   shell.querySelectorAll<HTMLElement>('[data-setting-textscale]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2255,6 +2287,136 @@ function wireShellEvents(): void {
     state.tab = 'live';
     lastFocusedChannelId = null;
     renderApp(true);
+  });
+
+  const restoreFromBackupRaw = async (raw: string): Promise<void> => {
+    try {
+      const payload = parseBackupText(raw);
+      const summary = applyBackupPayload(payload);
+      state.settings = loadSettings();
+      state.favorites = loadFavorites();
+      state.hiddenIds = loadHiddenChannels();
+      state.iptvSources = loadIptvSources<IptvSource>();
+      state.deadIptvUrls = loadDeadIptvUrls();
+      state.preferredAudioLang = loadPreferredAudioLang();
+      state.learnedAudioLangs = loadLearnedAudioLanguages();
+      state.recents = loadRecents();
+      state.lastChannelId = loadLastChannelId();
+      state.backupError = '';
+      applyTextScale(state.settings.textScale);
+      applyTheme(state.settings.theme);
+      playerInstance?.setPreferredQuality(state.settings.quality);
+      rebuildChannelsList();
+      renderApp(false);
+      showToast(
+        `Restored settings, ${summary.iptvCount} IPTV, ${summary.favoritesCount} favs, ${summary.hiddenCount} removed`,
+        3600,
+      );
+      logDiag(
+        'info',
+        'BACKUP',
+        `Restored backup (${summary.iptvCount} IPTV sources, ${summary.favoritesCount} favs, ${summary.hiddenCount} removed, ${summary.deadUrlsCount} offline).`,
+      );
+      // Quietly re-sync enabled IPTV playlists so restored URLs populate Live TV automatically.
+      const toSync = state.iptvSources.filter((s) => s.enabled);
+      if (toSync.length > 0 && !state.demoMode) {
+        void (async () => {
+          for (const s of toSync) {
+            await syncIptvSource(s.id, true);
+          }
+          if (!state.playerOpen && (state.tab === 'live' || state.tab === 'settings')) {
+            renderApp(false);
+          }
+        })();
+      }
+    } catch (err) {
+      state.backupError = (err as Error).message || 'Could not restore backup.';
+      renderApp(false);
+      showToast(state.backupError, 3200);
+    }
+  };
+
+  const backupTextarea = document.getElementById('input-backup-text') as HTMLTextAreaElement | null;
+  backupTextarea?.addEventListener('input', () => {
+    state.backupText = backupTextarea.value;
+    state.backupError = '';
+  });
+
+  document.getElementById('btn-backup-export-file')?.addEventListener('click', () => {
+    const json = serializeBackupJson(buildBackupPayload());
+    state.backupText = json;
+    state.backupError = '';
+    try {
+      const filename = downloadBackupFile(json);
+      showToast(`Saved ${filename}`);
+    } catch {
+      showToast('Backup generated below — press Copy Backup');
+    }
+    renderApp(false);
+  });
+
+  document.getElementById('btn-backup-show')?.addEventListener('click', () => {
+    state.backupText = serializeBackupJson(buildBackupPayload());
+    state.backupError = '';
+    showToast('Backup text generated below');
+    renderApp(false);
+  });
+
+  document.getElementById('btn-backup-copy')?.addEventListener('click', async () => {
+    const text = state.backupText.trim() || serializeBackupJson(buildBackupPayload());
+    state.backupText = text;
+    state.backupError = '';
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      // Fallback below
+    }
+    if (!copied) {
+      renderApp(false);
+      const ta = document.getElementById('input-backup-text') as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.removeAttribute('readonly');
+        ta.select();
+        try {
+          copied = document.execCommand('copy');
+        } catch {
+          copied = false;
+        }
+        ta.setAttribute('readonly', 'true');
+      }
+    } else {
+      renderApp(false);
+    }
+    showToast(copied ? 'Backup copied to clipboard' : 'Backup ready below — copy manually');
+  });
+
+  const backupFileInput = document.getElementById('input-backup-file') as HTMLInputElement | null;
+  document.getElementById('btn-backup-import-file')?.addEventListener('click', () => {
+    backupFileInput?.click();
+  });
+  backupFileInput?.addEventListener('change', async () => {
+    const file = backupFileInput.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      state.backupText = text;
+      await restoreFromBackupRaw(text);
+    } catch (err) {
+      state.backupError = (err as Error).message || 'Could not read backup file.';
+      renderApp(false);
+    } finally {
+      backupFileInput.value = '';
+    }
+  });
+
+  document.getElementById('btn-backup-restore-text')?.addEventListener('click', async () => {
+    const raw = (document.getElementById('input-backup-text') as HTMLTextAreaElement | null)?.value ?? state.backupText;
+    state.backupText = raw;
+    await restoreFromBackupRaw(raw);
   });
 
   document.getElementById('btn-reprobe-tv')?.addEventListener('click', async () => {
@@ -3116,7 +3278,9 @@ function bindGlobalKeys(): void {
   document.addEventListener('keydown', (e) => {
     const { action, digit } = mapKeyEvent(e);
     const active = document.activeElement;
-    const isTvInput = active instanceof HTMLInputElement && active.dataset.tvInput === 'true';
+    const isTvInput =
+      (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+      active.dataset.tvInput === 'true';
     const isLockedInput = isTvInput && active.hasAttribute('readonly');
     const editing = isEditableElement(active) && !isLockedInput;
 
@@ -3339,8 +3503,12 @@ function bindGlobalKeys(): void {
       return;
     }
 
-    // Unlock a readonly TV text input ONLY when the user explicitly presses OK.
-    if (action === 'ok' && isLockedInput && active instanceof HTMLInputElement) {
+    // Unlock a readonly TV text input/textarea ONLY when the user explicitly presses OK.
+    if (
+      action === 'ok' &&
+      isLockedInput &&
+      (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)
+    ) {
       e.preventDefault();
       active.removeAttribute('readonly');
       active.focus();

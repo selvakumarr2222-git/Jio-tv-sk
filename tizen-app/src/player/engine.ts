@@ -501,10 +501,11 @@ export class DualStreamPlayer {
             return;
           }
           const isGone = httpStatus === 404 || httpStatus === 410;
-          if (this.cb.onFatalPlaybackError?.(this.currentSource.channelId, `DASH ${code ?? '?'}: ${msg}`, isGone)) {
+          const fullMsg = `DASH error (code ${code ?? '?'}${httpStatus >= 100 ? ` · HTTP ${httpStatus}` : ''}): ${msg}`;
+          if (this.cb.onFatalPlaybackError?.(this.currentSource.channelId, fullMsg, isGone)) {
             return;
           }
-          this.cb.onStatus('error', `DASH error (code ${code ?? '?'}): ${msg}`);
+          this.cb.onStatus('error', fullMsg);
         });
       } else {
         isWarmReuse = true;
@@ -578,7 +579,7 @@ export class DualStreamPlayer {
       const licenseType = shaka.net?.NetworkingEngine?.RequestType?.LICENSE ?? 2;
       netEngine?.registerRequestFilter((type, request) => {
         const tok = this.latestHdneaToken;
-        if (tok && Array.isArray(request.uris)) {
+        if (tok && type !== licenseType && Array.isArray(request.uris)) {
           request.uris = request.uris.map((u) => (isJioStreamHost(u) ? replaceHdneaToken(u, tok) : u));
         }
         if (type === licenseType) {
@@ -598,9 +599,21 @@ export class DualStreamPlayer {
       await this.safePlay();
     } catch (err) {
       if (seq !== this.loadSeq) return;
-      const msg = (err as Error).message || 'Failed to start DASH stream';
+      const shakaErr = err as { code?: number; data?: unknown[]; message?: string };
+      const code = shakaErr?.code;
+      const httpStatus = Array.isArray(shakaErr?.data) ? Number(shakaErr.data[1]) : 0;
+      const baseMsg = shakaErr?.message || (err as Error).message || 'Failed to start DASH stream';
+      const msg =
+        httpStatus >= 100 && !baseMsg.includes(`HTTP ${httpStatus}`)
+          ? `${baseMsg} (HTTP ${httpStatus})`
+          : baseMsg;
       logDiag('error', 'SHAKA', msg);
-      if (this.cb.onFatalPlaybackError?.(source.channelId, msg, /404|410/.test(msg))) {
+      if (code === 1001 && (httpStatus === 403 || httpStatus === 410)) {
+        if (this.cb.onTokenExpired?.(source.channelId, `Shaka 1001 / HTTP ${httpStatus}`)) {
+          return;
+        }
+      }
+      if (this.cb.onFatalPlaybackError?.(source.channelId, msg, httpStatus === 404 || httpStatus === 410 || /404|410/.test(msg))) {
         return;
       }
       this.cb.onStatus('error', msg);

@@ -26,7 +26,8 @@ Designed specifically as a **Phase 1 pure-web `.wgt`** targeting **2026 Samsung 
   - **Tap-to-Edit Remote Inputs**: text boxes stay `readonly` during D-pad navigation so the Samsung TV keyboard only opens when you press **OK**.
   - **Default Free Tamil IPTV & Offline Cleanup** (`Settings → IPTV Playlists & Live TV Addons`): preloaded with free public Tamil channels via `iptv-org` (Mei Alai TV, Oli TV, DD Tamil HD, Kalaignar TV, Polimer News & more), auto-removes dead/offline channels on playback failure, plus a one-click **Clean Offline** check.
   - **Direct Channel Number Entry**: press `0–9` from either **Live TV** or fullscreen playback to jump directly to a channel number (press `OK` to tune immediately).
-  - **Seamless Mid-Stream Playback**: proactive in-flight `__hdnea__` token rewriting (`hls.js` custom loader + Shaka request filter) before expiry, stall watchdog, soft `startLoad()`/`swapAudioCodec()` recovery, and progressive reconnect backoff adapted from `F-e-n-y-x/JioTV-AndroidTV-` (Apache 2.0).
+  - **Seamless Mid-Stream Playback**: proactive raw in-flight `__hdnea__` token rewriting (`hls.js` custom loader + Shaka request filter) before expiry, stall watchdog, soft `startLoad()`/`swapAudioCodec()` recovery, and progressive reconnect backoff adapted from `F-e-n-y-x/JioTV-AndroidTV-` (Apache 2.0).
+  - **Backup & Restore** (`Settings → Backup & Restore`): export/import `.json` backup files or copy/paste backup text (`JSON` or compact `JTV1:` code) covering settings, theme, text size, language filter, favourites, removed channels, custom IPTV/addon URLs, and offline list.
 - **On-TV Diagnostics** (`Settings → Samsung Tizen TV Diagnostics`): Displays detected model, Tizen version, `webapis`/`AVPlay` availability, Widevine EME support, and live XHR / HLS / Shaka error logs.
 
 ## Build & Package `.wgt`
@@ -36,7 +37,7 @@ npm install
 npm run package
 ```
 
-Output: `out/JTV-Tizen-0.7.0-unsigned.wgt` (plus SHA-256 hash).
+Output: `out/JTV-Tizen-0.8.0-unsigned.wgt` (plus SHA-256 hash).
 
 For local browser preview:
 ```bash
@@ -46,7 +47,7 @@ npm run dev
 ## Install on a 2026 Samsung TV (Tizen 10)
 1. On the TV, press **Home → Apps**, scroll down to **App Settings**, then type **`12345`** on the remote.
 2. Turn **Developer Mode ON**, enter the IP address of your phone or PC, then power-cycle the TV (hold Power ~2 seconds).
-3. Sideload `out/JTV-Tizen-0.7.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
+3. Sideload `out/JTV-Tizen-0.8.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
    ```bash
    TIZEN_PROFILE=<your-profile> npm run package
    ```
