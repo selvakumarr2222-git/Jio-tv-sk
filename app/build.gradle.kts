@@ -10,16 +10,32 @@ android {
     namespace = "com.omnijtv.app"
     compileSdk = 35
 
+    val ciBuildNumber = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
+    val computedVersionCode = 100 + ciBuildNumber
+    val computedVersionName = if (ciBuildNumber > 0) "1.1.$ciBuildNumber" else "1.1.0"
+
     defaultConfig {
         applicationId = "com.omnijtv.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = computedVersionCode
+        versionName = computedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val stableKeystore = file("omni-debug.keystore")
+            if (stableKeystore.exists()) {
+                storeFile = stableKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
@@ -34,6 +50,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

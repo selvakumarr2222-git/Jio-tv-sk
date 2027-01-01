@@ -75,11 +75,14 @@ class OmniPlayerManager(private val context: Context) {
 
     private var trackSelector: DefaultTrackSelector? = null
     private var exoPlayer: ExoPlayer? = null
+    private val _activePlayerFlow = MutableStateFlow<ExoPlayer?>(null)
+    val activePlayerFlow: StateFlow<ExoPlayer?> = _activePlayerFlow.asStateFlow()
     private var currentPreferences: UserPreferences = UserPreferences()
     private var currentChannel: Channel? = null
     private var retryJob: Job? = null
+    private var transitionJob: Job? = null
     private var useWidevineL3Fallback = false
-    private var deviceNeedsL3Fallback = false
+    private var l1RebuildAttempted = false
     private var useHlsFallback = false
     private var skipForcedMimeFallback = false
     private var forceSoftwareVideoFallback = false
@@ -87,6 +90,15 @@ class OmniPlayerManager(private val context: Context) {
     private var isOffline = false
     private var behindLiveRecoveries = 0
     private var lastBehindLiveAtMs = 0L
+    private val isLowRamOrAmlogic: Boolean by lazy {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val mem = android.app.ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mem)
+        val lowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..2_200_000_000L)
+        val hw = android.os.Build.HARDWARE.orEmpty().lowercase()
+        val board = android.os.Build.BOARD.orEmpty().lowercase()
+        lowRam || hw.contains("amlogic") || board.contains("amlogic") || hw.contains("meson")
+    }
     @Volatile
     private var activeStreamHeaders: Map<String, String> = emptyMap()
     val audioEnhancer = AudioEnhancerManager()
@@ -97,6 +109,7 @@ class OmniPlayerManager(private val context: Context) {
         onConnectionLost = {
             isOffline = true
             retryJob?.cancel()
+            transitionJob?.cancel()
             if (currentChannel != null) {
                 _playbackState.update {
                     it.copy(
@@ -126,7 +139,10 @@ class OmniPlayerManager(private val context: Context) {
             return existing
         }
         currentPreferences = preferences
-        return buildPlayer(preferences).also { exoPlayer = it }
+        return buildPlayer(preferences).also {
+            exoPlayer = it
+            _activePlayerFlow.value = it
+        }
     }
 
     private fun buildPlayer(preferences: UserPreferences): ExoPlayer {
@@ -141,6 +157,7 @@ class OmniPlayerManager(private val context: Context) {
             val baseParams = buildUponParameters()
                 // Kill mid-program decoder re-init glitches/black flashes on MediaTek/Amlogic TVs (e.g. Mi TV)
                 .setAllowVideoNonSeamlessAdaptiveness(false)
+                .setAllowVideoMixedMimeTypeAdaptiveness(false)
                 .build()
             setParameters(
                 PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
@@ -244,8 +261,7 @@ class OmniPlayerManager(private val context: Context) {
                             setKeyRequestProperty(k, v)
                         }
                     }
-                    val forceL3 = (useWidevineL3Fallback || deviceNeedsL3Fallback) &&
-                        drmConfig.scheme == C.WIDEVINE_UUID
+                    val forceL3 = useWidevineL3Fallback && drmConfig.scheme == C.WIDEVINE_UUID
                     DefaultDrmSessionManager.Builder()
                         .setUuidAndExoMediaDrmProvider(drmConfig.scheme) { uuid ->
                             val drm = FrameworkMediaDrm.newInstance(uuid)
@@ -277,18 +293,24 @@ class OmniPlayerManager(private val context: Context) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val mem = android.app.ActivityManager.MemoryInfo()
         am?.getMemoryInfo(mem)
-        val isLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..2_200_000_000L)
-        // Cap target buffer bytes on low-RAM TVs so HD/4K buffering never triggers GC pauses/stutters.
-        val maxBufferBytes = if (isLowRam) 24 * 1024 * 1024 else 48 * 1024 * 1024
+        val isUltraLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..1_600_000_000L)
+        val isLowRam = isUltraLowRam || (mem.totalMem in 1L..2_200_000_000L)
+        // Tighter memory & back-buffer caps on 1-2 GB TVs eliminate GC pauses during channel switching
+        val maxBufferBytes = when {
+            isUltraLowRam -> 16 * 1024 * 1024
+            isLowRam -> 24 * 1024 * 1024
+            else -> 48 * 1024 * 1024
+        }
+        val backBufferMs = if (isUltraLowRam) 4_000 else 8_000
+        val effectiveMaxBufferMs = if (isUltraLowRam) profile.maxBufferMs.coerceAtMost(20_000) else profile.maxBufferMs
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                profile.minBufferMs,
-                profile.maxBufferMs,
+                profile.minBufferMs.coerceAtMost(effectiveMaxBufferMs),
+                effectiveMaxBufferMs,
                 profile.playbackStartMs,
                 profile.rebufferMs
             )
-            // Keep only 8s of played frames to reduce heap/GC pressure on low-RAM TVs
-            .setBackBuffer(8_000, true)
+            .setBackBuffer(backBufferMs, true)
             .setTargetBufferBytes(maxBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
@@ -302,6 +324,7 @@ class OmniPlayerManager(private val context: Context) {
             (preferences.audioPriorityOrder != prev.audioPriorityOrder)
         val audioFxChanged = (preferences.voiceEnhancementEnabled != prev.voiceEnhancementEnabled) ||
             (preferences.volumeLevellingEnabled != prev.volumeLevellingEnabled)
+        val hlsPrefChanged = preferences.preferHlsForJioTv != prev.preferHlsForJioTv
 
         currentPreferences = preferences
         val player = exoPlayer ?: return
@@ -311,9 +334,15 @@ class OmniPlayerManager(private val context: Context) {
             releasePlayerOnly()
             val rebuilt = buildPlayer(preferences)
             exoPlayer = rebuilt
+            _activePlayerFlow.value = rebuilt
             if (channelToResume != null) {
                 playChannel(channelToResume, preferences)
             }
+            return
+        }
+
+        if (hlsPrefChanged && currentChannel != null) {
+            playChannel(currentChannel!!, preferences)
             return
         }
 
@@ -334,23 +363,30 @@ class OmniPlayerManager(private val context: Context) {
     }
 
     fun schedulePreload(activeChannel: Channel, neighbors: List<Channel>, enabled: Boolean) {
-        preloader.scheduleNeighbors(activeChannel, neighbors, enabled)
+        preloader.scheduleNeighbors(activeChannel, neighbors, enabled, isLowRam = isLowRamOrAmlogic)
     }
 
     fun playChannel(channel: Channel, preferences: UserPreferences) {
         currentPreferences = preferences
         currentChannel = channel
-        useWidevineL3Fallback = deviceNeedsL3Fallback
-        useHlsFallback = false
+        useWidevineL3Fallback = false
+        l1RebuildAttempted = false
+        // If user enabled "Prefer HLS (HD, no DRM)" and this JioTV MPD channel has an HLS stream,
+        // play crisp non-DRM HLS directly to eliminate Widevine/L3 errors and zap faster!
+        val hasHlsAlt = buildHlsFallbackUrl(channel.streamUrl) != null
+        useHlsFallback = preferences.preferHlsForJioTv && hasHlsAlt
         skipForcedMimeFallback = false
         forceSoftwareVideoFallback = false
         behindLiveRecoveries = 0
         lastBehindLiveAtMs = 0L
         retryJob?.cancel()
+        transitionJob?.cancel()
 
-        val nextIsDrm = channel.drmLicenseUrl.isNotBlank() ||
-            channel.mimeType == MimeTypes.APPLICATION_MPD ||
-            channel.streamUrl.contains("/live/mpd/", ignoreCase = true)
+        val nextIsDrm = !useHlsFallback && (
+            channel.drmLicenseUrl.isNotBlank() ||
+                channel.mimeType == MimeTypes.APPLICATION_MPD ||
+                channel.streamUrl.contains("/live/mpd/", ignoreCase = true)
+            )
         val isDrmTransition = lastChannelWasDrm != nextIsDrm
         lastChannelWasDrm = nextIsDrm
 
@@ -371,15 +407,6 @@ class OmniPlayerManager(private val context: Context) {
             )
         }
 
-        // On Amlogic/MediaTek TVs (e.g. Mi TV), switching between non-DRM IPTV and Widevine DRM
-        // without stopping first leaves the previous clear/secure hardware codec slot occupied,
-        // causing `OMX.amlogic.avc.decoder.awesome.secure` DECODER_INIT_FAILED!
-        if (isDrmTransition) {
-            OmniDiagnosticsLogger.log("PLAYER", "DRM transition (nextDrm=$nextIsDrm) -> stopping previous codec cleanly")
-            player.stop()
-            player.clearMediaItems()
-        }
-
         // Reset to global quality + audio priority on channel change
         player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
             base = player.trackSelectionParameters.buildUpon()
@@ -390,15 +417,36 @@ class OmniPlayerManager(private val context: Context) {
             audioPriorityOrder = preferences.audioPriorityOrder
         )
 
-        val mediaItem = buildMediaItem(channel)
-        OmniDiagnosticsLogger.log(
-            "PLAYER",
-            "Tune #${channel.channelNumber} ${channel.name} (drm=$nextIsDrm, l3=$useWidevineL3Fallback, mime=${mediaItem.localConfiguration?.mimeType ?: "auto"})"
-        )
+        val prepareAndPlay: (ExoPlayer) -> Unit = { p ->
+            val mediaItem = buildMediaItem(channel)
+            OmniDiagnosticsLogger.log(
+                "PLAYER",
+                "Tune #${channel.channelNumber} ${channel.name} (drm=$nextIsDrm, hlsPref=$useHlsFallback, l3=$useWidevineL3Fallback, mime=${mediaItem.localConfiguration?.mimeType ?: "auto"})"
+            )
+            p.setMediaItem(mediaItem)
+            p.prepare()
+            p.playWhenReady = true
+        }
 
-        player.setMediaItem(mediaItem)
-        player.prepare()
-        player.playWhenReady = true
+        // On Amlogic/low-RAM TVs (e.g. Mi TV), switching between non-DRM IPTV and Widevine L1 DRM
+        // on the SAME frame crashes `OMX.amlogic.avc.decoder.awesome.secure`. Stopping cleanly and
+        // giving the HAL 220 ms to release the previous decoder lets Widevine L1 succeed at FULL HD!
+        if (isDrmTransition) {
+            OmniDiagnosticsLogger.log("PLAYER", "DRM transition (nextDrm=$nextIsDrm) -> releasing previous codec")
+            player.stop()
+            player.clearMediaItems()
+            if (isLowRamOrAmlogic) {
+                transitionJob = scope.launch {
+                    delay(220L)
+                    val livePlayer = exoPlayer ?: return@launch
+                    if (currentChannel?.id != channel.id) return@launch
+                    prepareAndPlay(livePlayer)
+                }
+                return
+            }
+        }
+
+        prepareAndPlay(player)
     }
 
     private fun buildMediaItem(channel: Channel): MediaItem {
@@ -564,6 +612,7 @@ class OmniPlayerManager(private val context: Context) {
 
     fun stopPlayback() {
         retryJob?.cancel()
+        transitionJob?.cancel()
         currentChannel = null
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
@@ -571,6 +620,7 @@ class OmniPlayerManager(private val context: Context) {
 
     fun release() {
         retryJob?.cancel()
+        transitionJob?.cancel()
         preloader.clear()
         internetWatch.stop()
         currentChannel = null
@@ -582,6 +632,7 @@ class OmniPlayerManager(private val context: Context) {
         exoPlayer?.removeListener(playerListener)
         exoPlayer?.release()
         exoPlayer = null
+        _activePlayerFlow.value = null
         trackSelector = null
     }
 
@@ -784,22 +835,30 @@ class OmniPlayerManager(private val context: Context) {
 
             var rebuildPlayerBeforeRetry = false
 
-            // Smart recovery for Amlogic/Mi TV secure decoder failures, DRM, parsing mismatches, and JioTV fallback:
+            // Quality-preserving recovery order (never jump straight to blurry Widevine L3 SD!):
+            // 1. Widevine L1 clean ExoPlayer rebuild (fixes Amlogic busy `.secure` slot at FULL 1080p HD!)
+            // 2. Non-DRM HD HLS fallback (`/live/<id>.m3u8` — crisp 720p/1080p without Widevine L3 SD cap!)
+            // 3. Widevine L3 non-secure decoder (LAST RESORT only if both L1 rebuild and HLS fail)
+            // 4. Software/compatibility decoder fallback
             val recoveryNote = when {
-                channel != null && isMpdChannel && (isSecureDecoderError || isDecoderInitError || isDrmError) &&
-                    !useWidevineL3Fallback -> {
-                    // Use non-secure Widevine L3 decoder & rebuild ExoPlayer so Amlogic frees the stuck codec slot!
-                    useWidevineL3Fallback = true
-                    deviceNeedsL3Fallback = true
+                channel != null && isMpdChannel && (isSecureDecoderError || isDecoderInitError) &&
+                    !l1RebuildAttempted && !useHlsFallback && !useWidevineL3Fallback -> {
+                    l1RebuildAttempted = true
                     rebuildPlayerBeforeRetry = true
-                    "Switching to Widevine L3 decoder..."
+                    "Resetting HD decoder (Widevine L1)..."
                 }
                 channel != null && isMpdChannel && !useHlsFallback &&
                     (isHttpServerFailure || isDrmError || isDecoderInitError || attempt >= 2) &&
                     buildHlsFallbackUrl(channel.streamUrl) != null -> {
                     useHlsFallback = true
                     rebuildPlayerBeforeRetry = isDecoderInitError
-                    "Trying HLS fallback..."
+                    "Switching to HD HLS stream..."
+                }
+                channel != null && isMpdChannel && (isSecureDecoderError || isDecoderInitError || isDrmError) &&
+                    !useWidevineL3Fallback -> {
+                    useWidevineL3Fallback = true
+                    rebuildPlayerBeforeRetry = true
+                    "Trying backup SD mode (L3) — try 'Prefer HLS' in Settings for HD..."
                 }
                 channel != null && isDecoderInitError && !forceSoftwareVideoFallback -> {
                     forceSoftwareVideoFallback = true
@@ -824,7 +883,7 @@ class OmniPlayerManager(private val context: Context) {
                 retryJob?.cancel()
                 retryJob = scope.launch {
                     val isInstantFallback = rebuildPlayerBeforeRetry ||
-                        (attempt == 1 && (useHlsFallback || useWidevineL3Fallback || skipForcedMimeFallback))
+                        (attempt == 1 && (useHlsFallback || l1RebuildAttempted || skipForcedMimeFallback))
                     val backoffMs = if (isInstantFallback) {
                         350L
                     } else {
@@ -833,9 +892,12 @@ class OmniPlayerManager(private val context: Context) {
                     delay(backoffMs)
                     val ch = currentChannel ?: return@launch
                     val activePlayer = if (rebuildPlayerBeforeRetry) {
-                        OmniDiagnosticsLogger.log("PLAYER", "Rebuilding ExoPlayer cleanly to free stuck hardware decoder")
+                        OmniDiagnosticsLogger.log("PLAYER", "Rebuilding ExoPlayer cleanly (l1Retry=$l1RebuildAttempted, hls=$useHlsFallback, l3=$useWidevineL3Fallback)")
                         releasePlayerOnly()
-                        buildPlayer(currentPreferences).also { exoPlayer = it }
+                        buildPlayer(currentPreferences).also {
+                            exoPlayer = it
+                            _activePlayerFlow.value = it
+                        }
                     } else {
                         exoPlayer ?: return@launch
                     }

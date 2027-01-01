@@ -431,9 +431,11 @@ class MainViewModel(
                         alternateSources = sources
                     )
                 }
-            }.collect { updated ->
-                _activeChannelWithEpg.value = updated
             }
+                .flowOn(Dispatchers.Default)
+                .collect { updated ->
+                    _activeChannelWithEpg.value = updated
+                }
         }
     }
 
@@ -540,7 +542,7 @@ class MainViewModel(
             pendingEpgPrograms.addAll(programs)
             if (pendingEpgFlushJob?.isActive != true) {
                 pendingEpgFlushJob = viewModelScope.launch {
-                    delay(500L)
+                    delay(1_200L)
                     val batch = pendingEpgMutex.withLock {
                         val copy = pendingEpgPrograms.toList()
                         pendingEpgPrograms.clear()
@@ -748,6 +750,12 @@ class MainViewModel(
         if (!enabled) playerManager.preloader.clear()
         viewModelScope.launch {
             preferencesRepository.setFastChannelSwitchingEnabled(enabled)
+        }
+    }
+
+    fun setPreferHlsForJioTv(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setPreferHlsForJioTv(enabled)
         }
     }
 

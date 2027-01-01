@@ -48,7 +48,8 @@ class ChannelPreloader {
     fun scheduleNeighbors(
         activeChannel: Channel,
         neighbors: List<Channel>,
-        isEnabled: Boolean
+        isEnabled: Boolean,
+        isLowRam: Boolean = false
     ) {
         enabled = isEnabled
         preloadJob?.cancel()
@@ -59,13 +60,13 @@ class ChannelPreloader {
             .filter { it.id != activeChannel.id }
             .filter { canSafelyPreload(it.streamUrl) }
             .distinctBy { it.streamUrl }
-            .take(2)
+            .take(if (isLowRam) 1 else 2)
             .toList()
         if (targets.isEmpty()) return
 
         preloadJob = scope.launch {
-            // Wait until the user settles on the current channel before spending bandwidth
-            delay(SETTLE_DELAY_MS)
+            // Wait briefly until user settles on current channel before warming neighbors
+            delay(if (isLowRam) LOW_RAM_SETTLE_DELAY_MS else SETTLE_DELAY_MS)
             evictExpired()
             for (ch in targets) {
                 if (isManifestFresh(ch.streamUrl)) continue
@@ -237,7 +238,8 @@ class ChannelPreloader {
     }
 
     companion object {
-        private const val SETTLE_DELAY_MS = 1_200L
+        private const val SETTLE_DELAY_MS = 700L
+        private const val LOW_RAM_SETTLE_DELAY_MS = 900L
         private const val REDIRECT_TTL_MS = 25_000L
         private const val MANIFEST_TTL_MS = 6_000L
         private const val MAX_REDIRECTS = 5

@@ -53,7 +53,8 @@ data class SettingsBackupPayload(
     val deadIptvChannelIds: List<String> = emptyList(),
     val fastChannelSwitchingEnabled: Boolean = true,
     val captureLogsEnabled: Boolean = true,
-    val preferredChannelSources: Map<String, String> = emptyMap()
+    val preferredChannelSources: Map<String, String> = emptyMap(),
+    val preferHlsForJioTv: Boolean = false
 )
 
 object SettingsBackupManager {
@@ -98,7 +99,8 @@ object SettingsBackupManager {
             deadIptvChannelIds = prefs.deadIptvChannelIds.toList(),
             fastChannelSwitchingEnabled = prefs.fastChannelSwitchingEnabled,
             captureLogsEnabled = prefs.captureLogsEnabled,
-            preferredChannelSources = prefs.preferredChannelSources
+            preferredChannelSources = prefs.preferredChannelSources,
+            preferHlsForJioTv = prefs.preferHlsForJioTv
         )
         return json.encodeToString(SettingsBackupPayload.serializer(), payload)
     }

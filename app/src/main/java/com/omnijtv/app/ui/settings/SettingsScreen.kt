@@ -150,6 +150,7 @@ fun SettingsScreen(
     onRecheckDisabledIptv: () -> Unit = {},
     onEnableDeadIptvChannel: (String) -> Unit = {},
     onSetFastChannelSwitchingEnabled: (Boolean) -> Unit = {},
+    onSetPreferHlsForJioTv: (Boolean) -> Unit = {},
     onSetCaptureLogsEnabled: (Boolean) -> Unit = {},
     onClearLogs: () -> Unit = {},
     onBuildLogsReport: () -> String = { "No logs available." },
@@ -639,6 +640,16 @@ fun SettingsScreen(
                     )
                     Text(
                         text = "While resting on a channel, gets neighboring channels ready so they open in about half the time.",
+                        color = OmniColors.TextMuted,
+                        fontSize = scaledSp(11.5f)
+                    )
+                    CompactToggleRow(
+                        title = "Prefer HLS (HD, no DRM)",
+                        checked = preferences.preferHlsForJioTv,
+                        onCheckedChange = onSetPreferHlsForJioTv
+                    )
+                    Text(
+                        text = "Plays JioTV HD streams without Widevine DRM — fixes blurry L3 quality and decoder errors on older TVs.",
                         color = OmniColors.TextMuted,
                         fontSize = scaledSp(11.5f)
                     )

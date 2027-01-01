@@ -66,6 +66,7 @@ class PreferencesRepository(private val context: Context) {
         val FAST_CHANNEL_SWITCHING = booleanPreferencesKey("fast_channel_switching")
         val CAPTURE_LOGS = booleanPreferencesKey("capture_logs")
         val PREFERRED_CHANNEL_SOURCES = stringPreferencesKey("preferred_channel_sources")
+        val PREFER_HLS_FOR_JIOTV = booleanPreferencesKey("prefer_hls_for_jiotv")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -176,7 +177,8 @@ class PreferencesRepository(private val context: Context) {
                     }
                 }
                 ?.toMap()
-                ?: emptyMap()
+                ?: emptyMap(),
+            preferHlsForJioTv = prefs[Keys.PREFER_HLS_FOR_JIOTV] ?: false
         )
     }
 
@@ -288,6 +290,9 @@ class PreferencesRepository(private val context: Context) {
             .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
             .joinToString("\n") { (k, v) -> "$k=$v" }
     }
+    suspend fun setPreferHlsForJioTv(enabled: Boolean) = update {
+        it[Keys.PREFER_HLS_FOR_JIOTV] = enabled
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
@@ -345,6 +350,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PREFERRED_CHANNEL_SOURCES] = payload.preferredChannelSources.entries
                 .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
                 .joinToString("\n") { (k, v) -> "$k=$v" }
+            prefs[Keys.PREFER_HLS_FOR_JIOTV] = payload.preferHlsForJioTv
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

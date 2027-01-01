@@ -20,7 +20,8 @@ class SettingsBackupManagerTest {
             includeIptvOrgTamil = true,
             fastChannelSwitchingEnabled = false,
             captureLogsEnabled = true,
-            preferredChannelSources = mapOf("kalaignar tv" to "iptvorg_KalaignarTV.in@SD")
+            preferredChannelSources = mapOf("kalaignar tv" to "iptvorg_KalaignarTV.in@SD"),
+            preferHlsForJioTv = true
         )
         val exported = "\uFEFF" + SettingsBackupManager.exportToJson(prefs)
         val parsed = SettingsBackupManager.parseBackupJson(exported)
@@ -32,6 +33,7 @@ class SettingsBackupManagerTest {
         assertEquals(false, payload.fastChannelSwitchingEnabled)
         assertEquals(true, payload.captureLogsEnabled)
         assertEquals(prefs.preferredChannelSources, payload.preferredChannelSources)
+        assertEquals(true, payload.preferHlsForJioTv)
     }
 
     @Test

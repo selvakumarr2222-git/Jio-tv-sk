@@ -439,6 +439,10 @@ fun CrossLanguageBadge(
     }
 }
 
+private val sharedEpgTimeFormatter = ThreadLocal.withInitial {
+    SimpleDateFormat("HH:mm", Locale.getDefault())
+}
+
 @Composable
 fun EpgProgramSummary(
     current: EpgProgram?,
@@ -448,7 +452,7 @@ fun EpgProgramSummary(
 ) {
     if (current == null && next == null) return
     val nowMs = System.currentTimeMillis()
-    val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val timeFormatter = sharedEpgTimeFormatter.get()!!
 
     Column(
         modifier = modifier.fillMaxWidth(),

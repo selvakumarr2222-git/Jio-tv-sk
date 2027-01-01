@@ -41,8 +41,11 @@ object ChannelIndexEngine {
     private val leadingPrefixRegex = Regex("""^(in|ind|ta|tam|ml|mal|te|tel|kn|kan|hi|hin|en|eng)\s*[:|\-]\s*""", RegexOption.IGNORE_CASE)
     private val nonAlnumRegex = Regex("[^a-zA-Z0-9 ]")
     private val whitespaceRegex = Regex("\\s+")
+    private val groupKeyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun normalizeGroupKey(channel: Channel): String {
+        val cacheKey = channel.id + "|" + channel.name
+        groupKeyCache[cacheKey]?.let { return it }
         val base = channel.name
             .replace(leadingPrefixRegex, "")
             .replace(bracketTagRegex, " ")
@@ -51,7 +54,10 @@ object ChannelIndexEngine {
             .replace(whitespaceRegex, " ")
             .trim()
             .lowercase()
-        return base.ifEmpty { channel.name.lowercase().trim() }
+            .ifEmpty { channel.name.lowercase().trim() }
+        if (groupKeyCache.size > 4_000) groupKeyCache.clear()
+        groupKeyCache[cacheKey] = base
+        return base
     }
 
     /**

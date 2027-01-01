@@ -8,5 +8,6 @@ app/build/
 *.apk
 *.aab
 *.keystore
+!app/omni-debug.keystore
 *.jks
 app/src/main/jniLibs/**/libjiotv_go.so

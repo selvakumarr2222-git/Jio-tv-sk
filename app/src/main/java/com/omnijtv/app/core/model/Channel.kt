@@ -94,5 +94,6 @@ data class UserPreferences(
     val deadIptvChannelIds: Set<String> = emptySet(),
     val fastChannelSwitchingEnabled: Boolean = true,
     val captureLogsEnabled: Boolean = true,
-    val preferredChannelSources: Map<String, String> = emptyMap()
+    val preferredChannelSources: Map<String, String> = emptyMap(),
+    val preferHlsForJioTv: Boolean = false
 )

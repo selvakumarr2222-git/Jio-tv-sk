@@ -322,7 +322,8 @@ class MainActivity : ComponentActivity() {
                         }
 
                         AppScreen.PLAYER -> {
-                            val exoPlayer = viewModel.playerManager.getOrCreatePlayer(preferences)
+                            val activePlayer by viewModel.playerManager.activePlayerFlow.collectAsStateWithLifecycle()
+                            val exoPlayer = activePlayer ?: viewModel.playerManager.getOrCreatePlayer(preferences)
                             PlayerScreen(
                                 exoPlayer = exoPlayer,
                                 activeChannelWithEpg = activeChannelWithEpg,
@@ -486,6 +487,7 @@ class MainActivity : ComponentActivity() {
                                     onRecheckDisabledIptv = viewModel::recheckDisabledIptvChannels,
                                     onEnableDeadIptvChannel = viewModel::enableDeadIptvChannel,
                                     onSetFastChannelSwitchingEnabled = viewModel::setFastChannelSwitchingEnabled,
+                                    onSetPreferHlsForJioTv = viewModel::setPreferHlsForJioTv,
                                     onSetCaptureLogsEnabled = viewModel::setCaptureLogsEnabled,
                                     onClearLogs = viewModel::clearDiagnosticsLogs,
                                     onBuildLogsReport = { viewModel.buildDiagnosticsReport(this@MainActivity) },
