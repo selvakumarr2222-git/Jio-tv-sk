@@ -238,4 +238,43 @@ class ChannelIndexEngineTest {
         assertFalse(tamil.any { it.channel.name.contains("Berita RTM", true) })
         assertFalse(tamil.any { it.channel.name.contains("Malaysia", true) })
     }
+
+    @Test
+    fun `groups same channel from JioTV Go IPTV-org and CNCVerse into one entry with selectable sources`() {
+        val cncUrl = "https://addon.cncverse.example/manifest.json"
+        val cncHash = Integer.toHexString(cncUrl.lowercase().hashCode()).take(8)
+        val multi = listOf(
+            Channel("jtv_kalaignar", 705, "Kalaignar TV HD", "", "http://127.0.0.1:5001/live/mpd/705", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT, isHd = true),
+            Channel("iptvorg_KalaignarTV.in@SD", 3005, "Kalaignar TV (576p)", "", "https://iptv.example.com/kal.m3u8", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT),
+            Channel("extra_${cncHash}_kal", 4005, "TA | Kalaignar TV [CNCVerse]", "", "https://cnc.example.com/kal.m3u8", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT)
+        )
+        val grouped = ChannelIndexEngine.filterChannels(
+            allChannels = multi,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            groupLanguagesTogether = true
+        )
+        assertEquals(1, grouped.size)
+        assertEquals("jtv_kalaignar", grouped[0].channel.id)
+        assertEquals(3, grouped[0].alternateSources.size)
+
+        // Preferred source override switches representative card immediately
+        val withPref = ChannelIndexEngine.filterChannels(
+            allChannels = multi,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            groupLanguagesTogether = true,
+            preferredChannelSources = mapOf("kalaignar tv" to "extra_${cncHash}_kal")
+        )
+        assertEquals("extra_${cncHash}_kal", withPref[0].channel.id)
+
+        // Source labels are clean & readable
+        assertEquals("JioTV Go", ChannelIndexEngine.resolveSourceLabel(multi[0], listOf(cncUrl)))
+        assertEquals("IPTV-org", ChannelIndexEngine.resolveSourceLabel(multi[1], listOf(cncUrl)))
+        assertEquals("CNCVerse", ChannelIndexEngine.resolveSourceLabel(multi[2], listOf(cncUrl)))
+    }
 }

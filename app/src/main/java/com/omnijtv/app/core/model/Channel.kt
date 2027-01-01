@@ -50,7 +50,8 @@ data class ChannelWithEpg(
     val channel: Channel,
     val currentProgram: EpgProgram? = null,
     val nextProgram: EpgProgram? = null,
-    val dayPrograms: List<EpgProgram> = emptyList()
+    val dayPrograms: List<EpgProgram> = emptyList(),
+    val alternateSources: List<Channel> = emptyList()
 )
 
 data class UserPreferences(
@@ -90,5 +91,8 @@ data class UserPreferences(
     val previousWatchedChannelNumber: Int? = null,
     val additionalM3uUrls: List<String> = emptyList(),
     val useCompatibilityVideoView: Boolean = false,
-    val deadIptvChannelIds: Set<String> = emptySet()
+    val deadIptvChannelIds: Set<String> = emptySet(),
+    val fastChannelSwitchingEnabled: Boolean = true,
+    val captureLogsEnabled: Boolean = true,
+    val preferredChannelSources: Map<String, String> = emptyMap()
 )

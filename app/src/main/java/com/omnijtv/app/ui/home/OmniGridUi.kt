@@ -209,6 +209,23 @@ fun OmniGridUi(
                                     compact = true
                                 )
                                 channel.qualityBadge?.let { QualityBadgePill(it) }
+                                if (item.alternateSources.size > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = OmniColors.SecondaryCyan.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, OmniColors.SecondaryCyan.copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = "${item.alternateSources.size} src",
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            color = OmniColors.SecondaryCyan,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = scaledSp(9.5f),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // On TV, Green button toggles Favorite & Long-press OK opens options, so skip extra D-pad stops inside each tile!

@@ -105,7 +105,8 @@ class MainViewModel(
         val includeMultiAudioInFilter: Boolean,
         val hiddenChannelIds: Set<String>,
         val customChannelOrder: List<String>,
-        val customCategoryChannelIds: Set<String>
+        val customCategoryChannelIds: Set<String>,
+        val preferredChannelSources: Map<String, String>
     )
 
     /**
@@ -155,7 +156,8 @@ class MainViewModel(
             includeMultiAudioInFilter = prefs.includeMultiAudioInFilter,
             hiddenChannelIds = prefs.hiddenChannelIds + prefs.deadIptvChannelIds,
             customChannelOrder = prefs.customChannelOrder,
-            customCategoryChannelIds = prefs.customCategoryChannelIds
+            customCategoryChannelIds = prefs.customCategoryChannelIds,
+            preferredChannelSources = prefs.preferredChannelSources
         )
     }.distinctUntilChanged()
 
@@ -198,7 +200,8 @@ class MainViewModel(
             includeMultiAudio = filterCfg.includeMultiAudioInFilter,
             hiddenChannelIds = filterCfg.hiddenChannelIds,
             customChannelOrder = filterCfg.customChannelOrder,
-            customCategoryChannelIds = filterCfg.customCategoryChannelIds
+            customCategoryChannelIds = filterCfg.customCategoryChannelIds,
+            preferredChannelSources = filterCfg.preferredChannelSources
         )
         HomeUiState(
             allChannels = allChannels,
@@ -397,18 +400,35 @@ class MainViewModel(
             }
         }
 
-        // Keep activeChannelWithEpg synchronized when EPG or favorite state changes
+        // Keep diagnostics logger & fast-switch preloader flags aligned with user preferences
+        viewModelScope.launch {
+            preferences.collect { prefs ->
+                com.omnijtv.app.core.util.OmniDiagnosticsLogger.enabled = prefs.captureLogsEnabled
+                playerManager.preloader.enabled = prefs.fastChannelSwitchingEnabled
+            }
+        }
+
+        // Keep activeChannelWithEpg synchronized when EPG, favorite state, or alternate sources change
         viewModelScope.launch {
             combine(_activeChannel, channelRepository.observeAllEpg(), allChannelsFlow) { ch, epgMap, all ->
                 val latestChannel = ch?.let { c -> all.firstOrNull { it.id == c.id } ?: c }
                 latestChannel?.let { channel ->
+                    val hidden = preferences.value.hiddenChannelIds + preferences.value.deadIptvChannelIds
+                    val groupKey = ChannelIndexEngine.normalizeGroupKey(channel)
+                    val sources = all
+                        .filter { (it.id !in hidden || it.id == channel.id) && ChannelIndexEngine.normalizeGroupKey(it) == groupKey }
+                        .distinctBy { it.streamUrl.substringBefore('|').trim() }
+                        .ifEmpty { listOf(channel) }
                     val now = System.currentTimeMillis()
-                    val programs = epgMap[channel.id].orEmpty().sortedBy { it.startTimeMs }
+                    val programs = epgMap[channel.id].orEmpty()
+                        .ifEmpty { sources.firstNotNullOfOrNull { v -> epgMap[v.id]?.takeIf { it.isNotEmpty() } }.orEmpty() }
+                        .sortedBy { it.startTimeMs }
                     ChannelWithEpg(
                         channel = channel,
                         currentProgram = programs.firstOrNull { it.isAiringAt(now) },
                         nextProgram = programs.firstOrNull { it.startTimeMs > now },
-                        dayPrograms = programs
+                        dayPrograms = programs,
+                        alternateSources = sources
                     )
                 }
             }.collect { updated ->
@@ -682,6 +702,14 @@ class MainViewModel(
         hudAutoHideJob?.cancel()
         showInfoBannerTemporarily()
         playerManager.playChannel(channel, prefs)
+        // While resting on this channel, quietly warm Next (+1) and Previous (-1) channels
+        // when Settings -> Fast channel switching is enabled.
+        val displayed = homeUiState.value.displayedChannels.map { it.channel }
+        val neighbors = listOfNotNull(
+            ChannelIndexEngine.resolveNextChannel(channel, displayed, allChannelsFlow.value, +1),
+            ChannelIndexEngine.resolveNextChannel(channel, displayed, allChannelsFlow.value, -1)
+        )
+        playerManager.schedulePreload(channel, neighbors, prefs.fastChannelSwitchingEnabled)
         // Ensure current program name is loaded right away for the bottom zapping banner
         if (prefs.channelSourceType == ChannelSourceType.JIOTV_GO) {
             requestChannelEpg(channel, dayOffset = 0)
@@ -694,6 +722,53 @@ class MainViewModel(
             )
         }
     }
+
+    /**
+     * Switches a grouped channel (e.g., Kalaignar TV across JioTV Go / IPTV / CNCVerse)
+     * to a specific source variant and remembers the choice permanently.
+     */
+    fun switchChannelSource(variant: Channel, openPlayer: Boolean = true) {
+        val groupKey = ChannelIndexEngine.normalizeGroupKey(variant)
+        val label = ChannelIndexEngine.resolveSourceLabel(variant, preferences.value.additionalM3uUrls)
+        viewModelScope.launch {
+            val updated = preferences.value.preferredChannelSources.toMutableMap()
+            updated[groupKey] = variant.id
+            preferencesRepository.setPreferredChannelSources(updated)
+        }
+        com.omnijtv.app.core.util.OmniDiagnosticsLogger.log(
+            "SOURCE",
+            "Switched \"${variant.name}\" -> $label (${variant.id})"
+        )
+        showQuickToast("Source: $label")
+        tuneToChannel(variant, openPlayer = openPlayer)
+    }
+
+    fun setFastChannelSwitchingEnabled(enabled: Boolean) {
+        playerManager.preloader.enabled = enabled
+        if (!enabled) playerManager.preloader.clear()
+        viewModelScope.launch {
+            preferencesRepository.setFastChannelSwitchingEnabled(enabled)
+        }
+    }
+
+    fun setCaptureLogsEnabled(enabled: Boolean) {
+        com.omnijtv.app.core.util.OmniDiagnosticsLogger.enabled = enabled
+        viewModelScope.launch {
+            preferencesRepository.setCaptureLogsEnabled(enabled)
+        }
+    }
+
+    fun clearDiagnosticsLogs() {
+        com.omnijtv.app.core.util.OmniDiagnosticsLogger.clear()
+        _statusMessage.value = "Diagnostics logs cleared."
+    }
+
+    fun buildDiagnosticsReport(context: android.content.Context): String =
+        com.omnijtv.app.core.util.OmniDiagnosticsLogger.buildReport(
+            context = context,
+            preferences = preferences.value,
+            includeLogcat = true
+        )
 
     /**
      * Switches back and forth between the current and immediately previous viewed channels

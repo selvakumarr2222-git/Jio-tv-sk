@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TvTransferServer(
     private val getSettingsJson: () -> String,
     private val onImportSettingsJson: (String) -> String,
-    private val onAddIptvLink: (url: String, name: String?) -> String
+    private val onAddIptvLink: (url: String, name: String?) -> String,
+    private val getLogsText: () -> String = { "No logs captured yet." }
 ) {
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
@@ -133,6 +134,16 @@ class TvTransferServer(
                         "application/json; charset=utf-8",
                         json,
                         extraHeaders = mapOf("Content-Disposition" to "attachment; filename=\"omni_jtv_settings.json\"")
+                    )
+                }
+                method == "GET" && path == "/logs" -> {
+                    val logs = getLogsText()
+                    sendResponse(
+                        out,
+                        "200 OK",
+                        "text/plain; charset=utf-8",
+                        logs,
+                        extraHeaders = mapOf("Content-Disposition" to "attachment; filename=\"omni_jtv_logs.txt\"")
                     )
                 }
                 method == "POST" && path == "/import" -> {
@@ -328,6 +339,12 @@ class TvTransferServer(
             <input type="text" id="linkName" placeholder="Optional channel name (for single .m3u8 stream)" />
             <button id="linkBtn" onclick="sendLink()">Send &amp; Sync on TV</button>
             <div class="msg" id="linkMsg"></div>
+          </div>
+
+          <div class="card">
+            <h2>4. Download Playback &amp; Error Logs</h2>
+            <div class="hint">Tokens and passwords are automatically redacted for safe sharing.</div>
+            <a class="btn" href="/logs">Download omni_jtv_logs.txt</a>
           </div>
 
           <script>

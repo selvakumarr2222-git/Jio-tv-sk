@@ -313,6 +313,7 @@ class MainActivity : ComponentActivity() {
                                     onResetChannelNumber = viewModel::resetChannelNumber,
                                     onInputFocusChange = viewModel::setTextInputFocused,
                                     onHideChannel = viewModel::hideChannel,
+                                    onSelectChannelSource = { viewModel.switchChannelSource(it, openPlayer = true) },
                                     classicListState = classicListState,
                                     omniGridState = omniGridState,
                                     guideListState = guideListState
@@ -341,6 +342,7 @@ class MainActivity : ComponentActivity() {
                                 onKeepHudAlive = viewModel::showHudTemporarily,
                                 onStepChannel = viewModel::stepChannel,
                                 onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
+                                onSelectChannelSource = { viewModel.switchChannelSource(it, openPlayer = true) },
                                 onToggleFavorite = { viewModel.toggleFavorite(it, showToast = true) },
                                 onTogglePlayPause = { viewModel.playerManager.togglePlayPause() },
                                 onRetry = { viewModel.playerManager.retryCurrentChannel() },
@@ -483,6 +485,23 @@ class MainActivity : ComponentActivity() {
                                     onCheckIptvHealth = viewModel::checkAllIptvHealth,
                                     onRecheckDisabledIptv = viewModel::recheckDisabledIptvChannels,
                                     onEnableDeadIptvChannel = viewModel::enableDeadIptvChannel,
+                                    onSetFastChannelSwitchingEnabled = viewModel::setFastChannelSwitchingEnabled,
+                                    onSetCaptureLogsEnabled = viewModel::setCaptureLogsEnabled,
+                                    onClearLogs = viewModel::clearDiagnosticsLogs,
+                                    onBuildLogsReport = { viewModel.buildDiagnosticsReport(this@MainActivity) },
+                                    onShareLogs = {
+                                        val report = viewModel.buildDiagnosticsReport(this@MainActivity)
+                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, "Omni JTV Diagnostics Logs")
+                                            putExtra(Intent.EXTRA_TEXT, report)
+                                        }
+                                        runCatching {
+                                            startActivity(Intent.createChooser(sendIntent, "Share Omni JTV Logs"))
+                                        }.onFailure {
+                                            viewModel.notifyStatus("No share app on this TV. Tap 'Download via Wi-Fi' instead!")
+                                        }
+                                    },
                                     onBack = { viewModel.navigateTo(AppScreen.HOME) }
                                 )
                             }

@@ -102,6 +102,7 @@ fun HomeScreen(
     onResetChannelNumber: (String) -> Unit = {},
     onInputFocusChange: (Boolean) -> Unit = {},
     onHideChannel: (Channel) -> Unit = {},
+    onSelectChannelSource: (Channel) -> Unit = {},
     classicListState: LazyListState = rememberLazyListState(),
     omniGridState: LazyGridState = rememberLazyGridState(),
     guideListState: LazyListState = rememberLazyListState()
@@ -439,6 +440,13 @@ fun HomeScreen(
         val target = managingChannel
         if (target != null) {
             val posIdx = homeState.displayedChannels.indexOfFirst { it.channel.id == target.id }
+            val targetEntry = homeState.displayedChannels.getOrNull(posIdx)
+            val groupKey = com.omnijtv.app.ui.viewmodel.ChannelIndexEngine.normalizeGroupKey(target)
+            val targetSources = targetEntry?.alternateSources?.takeIf { it.size > 1 }
+                ?: homeState.allChannels
+                    .filter { it.id !in preferences.hiddenChannelIds && it.id !in preferences.deadIptvChannelIds }
+                    .filter { com.omnijtv.app.ui.viewmodel.ChannelIndexEngine.normalizeGroupKey(it) == groupKey }
+                    .distinctBy { it.streamUrl.substringBefore('|').trim() }
             ChannelManageDialog(
                 channel = target,
                 allChannels = homeState.allChannels,
@@ -453,6 +461,9 @@ fun HomeScreen(
                 onMoveDelta = { delta -> onMoveChannelDelta(target, delta) },
                 onMoveToPosition = { pos -> onMoveChannelToPosition(target, pos) },
                 onHideChannel = { onHideChannel(target) },
+                alternateSources = targetSources,
+                additionalM3uUrls = preferences.additionalM3uUrls,
+                onSelectSource = onSelectChannelSource,
                 onInputFocusChange = onInputFocusChange,
                 onDismiss = { managingChannel = null }
             )

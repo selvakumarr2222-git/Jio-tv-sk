@@ -107,6 +107,9 @@ fun ChannelManageDialog(
     onMoveDelta: (Int) -> Unit = {},
     onMoveToPosition: (Int) -> Unit = {},
     onHideChannel: () -> Unit = {},
+    alternateSources: List<Channel> = emptyList(),
+    additionalM3uUrls: List<String> = emptyList(),
+    onSelectSource: (Channel) -> Unit = {},
     onInputFocusChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -251,6 +254,12 @@ fun ChannelManageDialog(
                             onHideChannel()
                             onDismiss()
                         },
+                        alternateSources = alternateSources,
+                        additionalM3uUrls = additionalM3uUrls,
+                        onSelectSource = { variant ->
+                            onSelectSource(variant)
+                            onDismiss()
+                        },
                         onDismiss = safeDismiss
                     )
 
@@ -378,6 +387,9 @@ private fun MainManageView(
     onMoveDelta: (Int) -> Unit,
     onMoveToPosition: (Int) -> Unit,
     onHideChannel: () -> Unit,
+    alternateSources: List<Channel> = emptyList(),
+    additionalM3uUrls: List<String> = emptyList(),
+    onSelectSource: (Channel) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val isTv = LocalIsTv.current
@@ -538,6 +550,77 @@ private fun MainManageView(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = scaledSp(13f)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section: Multi-Source Switcher (only shown when channel exists in 2+ sources like JioTV Go / IPTV / CNCVerse)
+        if (alternateSources.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "SOURCES (${alternateSources.size} AVAILABLE)",
+                    color = OmniColors.SecondaryCyan,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = scaledSp(11f),
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = OmniColors.Background,
+                    border = BorderStroke(1.dp, OmniColors.SecondaryCyan.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        alternateSources.forEach { variant ->
+                            val isCurrent = variant.id == channel.id
+                            val sourceLabel = com.omnijtv.app.ui.viewmodel.ChannelIndexEngine
+                                .resolveSourceLabel(variant, additionalM3uUrls)
+                            val streamHint = when {
+                                variant.drmLicenseUrl.isNotBlank() || variant.streamUrl.contains("/live/mpd/", true) -> "DASH DRM"
+                                variant.streamUrl.contains(".m3u8", true) -> "HLS"
+                                else -> "Live"
+                            }
+                            OutlinedButton(
+                                onClick = { onSelectSource(variant) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusRing(shape = RoundedCornerShape(12.dp)),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    if (isCurrent) 1.5.dp else 1.dp,
+                                    if (isCurrent) OmniColors.PrimaryGold else OmniColors.BorderSubtle
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isCurrent) "✓ $sourceLabel • ${variant.name}" else "$sourceLabel • ${variant.name}",
+                                        color = if (isCurrent) OmniColors.PrimaryGold else OmniColors.TextPrimary,
+                                        fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = scaledSp(12.5f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${variant.qualityBadge ?: streamHint}",
+                                        color = OmniColors.TextMuted,
+                                        fontSize = scaledSp(11f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }

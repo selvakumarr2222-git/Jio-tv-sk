@@ -187,6 +187,23 @@ fun ClassicListUi(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 channel.qualityBadge?.let { QualityBadgePill(it) }
+                                if (item.alternateSources.size > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = OmniColors.SecondaryCyan.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, OmniColors.SecondaryCyan.copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = "${item.alternateSources.size} src",
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            color = OmniColors.SecondaryCyan,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = scaledSp(10f),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
                             IconButton(
                                 onClick = { onToggleFavorite(channel) },

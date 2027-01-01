@@ -63,6 +63,9 @@ class PreferencesRepository(private val context: Context) {
         val ADDITIONAL_M3U_URLS = stringPreferencesKey("additional_m3u_urls")
         val USE_COMPAT_VIDEO_VIEW = booleanPreferencesKey("use_compat_video_view")
         val DEAD_IPTV_CHANNEL_IDS = stringPreferencesKey("dead_iptv_channel_ids")
+        val FAST_CHANNEL_SWITCHING = booleanPreferencesKey("fast_channel_switching")
+        val CAPTURE_LOGS = booleanPreferencesKey("capture_logs")
+        val PREFERRED_CHANNEL_SOURCES = stringPreferencesKey("preferred_channel_sources")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -158,7 +161,22 @@ class PreferencesRepository(private val context: Context) {
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?.toSet()
-                ?: emptySet()
+                ?: emptySet(),
+            fastChannelSwitchingEnabled = prefs[Keys.FAST_CHANNEL_SWITCHING] ?: true,
+            captureLogsEnabled = prefs[Keys.CAPTURE_LOGS] ?: true,
+            preferredChannelSources = prefs[Keys.PREFERRED_CHANNEL_SOURCES]
+                ?.split("\n")
+                ?.mapNotNull { line ->
+                    val sep = line.lastIndexOf('=')
+                    if (sep <= 0) null
+                    else {
+                        val key = line.substring(0, sep).trim()
+                        val chId = line.substring(sep + 1).trim()
+                        if (key.isNotEmpty() && chId.isNotEmpty()) key to chId else null
+                    }
+                }
+                ?.toMap()
+                ?: emptyMap()
         )
     }
 
@@ -259,6 +277,17 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setDeadIptvChannelIds(ids: Set<String>) = update {
         it[Keys.DEAD_IPTV_CHANNEL_IDS] = ids.joinToString("\n")
     }
+    suspend fun setFastChannelSwitchingEnabled(enabled: Boolean) = update {
+        it[Keys.FAST_CHANNEL_SWITCHING] = enabled
+    }
+    suspend fun setCaptureLogsEnabled(enabled: Boolean) = update {
+        it[Keys.CAPTURE_LOGS] = enabled
+    }
+    suspend fun setPreferredChannelSources(sources: Map<String, String>) = update {
+        it[Keys.PREFERRED_CHANNEL_SOURCES] = sources.entries
+            .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+            .joinToString("\n") { (k, v) -> "$k=$v" }
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
     }
@@ -311,6 +340,11 @@ class PreferencesRepository(private val context: Context) {
             }
             prefs[Keys.USE_COMPAT_VIDEO_VIEW] = payload.useCompatibilityVideoView
             prefs[Keys.DEAD_IPTV_CHANNEL_IDS] = payload.deadIptvChannelIds.joinToString("\n")
+            prefs[Keys.FAST_CHANNEL_SWITCHING] = payload.fastChannelSwitchingEnabled
+            prefs[Keys.CAPTURE_LOGS] = payload.captureLogsEnabled
+            prefs[Keys.PREFERRED_CHANNEL_SOURCES] = payload.preferredChannelSources.entries
+                .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+                .joinToString("\n") { (k, v) -> "$k=$v" }
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

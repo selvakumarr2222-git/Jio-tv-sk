@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
@@ -147,6 +149,11 @@ fun SettingsScreen(
     onCheckIptvHealth: () -> Unit = {},
     onRecheckDisabledIptv: () -> Unit = {},
     onEnableDeadIptvChannel: (String) -> Unit = {},
+    onSetFastChannelSwitchingEnabled: (Boolean) -> Unit = {},
+    onSetCaptureLogsEnabled: (Boolean) -> Unit = {},
+    onClearLogs: () -> Unit = {},
+    onBuildLogsReport: () -> String = { "No logs available." },
+    onShareLogs: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val isTv = LocalIsTv.current
@@ -158,6 +165,7 @@ fun SettingsScreen(
     var extraIptvLangDraft by remember { mutableStateOf(AppLanguage.TAMIL) }
     var showPhoneTransferDialog by remember { mutableStateOf(false) }
     var showImportJsonDialog by remember { mutableStateOf(false) }
+    var showLogsDialog by remember { mutableStateOf(false) }
     var importJsonDraft by remember { mutableStateOf("") }
     var showManageChannelsDialog by remember { mutableStateOf(false) }
     var serverUrlInput by remember(preferences.jiotvGoServerUrl) {
@@ -624,6 +632,16 @@ fun SettingsScreen(
                         }
                     }
                     HorizontalDivider(color = OmniColors.BorderSubtle)
+                    CompactToggleRow(
+                        title = "Fast channel switching",
+                        checked = preferences.fastChannelSwitchingEnabled,
+                        onCheckedChange = onSetFastChannelSwitchingEnabled
+                    )
+                    Text(
+                        text = "While resting on a channel, gets neighboring channels ready so they open in about half the time.",
+                        color = OmniColors.TextMuted,
+                        fontSize = scaledSp(11.5f)
+                    )
                     CompactToggleRow(
                         title = "Hardware Decoding",
                         checked = preferences.preferHardwareDecoding,
@@ -1124,7 +1142,7 @@ fun SettingsScreen(
                     }
                     Text(
                         text = if (isTv) {
-                            "Includes all IPTV, .m3u8 & addon links (auto-synced on import). Use Phone Browser (Wi-Fi) to upload/download JSON without a TV file picker."
+                            "Includes all IPTV, .m3u8 & addon links (auto-synced on import). Use Phone Browser (Wi-Fi) to upload/download JSON or grab logs without a TV file picker."
                         } else {
                             "Includes IPTV, .m3u8 & addon links (auto-synced on import). Excludes Jio login & phone number."
                         },
@@ -1133,7 +1151,128 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // 9. Diagnostics & Logs (privacy-safe — tokens & passwords automatically redacted)
+            item {
+                SettingsSectionCard(title = "Diagnostics & Logs") {
+                    CompactToggleRow(
+                        title = "Capture Playback Logs",
+                        checked = preferences.captureLogsEnabled,
+                        onCheckedChange = onSetCaptureLogsEnabled
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = { showLogsDialog = true },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OmniColors.PrimaryGold,
+                                contentColor = OmniColors.OnPrimaryGold
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing(borderColor = Color.White)
+                        ) {
+                            Text("View Logs", fontWeight = FontWeight.ExtraBold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = onShareLogs,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.SecondaryCyan),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing(borderColor = OmniColors.SecondaryCyan)
+                        ) {
+                            Text("Share Logs", color = OmniColors.SecondaryCyan, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = { showPhoneTransferDialog = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.PrimaryGold),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing()
+                        ) {
+                            Text("Download via Wi-Fi", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                        OutlinedButton(
+                            onClick = onClearLogs,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, OmniColors.BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .tvFocusRing()
+                        ) {
+                            Text("Clear", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = scaledSp(12.5f))
+                        }
+                    }
+                    Text(
+                        text = "Tokens & passwords are automatically redacted. On TV, tap 'Download via Wi-Fi' and open the address on your phone to save omni_jtv_logs.txt.",
+                        color = OmniColors.TextMuted,
+                        fontSize = scaledSp(11.5f)
+                    )
+                }
+            }
         }
+    }
+
+    if (showLogsDialog) {
+        val logText = remember(showLogsDialog) { onBuildLogsReport() }
+        AlertDialog(
+            onDismissRequest = { showLogsDialog = false },
+            containerColor = OmniColors.Surface,
+            title = {
+                Text("Omni JTV Logs", color = OmniColors.PrimaryGold, fontWeight = FontWeight.ExtraBold)
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(OmniColors.Background, RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = logText,
+                        color = OmniColors.TextPrimary,
+                        fontSize = scaledSp(10.5f),
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onShareLogs()
+                        showLogsDialog = false
+                    },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.tvFocusRing(borderColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OmniColors.PrimaryGold,
+                        contentColor = OmniColors.OnPrimaryGold
+                    )
+                ) {
+                    Text("Share", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showLogsDialog = false },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.tvFocusRing()
+                ) {
+                    Text("Close", color = OmniColors.TextPrimary)
+                }
+            }
+        )
     }
 
     if (showPhoneTransferDialog) {
@@ -1141,6 +1280,7 @@ fun SettingsScreen(
             onExportSettingsJson = onExportSettingsJson,
             onImportSettingsJson = onImportSettingsBackupJson,
             onImportSettingsJsonSync = onImportSettingsJsonSync,
+            onGetLogsText = onBuildLogsReport,
             onAddIptvLink = { url, name -> onAddAdditionalM3uUrl(url, name, AppLanguage.TAMIL) },
             onDismiss = { showPhoneTransferDialog = false }
         )
@@ -1352,6 +1492,7 @@ private fun PhoneTransferDialog(
     onExportSettingsJson: () -> String,
     onImportSettingsJson: (String) -> Unit,
     onImportSettingsJsonSync: ((String) -> String)? = null,
+    onGetLogsText: () -> String = { "No logs captured yet." },
     onAddIptvLink: (url: String, name: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1384,7 +1525,8 @@ private fun PhoneTransferDialog(
                     lastEvent = "Added link from phone: $url"
                 }
                 "Sent to TV! Syncing now..."
-            }
+            },
+            getLogsText = onGetLogsText
         )
         serverUrl = server.start()
         onDispose { server.stop() }

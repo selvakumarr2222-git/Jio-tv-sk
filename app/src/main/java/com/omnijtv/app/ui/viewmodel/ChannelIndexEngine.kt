@@ -34,14 +34,18 @@ object ChannelIndexEngine {
     }
 
     private val languageTokenRegex = Regex(
-        """\b(tamil|telugu|hindi|english|malayalam|kannada|bengali|marathi|gujarati|punjabi|odia|assamese|bhojpuri|urdu|hd\+|hd|sd|4k|uhd|plus|\+)\b""",
+        """\b(tamil|telugu|hindi|english|malayalam|kannada|bengali|marathi|gujarati|punjabi|odia|assamese|bhojpuri|urdu|fhd|hd\+|hd|sd|4k|uhd|hevc|h265|h264|1080p|720p|576p|480p|360p|plus|\+)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val bracketTagRegex = Regex("""[\[(]([^\]\)]{0,24})[\])]""")
+    private val leadingPrefixRegex = Regex("""^(in|ind|ta|tam|ml|mal|te|tel|kn|kan|hi|hin|en|eng)\s*[:|\-]\s*""", RegexOption.IGNORE_CASE)
     private val nonAlnumRegex = Regex("[^a-zA-Z0-9 ]")
     private val whitespaceRegex = Regex("\\s+")
 
     fun normalizeGroupKey(channel: Channel): String {
         val base = channel.name
+            .replace(leadingPrefixRegex, "")
+            .replace(bracketTagRegex, " ")
             .replace(languageTokenRegex, " ")
             .replace(nonAlnumRegex, " ")
             .replace(whitespaceRegex, " ")
@@ -51,30 +55,61 @@ object ChannelIndexEngine {
     }
 
     /**
-     * Collapses duplicate language/quality variants of the same network (e.g., "Discovery Kids",
-     * "Discovery Kids Tamil", "Discovery Kids Hindi") into ONE representative card, preferring:
-     * 1. Channel matching [preferredLanguage]
-     * 2. Favorite channel
-     * 3. Higher quality (4K > HD > SD)
-     * 4. Lower channel number
+     * Produces a friendly human-readable source badge for a channel variant
+     * (e.g. "JioTV Go", "IPTV-org", "CNCVerse", or domain/host of an extra M3U/addon link).
      */
-    fun groupDuplicateChannels(
+    fun resolveSourceLabel(channel: Channel, additionalUrls: List<String> = emptyList()): String {
+        val id = channel.id
+        return when {
+            id.startsWith("iptvorg_") -> "IPTV-org"
+            id.startsWith("extra_") -> {
+                val hashPrefix = id.substringAfter("extra_").substringBefore('_')
+                val matchedUrl = additionalUrls.firstOrNull { url ->
+                    val norm = url.trim()
+                    Integer.toHexString(norm.lowercase().hashCode()).take(8) == hashPrefix
+                }
+                val urlLower = (matchedUrl ?: channel.streamUrl).lowercase()
+                when {
+                    urlLower.contains("cncverse") -> "CNCVerse"
+                    urlLower.contains("iptv-org") -> "IPTV-org"
+                    matchedUrl != null -> {
+                        val host = runCatching { java.net.URI(matchedUrl.substringBefore('|')).host.orEmpty() }
+                            .getOrDefault("")
+                            .removePrefix("www.")
+                        when {
+                            host.isNotBlank() -> host.substringBefore('.').replaceFirstChar { it.uppercaseChar() }
+                            urlLower.contains("manifest.json") -> "Live Addon"
+                            else -> "Extra IPTV"
+                        }
+                    }
+                    urlLower.contains("manifest.json") -> "Live Addon"
+                    else -> "Extra IPTV"
+                }
+            }
+            channel.streamUrl.contains("127.0.0.1:5001") ||
+                channel.streamUrl.contains("jiotv", ignoreCase = true) ||
+                channel.streamUrl.contains("/live/mpd/", ignoreCase = true) -> "JioTV Go"
+            else -> "Primary"
+        }
+    }
+
+    /**
+     * Groups duplicate channels across multiple sources (e.g., JioTV Go, IPTV-org, CNCVerse) into
+     * ONE representative entry while preserving ALL distinct stream variants so users can switch
+     * sources anytime from the tile menu, Player Settings, or Error Card.
+     */
+    fun groupDuplicateChannelsWithSources(
         channels: List<Channel>,
-        preferredLanguage: AppLanguage
-    ): List<Channel> {
+        preferredLanguage: AppLanguage,
+        preferredSourcesByKey: Map<String, String> = emptyMap()
+    ): List<Pair<Channel, List<Channel>>> {
         if (channels.isEmpty()) return emptyList()
         return channels
             .groupBy { normalizeGroupKey(it) }
-            .values
-            .map { group ->
-                if (group.size == 1) {
-                    group.first()
-                } else {
-                    val mergedAudio = group
-                        .flatMap { it.availableAudioLanguages + it.language.isoCode }
-                        .map { it.lowercase() }
-                        .distinct()
-                    val best = group.sortedWith(
+            .map { (groupKey, group) ->
+                val distinctSources = group
+                    .distinctBy { it.streamUrl.substringBefore('|').trim() }
+                    .sortedWith(
                         compareByDescending<Channel> {
                             preferredLanguage != AppLanguage.ALL && it.language == preferredLanguage
                         }
@@ -83,12 +118,30 @@ object ChannelIndexEngine {
                             .thenByDescending { it.isUhd4k }
                             .thenByDescending { it.isHd }
                             .thenBy { it.channelNumber }
-                    ).first()
-                    best.copy(availableAudioLanguages = mergedAudio)
+                    )
+                if (distinctSources.size == 1) {
+                    distinctSources.first() to distinctSources
+                } else {
+                    val mergedAudio = group
+                        .flatMap { it.availableAudioLanguages + it.language.isoCode }
+                        .map { it.lowercase() }
+                        .distinct()
+                    val preferredId = preferredSourcesByKey[groupKey]
+                    val chosen = preferredId?.let { id -> distinctSources.firstOrNull { it.id == id } }
+                        ?: distinctSources.first()
+                    chosen.copy(availableAudioLanguages = mergedAudio) to distinctSources
                 }
             }
-            .sortedBy { it.channelNumber }
+            .sortedBy { it.first.channelNumber }
     }
+
+    /**
+     * Collapses duplicate language/quality variants of the same network into ONE representative card.
+     */
+    fun groupDuplicateChannels(
+        channels: List<Channel>,
+        preferredLanguage: AppLanguage
+    ): List<Channel> = groupDuplicateChannelsWithSources(channels, preferredLanguage).map { it.first }
 
     /**
      * Picks the channel to switch to when the currently playing channel is hidden/removed:
@@ -210,6 +263,7 @@ object ChannelIndexEngine {
         hiddenChannelIds: Set<String> = emptySet(),
         customChannelOrder: List<String> = emptyList(),
         customCategoryChannelIds: Set<String> = emptySet(),
+        preferredChannelSources: Map<String, String> = emptyMap(),
         nowMs: Long = System.currentTimeMillis()
     ): List<ChannelWithEpg> {
         val normalizedQuery = searchQuery.trim().lowercase()
@@ -249,11 +303,22 @@ object ChannelIndexEngine {
             }
             .toList()
 
-        val grouped = if (groupLanguagesTogether && numericQuery == null) {
-            groupDuplicateChannels(filtered, languageFilter)
-        } else {
-            filtered
-        }
+        // Always build a cross-source map by normalized name across visible channels so even
+        // when switching directly from Player/Error Card or ungrouped views, all sources remain reachable!
+        val visibleByGroupKey = allChannels
+            .asSequence()
+            .filter { it.id !in hiddenChannelIds }
+            .groupBy { normalizeGroupKey(it) }
+
+        val groupedWithSources: List<Pair<Channel, List<Channel>>> =
+            if (groupLanguagesTogether && numericQuery == null) {
+                groupDuplicateChannelsWithSources(filtered, languageFilter, preferredChannelSources)
+            } else {
+                filtered.map { ch -> ch to (visibleByGroupKey[normalizeGroupKey(ch)].orEmpty().distinctBy { it.streamUrl.substringBefore('|').trim() }) }
+            }
+
+        val sourcesById = groupedWithSources.associate { (ch, srcs) -> ch.id to srcs }
+        val grouped = groupedWithSources.map { it.first }
 
         val finalPool = if (customChannelOrder.isNotEmpty() && numericQuery == null) {
             applyCustomOrder(grouped, customChannelOrder)
@@ -262,14 +327,21 @@ object ChannelIndexEngine {
         }
 
         return finalPool.map { channel ->
-            val programs = epgByChannel[channel.id].orEmpty().sortedBy { it.startTimeMs }
+            val sources = sourcesById[channel.id].orEmpty().ifEmpty { listOf(channel) }
+            val programs = epgByChannel[channel.id].orEmpty()
+                .ifEmpty {
+                    // Reuse EPG from another source variant (e.g., JioTV Go EPG when watching CNCVerse/IPTV)
+                    sources.firstNotNullOfOrNull { v -> epgByChannel[v.id]?.takeIf { it.isNotEmpty() } }.orEmpty()
+                }
+                .sortedBy { it.startTimeMs }
             val current = programs.firstOrNull { it.isAiringAt(nowMs) }
             val next = programs.firstOrNull { it.startTimeMs > nowMs }
             ChannelWithEpg(
                 channel = channel,
                 currentProgram = current,
                 nextProgram = next,
-                dayPrograms = programs
+                dayPrograms = programs,
+                alternateSources = sources
             )
         }
     }

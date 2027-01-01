@@ -146,7 +146,8 @@ private enum class PlayerDrawerPanel {
     NONE,
     OPTIONS_MENU,
     AUDIO_SUBTITLES,
-    QUALITY_ASPECT
+    QUALITY_ASPECT,
+    SOURCES
 }
 
 @kotlin.OptIn(ExperimentalLayoutApi::class)
@@ -167,6 +168,7 @@ fun PlayerScreen(
     onKeepHudAlive: () -> Unit,
     onStepChannel: (Int) -> Unit,
     onSelectChannel: (Channel) -> Unit,
+    onSelectChannelSource: (Channel) -> Unit = onSelectChannel,
     onToggleFavorite: (Channel) -> Unit,
     onTogglePlayPause: () -> Unit,
     onRetry: () -> Unit,
@@ -424,6 +426,16 @@ fun PlayerScreen(
                             border = BorderStroke(1.5.dp, OmniColors.SecondaryCyan)
                         ) {
                             Text("Next Channel", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
+                        }
+                        val altSources = activeChannelWithEpg?.alternateSources.orEmpty()
+                        if (altSources.size > 1) {
+                            OutlinedButton(
+                                onClick = { activeDrawer = PlayerDrawerPanel.SOURCES },
+                                modifier = Modifier.tvFocusRing(borderColor = OmniColors.PrimaryGold),
+                                border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
+                            ) {
+                                Text("Switch Source (${altSources.size})", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold)
+                            }
                         }
                         if (isIptvChannel && channel != null) {
                             OutlinedButton(
@@ -1202,6 +1214,16 @@ fun PlayerScreen(
                 title = "Player Settings",
                 onDismiss = { activeDrawer = PlayerDrawerPanel.NONE }
             ) { firstFocus ->
+                val altSources = activeChannelWithEpg?.alternateSources.orEmpty()
+                if (altSources.size > 1) {
+                    val currentLabel = com.omnijtv.app.ui.viewmodel.ChannelIndexEngine
+                        .resolveSourceLabel(channel, preferences.additionalM3uUrls)
+                    DrawerOptionRow(
+                        label = "Switch Source (${altSources.size}) — Current: $currentLabel",
+                        selected = true,
+                        onClick = { activeDrawer = PlayerDrawerPanel.SOURCES }
+                    )
+                }
                 DrawerOptionRow(
                     label = "Audio Language & Subtitles",
                     selected = false,
@@ -1417,6 +1439,42 @@ fun PlayerScreen(
                         onToggleCompatibilityVideoView(!preferences.useCompatibilityVideoView)
                     }
                 )
+            }
+        }
+
+        // Multi-Source Stream Switcher Drawer (JioTV Go / IPTV-org / CNCVerse / Addons)
+        if (activeDrawer == PlayerDrawerPanel.SOURCES && channel != null) {
+            val sources = activeChannelWithEpg?.alternateSources.orEmpty().ifEmpty { listOf(channel) }
+            PlayerOverlayDrawer(
+                title = "Choose Source — ${channel.name}",
+                onDismiss = { activeDrawer = PlayerDrawerPanel.NONE }
+            ) { firstFocus ->
+                Text(
+                    text = "${sources.size} source(s) found for this channel. Your choice is remembered automatically.",
+                    color = OmniColors.TextSecondary,
+                    fontSize = scaledSp(13.5f)
+                )
+                sources.forEachIndexed { idx, variant ->
+                    val label = com.omnijtv.app.ui.viewmodel.ChannelIndexEngine
+                        .resolveSourceLabel(variant, preferences.additionalM3uUrls)
+                    val streamKind = when {
+                        variant.drmLicenseUrl.isNotBlank() || variant.streamUrl.contains("/live/mpd/", true) -> "DASH DRM"
+                        variant.streamUrl.contains(".m3u8", true) -> "HLS"
+                        else -> "Live"
+                    }
+                    val qual = variant.qualityBadge?.let { " • $it" }.orEmpty()
+                    DrawerOptionRow(
+                        label = "$label$qual ($streamKind) — ${variant.name}",
+                        selected = variant.id == channel.id,
+                        modifier = if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                        onClick = {
+                            activeDrawer = PlayerDrawerPanel.NONE
+                            if (variant.id != channel.id) {
+                                onSelectChannelSource(variant)
+                            }
+                        }
+                    )
+                }
             }
         }
 

@@ -13,9 +13,12 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -35,6 +38,7 @@ import com.omnijtv.app.core.model.BufferProfile
 import com.omnijtv.app.core.model.Channel
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
+import com.omnijtv.app.core.util.OmniDiagnosticsLogger
 import com.omnijtv.app.server.EmbeddedJioTvGoService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,12 +79,18 @@ class OmniPlayerManager(private val context: Context) {
     private var currentChannel: Channel? = null
     private var retryJob: Job? = null
     private var useWidevineL3Fallback = false
+    private var deviceNeedsL3Fallback = false
     private var useHlsFallback = false
     private var skipForcedMimeFallback = false
+    private var forceSoftwareVideoFallback = false
+    private var lastChannelWasDrm = false
     private var isOffline = false
+    private var behindLiveRecoveries = 0
+    private var lastBehindLiveAtMs = 0L
     @Volatile
     private var activeStreamHeaders: Map<String, String> = emptyMap()
     val audioEnhancer = AudioEnhancerManager()
+    val preloader = ChannelPreloader()
 
     private val internetWatch = InternetWatch(
         context = context,
@@ -162,7 +172,7 @@ class OmniPlayerManager(private val context: Context) {
         }.apply {
             setEnableDecoderFallback(true)
             setExtensionRendererMode(
-                if (preferences.preferHardwareDecoding) {
+                if (preferences.preferHardwareDecoding && !forceSoftwareVideoFallback) {
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                 } else {
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
@@ -213,7 +223,8 @@ class OmniPlayerManager(private val context: Context) {
                         cachedHttpFactory = it
                     }
             }
-            factory.createDataSource()
+            val httpSource = factory.createDataSource()
+            WarmManifestDataSource(httpSource, preloader)
         }
         val drmHttpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -233,11 +244,13 @@ class OmniPlayerManager(private val context: Context) {
                             setKeyRequestProperty(k, v)
                         }
                     }
-                    val forceL3 = useWidevineL3Fallback && drmConfig.scheme == C.WIDEVINE_UUID
+                    val forceL3 = (useWidevineL3Fallback || deviceNeedsL3Fallback) &&
+                        drmConfig.scheme == C.WIDEVINE_UUID
                     DefaultDrmSessionManager.Builder()
                         .setUuidAndExoMediaDrmProvider(drmConfig.scheme) { uuid ->
                             val drm = FrameworkMediaDrm.newInstance(uuid)
                             if (forceL3) {
+                                OmniDiagnosticsLogger.log("DRM", "Forcing Widevine L3 non-secure decoder")
                                 runCatching { drm.setPropertyString("securityLevel", "L3") }
                             }
                             drm
@@ -320,13 +333,26 @@ class OmniPlayerManager(private val context: Context) {
         }
     }
 
+    fun schedulePreload(activeChannel: Channel, neighbors: List<Channel>, enabled: Boolean) {
+        preloader.scheduleNeighbors(activeChannel, neighbors, enabled)
+    }
+
     fun playChannel(channel: Channel, preferences: UserPreferences) {
         currentPreferences = preferences
         currentChannel = channel
-        useWidevineL3Fallback = false
+        useWidevineL3Fallback = deviceNeedsL3Fallback
         useHlsFallback = false
         skipForcedMimeFallback = false
+        forceSoftwareVideoFallback = false
+        behindLiveRecoveries = 0
+        lastBehindLiveAtMs = 0L
         retryJob?.cancel()
+
+        val nextIsDrm = channel.drmLicenseUrl.isNotBlank() ||
+            channel.mimeType == MimeTypes.APPLICATION_MPD ||
+            channel.streamUrl.contains("/live/mpd/", ignoreCase = true)
+        val isDrmTransition = lastChannelWasDrm != nextIsDrm
+        lastChannelWasDrm = nextIsDrm
 
         val player = getOrCreatePlayer(preferences)
         audioEnhancer.updateSettings(
@@ -345,6 +371,15 @@ class OmniPlayerManager(private val context: Context) {
             )
         }
 
+        // On Amlogic/MediaTek TVs (e.g. Mi TV), switching between non-DRM IPTV and Widevine DRM
+        // without stopping first leaves the previous clear/secure hardware codec slot occupied,
+        // causing `OMX.amlogic.avc.decoder.awesome.secure` DECODER_INIT_FAILED!
+        if (isDrmTransition) {
+            OmniDiagnosticsLogger.log("PLAYER", "DRM transition (nextDrm=$nextIsDrm) -> stopping previous codec cleanly")
+            player.stop()
+            player.clearMediaItems()
+        }
+
         // Reset to global quality + audio priority on channel change
         player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
             base = player.trackSelectionParameters.buildUpon()
@@ -356,6 +391,10 @@ class OmniPlayerManager(private val context: Context) {
         )
 
         val mediaItem = buildMediaItem(channel)
+        OmniDiagnosticsLogger.log(
+            "PLAYER",
+            "Tune #${channel.channelNumber} ${channel.name} (drm=$nextIsDrm, l3=$useWidevineL3Fallback, mime=${mediaItem.localConfiguration?.mimeType ?: "auto"})"
+        )
 
         player.setMediaItem(mediaItem)
         player.prepare()
@@ -368,20 +407,28 @@ class OmniPlayerManager(private val context: Context) {
         } else {
             channel.streamUrl
         }
-        val (cleanStreamUrl, streamHeaders) = splitUrlAndPipeHeaders(rawUrl)
+        val (originalStreamUrl, streamHeaders) = splitUrlAndPipeHeaders(rawUrl)
         activeStreamHeaders = streamHeaders
+
+        // Use fresh pre-resolved redirect URL when Fast Channel Switching warmed this neighbor
+        val warmResolved = if (!useHlsFallback) preloader.getWarmResolvedUrl(originalStreamUrl) else null
+        val cleanStreamUrl = warmResolved ?: originalStreamUrl
+        if (warmResolved != null) {
+            OmniDiagnosticsLogger.log("PRELOAD", "HIT redirect URL for #${channel.channelNumber} ${channel.name}")
+        }
 
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(cleanStreamUrl))
             .setMediaId(channel.id)
 
         val urlLower = cleanStreamUrl.lowercase()
+        val origLower = originalStreamUrl.lowercase()
         val resolvedMime = when {
             skipForcedMimeFallback -> ""
             useHlsFallback && urlLower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
             channel.mimeType.isNotBlank() && !useHlsFallback -> channel.mimeType
-            urlLower.contains("/live/mpd/") || urlLower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
-            urlLower.contains(".m3u8") || urlLower.contains("/live/") || urlLower.contains("/render.m3u8") ->
+            origLower.contains("/live/mpd/") || urlLower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+            urlLower.contains(".m3u8") || origLower.contains("/live/") || urlLower.contains("/render.m3u8") ->
                 MimeTypes.APPLICATION_M3U8
             else -> ""
         }
@@ -389,13 +436,16 @@ class OmniPlayerManager(private val context: Context) {
             builder.setMimeType(resolvedMime)
         }
 
-        // Give slow partner streams (e.g. /HLSPartner/) a deeper live cushion to eliminate edge stalls
-        val targetLiveOffsetMs = if (urlLower.contains("/hlspartner/")) 36_000L else 20_000L
-        builder.setLiveConfiguration(
-            MediaItem.LiveConfiguration.Builder()
-                .setTargetOffsetMs(targetLiveOffsetMs)
-                .build()
-        )
+        // IMPORTANT: NEVER force a 20s targetOffsetMs on arbitrary IPTV HLS streams — many only have
+        // a 9–15s sliding window, causing `BEHIND_LIVE_WINDOW` errors every few seconds!
+        // Only apply a deeper live offset on JioTV's known slow `/HLSPartner/` streams.
+        if (origLower.contains("/hlspartner/") || urlLower.contains("/hlspartner/")) {
+            builder.setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(30_000L)
+                    .build()
+            )
+        }
 
         if (!useHlsFallback && channel.drmLicenseUrl.isNotBlank()) {
             val (cleanLicenseUrl, licenseHeaders) = splitUrlAndPipeHeaders(channel.drmLicenseUrl)
@@ -521,6 +571,7 @@ class OmniPlayerManager(private val context: Context) {
 
     fun release() {
         retryJob?.cancel()
+        preloader.clear()
         internetWatch.stop()
         currentChannel = null
         releasePlayerOnly()
@@ -678,6 +729,32 @@ class OmniPlayerManager(private val context: Context) {
 
         override fun onPlayerError(error: PlaybackException) {
             val channel = currentChannel
+            val errorDetail = buildErrorDetail(error)
+            OmniDiagnosticsLogger.log(
+                "PLAYER_ERR",
+                "#${channel?.channelNumber ?: -1} ${channel?.name.orEmpty()} code=${error.errorCodeName} detail=$errorDetail"
+            )
+
+            // 1. Silent BEHIND_LIVE_WINDOW recovery (standard Media3 recommendation — fixes IPTV popups every few seconds!)
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && channel != null) {
+                val now = System.currentTimeMillis()
+                if (now - lastBehindLiveAtMs > 15_000L) {
+                    behindLiveRecoveries = 0
+                }
+                lastBehindLiveAtMs = now
+                behindLiveRecoveries++
+                if (behindLiveRecoveries <= 5) {
+                    OmniDiagnosticsLogger.log("PLAYER", "Silent BEHIND_LIVE_WINDOW recovery #$behindLiveRecoveries -> seekToDefaultPosition()")
+                    val player = exoPlayer
+                    if (player != null) {
+                        player.seekToDefaultPosition()
+                        player.prepare()
+                        player.playWhenReady = true
+                        return
+                    }
+                }
+            }
+
             if (isOffline || !internetWatch.isNetworkConnected()) {
                 isOffline = true
                 retryJob?.cancel()
@@ -692,33 +769,46 @@ class OmniPlayerManager(private val context: Context) {
 
             val attempt = _playbackState.value.retryAttempt + 1
             val maxRetries = currentPreferences.maxRetryCount
-            val errorDetail = buildErrorDetail(error)
             val isDrmError = error.errorCodeName.contains("DRM", ignoreCase = true)
             val isParsingError = error.errorCodeName.contains("PARSING", ignoreCase = true)
+            val isDecoderInitError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                error.errorCodeName.contains("DECODER_INIT", ignoreCase = true) ||
+                error.cause?.message?.contains("Decoder init failed", ignoreCase = true) == true
+            val isSecureDecoderError = error.cause?.message?.contains(".secure", ignoreCase = true) == true
             val httpStatus = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
             val isHttpServerFailure = httpStatus != null && (httpStatus >= 500 || httpStatus == 404)
             val isMpdChannel = channel != null &&
                 (channel.mimeType == MimeTypes.APPLICATION_MPD ||
-                    channel.streamUrl.contains("/live/mpd/", ignoreCase = true))
+                    channel.streamUrl.contains("/live/mpd/", ignoreCase = true) ||
+                    channel.drmLicenseUrl.isNotBlank())
 
-            // Smart recovery inspired by Fenyx JTV:
-            // 1. On parsing/format mismatch -> retry once WITHOUT forced mimeType so ExoPlayer sniffs real format
-            // 2. On DRM error -> try Widevine L3 security level first, then HLS fallback
-            // 3. On HTTP 500 / 404 on /live/mpd/<id> -> try HLS fallback immediately
+            var rebuildPlayerBeforeRetry = false
+
+            // Smart recovery for Amlogic/Mi TV secure decoder failures, DRM, parsing mismatches, and JioTV fallback:
             val recoveryNote = when {
+                channel != null && isMpdChannel && (isSecureDecoderError || isDecoderInitError || isDrmError) &&
+                    !useWidevineL3Fallback -> {
+                    // Use non-secure Widevine L3 decoder & rebuild ExoPlayer so Amlogic frees the stuck codec slot!
+                    useWidevineL3Fallback = true
+                    deviceNeedsL3Fallback = true
+                    rebuildPlayerBeforeRetry = true
+                    "Switching to Widevine L3 decoder..."
+                }
+                channel != null && isMpdChannel && !useHlsFallback &&
+                    (isHttpServerFailure || isDrmError || isDecoderInitError || attempt >= 2) &&
+                    buildHlsFallbackUrl(channel.streamUrl) != null -> {
+                    useHlsFallback = true
+                    rebuildPlayerBeforeRetry = isDecoderInitError
+                    "Trying HLS fallback..."
+                }
+                channel != null && isDecoderInitError && !forceSoftwareVideoFallback -> {
+                    forceSoftwareVideoFallback = true
+                    rebuildPlayerBeforeRetry = true
+                    "Switching to compatibility decoder..."
+                }
                 channel != null && isParsingError && !skipForcedMimeFallback -> {
                     skipForcedMimeFallback = true
                     "Retrying with auto-detected stream format..."
-                }
-                channel != null && isMpdChannel && isDrmError && !useWidevineL3Fallback -> {
-                    useWidevineL3Fallback = true
-                    "Trying Widevine L3 mode..."
-                }
-                channel != null && isMpdChannel && !useHlsFallback &&
-                    (isHttpServerFailure || isDrmError || attempt >= 2) &&
-                    buildHlsFallbackUrl(channel.streamUrl) != null -> {
-                    useHlsFallback = true
-                    "Trying HLS fallback..."
                 }
                 else -> "Reconnecting ($attempt/$maxRetries)..."
             }
@@ -733,18 +823,25 @@ class OmniPlayerManager(private val context: Context) {
                 }
                 retryJob?.cancel()
                 retryJob = scope.launch {
-                    val isInstantFallback = attempt == 1 && (useHlsFallback || useWidevineL3Fallback || skipForcedMimeFallback)
+                    val isInstantFallback = rebuildPlayerBeforeRetry ||
+                        (attempt == 1 && (useHlsFallback || useWidevineL3Fallback || skipForcedMimeFallback))
                     val backoffMs = if (isInstantFallback) {
-                        400L
+                        350L
                     } else {
                         (attempt * 1_200L).coerceAtMost(3_000L)
                     }
                     delay(backoffMs)
-                    val player = exoPlayer ?: return@launch
                     val ch = currentChannel ?: return@launch
-                    player.setMediaItem(buildMediaItem(ch))
-                    player.prepare()
-                    player.playWhenReady = true
+                    val activePlayer = if (rebuildPlayerBeforeRetry) {
+                        OmniDiagnosticsLogger.log("PLAYER", "Rebuilding ExoPlayer cleanly to free stuck hardware decoder")
+                        releasePlayerOnly()
+                        buildPlayer(currentPreferences).also { exoPlayer = it }
+                    } else {
+                        exoPlayer ?: return@launch
+                    }
+                    activePlayer.setMediaItem(buildMediaItem(ch))
+                    activePlayer.prepare()
+                    activePlayer.playWhenReady = true
                 }
             } else {
                 _playbackState.update {
@@ -817,5 +914,52 @@ class OmniPlayerManager(private val context: Context) {
         return known?.displayName
             ?: format.label
             ?: if (lang == "und") "Subtitles ${index + 1}" else lang.uppercase()
+    }
+}
+
+/**
+ * One-shot wrapper around [DefaultHttpDataSource] that immediately serves a pre-warmed
+ * manifest from [ChannelPreloader] when available, then passes all subsequent reads
+ * (segments and live playlist refreshes) directly through to the network.
+ */
+@OptIn(UnstableApi::class)
+private class WarmManifestDataSource(
+    private val upstream: DataSource,
+    private val preloader: ChannelPreloader
+) : DataSource {
+    private var activeSource: DataSource? = null
+    private val listeners = mutableListOf<TransferListener>()
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners += transferListener
+        upstream.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        if (dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) {
+            val warm = preloader.consumeWarmManifest(dataSpec.uri.toString())
+            val bytes = warm?.manifestBytes
+            if (bytes != null && bytes.isNotEmpty()) {
+                val mem = ByteArrayDataSource(bytes)
+                listeners.forEach { mem.addTransferListener(it) }
+                activeSource = mem
+                return mem.open(dataSpec.withUri(Uri.parse(warm.resolvedUrl)))
+            }
+        }
+        activeSource = upstream
+        return upstream.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = activeSource?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        activeSource?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        activeSource?.close()
+        activeSource = null
     }
 }

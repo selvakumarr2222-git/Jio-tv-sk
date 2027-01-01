@@ -17,7 +17,10 @@ class SettingsBackupManagerTest {
                 "https://addon.example.com/manifest.json"
             ),
             customM3uUrl = "https://example.com/custom.m3u",
-            includeIptvOrgTamil = true
+            includeIptvOrgTamil = true,
+            fastChannelSwitchingEnabled = false,
+            captureLogsEnabled = true,
+            preferredChannelSources = mapOf("kalaignar tv" to "iptvorg_KalaignarTV.in@SD")
         )
         val exported = "\uFEFF" + SettingsBackupManager.exportToJson(prefs)
         val parsed = SettingsBackupManager.parseBackupJson(exported)
@@ -26,6 +29,9 @@ class SettingsBackupManagerTest {
         assertEquals(prefs.additionalM3uUrls, payload.additionalM3uUrls)
         assertEquals(prefs.customM3uUrl, payload.customM3uUrl)
         assertTrue(payload.includeIptvOrgTamil)
+        assertEquals(false, payload.fastChannelSwitchingEnabled)
+        assertEquals(true, payload.captureLogsEnabled)
+        assertEquals(prefs.preferredChannelSources, payload.preferredChannelSources)
     }
 
     @Test

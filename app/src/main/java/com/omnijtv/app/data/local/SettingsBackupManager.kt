@@ -50,7 +50,10 @@ data class SettingsBackupPayload(
     val additionalM3uUrls: List<String> = emptyList(),
     val customM3uUrl: String = "",
     val useCompatibilityVideoView: Boolean = false,
-    val deadIptvChannelIds: List<String> = emptyList()
+    val deadIptvChannelIds: List<String> = emptyList(),
+    val fastChannelSwitchingEnabled: Boolean = true,
+    val captureLogsEnabled: Boolean = true,
+    val preferredChannelSources: Map<String, String> = emptyMap()
 )
 
 object SettingsBackupManager {
@@ -92,7 +95,10 @@ object SettingsBackupManager {
             additionalM3uUrls = prefs.additionalM3uUrls,
             customM3uUrl = prefs.customM3uUrl,
             useCompatibilityVideoView = prefs.useCompatibilityVideoView,
-            deadIptvChannelIds = prefs.deadIptvChannelIds.toList()
+            deadIptvChannelIds = prefs.deadIptvChannelIds.toList(),
+            fastChannelSwitchingEnabled = prefs.fastChannelSwitchingEnabled,
+            captureLogsEnabled = prefs.captureLogsEnabled,
+            preferredChannelSources = prefs.preferredChannelSources
         )
         return json.encodeToString(SettingsBackupPayload.serializer(), payload)
     }
