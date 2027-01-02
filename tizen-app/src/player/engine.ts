@@ -71,6 +71,11 @@ function safeShortUrl(raw: string): string {
   }
 }
 
+interface ShakaPreloadManager {
+  destroy: () => Promise<unknown>;
+  waitForFinish?: () => Promise<unknown>;
+}
+
 // Minimal type facade for shaka-player dynamic import so strict TS builds stay clean across versions.
 interface ShakaPlayerInstance {
   attach: (video: HTMLVideoElement) => Promise<void>;
@@ -83,7 +88,17 @@ interface ShakaPlayerInstance {
       fn: (type: number, request: { uris: string[]; headers: Record<string, string> }) => void,
     ) => void;
   } | null;
-  load: (url: string, startTime?: number | null, mimeType?: string) => Promise<void>;
+  preload?: (
+    assetUri: string,
+    startTime?: number | null,
+    mimeType?: string | null,
+    config?: Record<string, unknown> | null,
+  ) => Promise<ShakaPreloadManager | null>;
+  load: (
+    assetUriOrPreloader: string | ShakaPreloadManager,
+    startTime?: number | null,
+    mimeType?: string,
+  ) => Promise<void>;
   getVariantTracks: () => Array<{
     id: number;
     height?: number;
@@ -170,7 +185,12 @@ export class DualStreamPlayer {
   private autoAudioApplied = false;
   private triedAvPlay = false;
   private alternateIdx = 0;
+  private loadStartedAt = 0;
   private loadSeq = 0;
+  // In-memory fast-zap caches: Shaka PreloadManagers for live DASH & raw .m3u8 text for HLS.
+  private readonly shakaPreloads = new Map<number, { mgr: ShakaPreloadManager; url: string; ts: number }>();
+  private readonly hlsManifestCache = new Map<string, { data: string; ts: number }>();
+  private readonly licenseHeadersByUrl = new Map<string, Record<string, string>>();
 
   constructor(video: HTMLVideoElement, callbacks: PlayerCallbacks) {
     this.video = video;
@@ -199,6 +219,10 @@ export class DualStreamPlayer {
 
     this.video.addEventListener('playing', () => {
       this.clearWaitingTimer();
+      if (!this.hasPlayedOnce && this.loadStartedAt > 0 && this.currentSource) {
+        const ms = Date.now() - this.loadStartedAt;
+        logDiag('info', 'ZAP_TIME', `First frame in ${ms}ms (${this.activeKind.toUpperCase()})`);
+      }
       this.hasPlayedOnce = true;
       this.hlsNetworkRecoveries = 0;
       this.lastProgressTime = this.video.currentTime;
@@ -368,6 +392,85 @@ export class DualStreamPlayer {
     return true;
   }
 
+  /**
+   * Background fast-zap preloader:
+   * - For live DASH when Shaka is active: uses Shaka v5 native PreloadManager (pre-fetches MPD + init segment).
+   * - For HLS: fetches the .m3u8 playlist text into RAM so TokenAwareHlsLoader serves it in 0 ms.
+   */
+  public preloadStream(source: StreamSource): void {
+    if (source.isCatchup || !source.url) return;
+    if (source.kind === 'dash' && this.shaka && typeof this.shaka.preload === 'function') {
+      const existing = this.shakaPreloads.get(source.channelId);
+      if (existing && existing.url === source.url && Date.now() - existing.ts < 45_000) {
+        return;
+      }
+      if (existing) {
+        void existing.mgr.destroy().catch(() => {});
+        this.shakaPreloads.delete(source.channelId);
+      }
+      // Keep at most 2 preloaded DASH managers in RAM (+1 / -1) so TV memory stays light.
+      while (this.shakaPreloads.size >= 2) {
+        const oldestKey = this.shakaPreloads.keys().next().value;
+        if (oldestKey === undefined) break;
+        const old = this.shakaPreloads.get(oldestKey);
+        this.shakaPreloads.delete(oldestKey);
+        if (old) void old.mgr.destroy().catch(() => {});
+      }
+      if (source.licenseUrl) {
+        this.licenseHeadersByUrl.set(source.licenseUrl, source.headers);
+      }
+      const shakaPlayer = this.shaka;
+      void (async () => {
+        try {
+          const robustness = await detectWidevineRobustness();
+          if (this.shaka !== shakaPlayer) return;
+          const drmCfg: Record<string, unknown> = source.licenseUrl
+            ? {
+                servers: { 'com.widevine.alpha': source.licenseUrl },
+                advanced: {
+                  'com.widevine.alpha': {
+                    videoRobustness: [robustness.video],
+                    audioRobustness: [robustness.audio],
+                  },
+                },
+              }
+            : {};
+          const mimeHint = /\.mpd(\?|$)/i.test(source.url) ? 'application/dash+xml' : null;
+          const mgr = await shakaPlayer.preload?.(source.url, null, mimeHint, { drm: drmCfg });
+          if (mgr) {
+            this.shakaPreloads.set(source.channelId, { mgr, url: source.url, ts: Date.now() });
+            logDiagDebug('PRELOAD', `Shaka preloaded ch#${source.channelId} (MPD + init ready)`);
+          }
+        } catch {
+          // Ignore silent preload error so active playback is never affected.
+        }
+      })();
+      return;
+    }
+
+    if (source.kind === 'hls' && typeof fetch === 'function') {
+      const hit = this.hlsManifestCache.get(source.url);
+      if (hit && Date.now() - hit.ts < 20_000) return;
+      void fetch(source.url, { method: 'GET', credentials: 'omit' })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const text = await res.text();
+          if (text.includes('#EXTM3U')) {
+            this.hlsManifestCache.set(source.url, { data: text, ts: Date.now() });
+            while (this.hlsManifestCache.size > 6) {
+              const firstKey = this.hlsManifestCache.keys().next().value;
+              if (firstKey === undefined) break;
+              this.hlsManifestCache.delete(firstKey);
+            }
+            logDiagDebug('PRELOAD', `HLS manifest cached (${text.length}B) for ch#${source.channelId}`);
+          }
+        })
+        .catch(() => {
+          // Ignore CORS/network errors on silent prefetch.
+        });
+    }
+  }
+
   public async load(source: StreamSource): Promise<void> {
     const seq = ++this.loadSeq;
     const reuseWarmShaka = source.kind === 'dash' && this.shaka !== null && this.activeKind === 'dash';
@@ -375,6 +478,7 @@ export class DualStreamPlayer {
     if (seq !== this.loadSeq) return;
 
     this.currentSource = source;
+    this.loadStartedAt = Date.now();
     this.latestHdneaToken = extractHdneaToken(source.url) || '';
     this.hasPlayedOnce = false;
     this.hlsNetworkRecoveries = 0;
@@ -419,7 +523,9 @@ export class DualStreamPlayer {
 
     const BaseLoader = Hls.DefaultConfig.loader;
     const getToken = (): string => this.latestHdneaToken;
-    // Rewrite outgoing Jio manifest/segment/key URLs with the newest refreshed __hdnea__ token.
+    const manifestCache = this.hlsManifestCache;
+    // Rewrite outgoing Jio manifest/segment/key URLs with the newest refreshed __hdnea__ token,
+    // and serve pre-fetched live .m3u8 manifests straight from RAM in 0 ms!
     class TokenAwareHlsLoader extends BaseLoader {
       override load(
         context: Parameters<InstanceType<typeof BaseLoader>['load']>[0],
@@ -429,6 +535,31 @@ export class DualStreamPlayer {
         const tok = getToken();
         if (tok && isJioStreamHost(context.url)) {
           context.url = replaceHdneaToken(context.url, tok);
+        }
+        const cached = manifestCache.get(context.url);
+        if (cached && Date.now() - cached.ts < 20_000) {
+          manifestCache.delete(context.url);
+          const now = performance.now();
+          logDiagDebug('PRELOAD', 'HLS RAM manifest cache HIT (0ms)');
+          window.setTimeout(() => {
+            callbacks.onSuccess(
+              { url: context.url, data: cached.data },
+              {
+                aborted: false,
+                loaded: cached.data.length,
+                retry: 0,
+                total: cached.data.length,
+                chunkCount: 1,
+                bwEstimate: 4_000_000,
+                loading: { start: now, first: now, end: now },
+                parsing: { start: 0, end: 0 },
+                buffering: { start: 0, first: 0, end: 0 },
+              },
+              context,
+              null,
+            );
+          }, 0);
+          return;
         }
         super.load(context, config, callbacks);
       }
@@ -440,7 +571,7 @@ export class DualStreamPlayer {
       lowLatencyMode: false,
       startFragPrefetch: true,
       liveDurationInfinity: true,
-      liveSyncDurationCount: isExternal ? 4 : isPartner ? 4 : 3,
+      liveSyncDurationCount: isExternal ? 3 : isPartner ? 3 : 2,
       liveMaxLatencyDurationCount: isExternal ? 18 : 14,
       maxBufferLength: isExternal ? 45 : 36,
       maxMaxBufferLength: 90,
@@ -458,9 +589,9 @@ export class DualStreamPlayer {
       manifestLoadingRetryDelay: 250,
       manifestLoadingTimeOut: isPartner ? 8000 : 11000,
       loader: TokenAwareHlsLoader,
-      // Optimistic initial estimate so HD channels start crisp instead of ramping from ~320p.
-      abrEwmaDefaultEstimate: 4_500_000,
-      abrBandWidthUpFactor: 0.8,
+      // Moderate initial estimate so the first video chunk downloads fast, then ramps to full HD cleanly.
+      abrEwmaDefaultEstimate: 1_500_000,
+      abrBandWidthUpFactor: 0.85,
       abrBandWidthFactor: 0.85,
       abrEwmaFastLive: 3.0,
       abrEwmaSlowLive: 12.0,
@@ -690,26 +821,32 @@ export class DualStreamPlayer {
         this.cb.onEngineInfo?.('Shaka Player (DASH · warm)');
       }
 
+      if (source.licenseUrl) {
+        this.licenseHeadersByUrl.set(source.licenseUrl, source.headers);
+      }
+
       player.configure({
         drm: drmConfig,
         manifest: {
           dash: {
             enableFastSwitching: true,
             autoCorrectDrift: true,
+            ignoreMinBufferTime: true,
+            ignoreSuggestedPresentationDelay: true,
           },
         },
         abr: {
           enabled: true,
-          defaultBandwidthEstimate: 4_500_000,
-          bandwidthUpgradeTarget: 0.85,
+          defaultBandwidthEstimate: 1_200_000,
+          bandwidthUpgradeTarget: 0.82,
           bandwidthDowngradeTarget: 0.95,
-          switchInterval: 15,
-          minBufferAheadToUpgrade: 6,
+          switchInterval: 4,
+          minBufferAheadToUpgrade: 3,
           clearBufferSwitch: false,
         },
         streaming: {
           bufferingGoal: isPartner ? 36 : 32,
-          rebufferingGoal: 1.0,
+          rebufferingGoal: 0.5,
           bufferBehind: 20,
           ignoreTextStreamFailures: true,
           disableTextPrefetch: true,
@@ -720,7 +857,7 @@ export class DualStreamPlayer {
           safeSeekEndOffset: 0.5,
           liveSync: {
             enabled: true,
-            targetLatency: isPartner ? 24 : 14,
+            targetLatency: isPartner ? 18 : 10,
             targetLatencyTolerance: 1.5,
             maxPlaybackRate: 1.005,
             minPlaybackRate: 0.995,
@@ -743,7 +880,9 @@ export class DualStreamPlayer {
           request.uris = request.uris.map((u) => (isJioStreamHost(u) ? replaceHdneaToken(u, tok) : u));
         }
         if (type === licenseType) {
-          for (const [k, v] of Object.entries(source.headers)) {
+          const uri = Array.isArray(request.uris) ? request.uris[0] : '';
+          const hdrs = (uri && this.licenseHeadersByUrl.get(uri)) || source.headers;
+          for (const [k, v] of Object.entries(hdrs)) {
             if (!v || FORBIDDEN_XHR_HEADERS.has(k.toLowerCase())) continue;
             request.headers[k] = v;
           }
@@ -751,7 +890,22 @@ export class DualStreamPlayer {
       });
 
       const mimeHint = /\.mpd(\?|$)/i.test(source.url) ? 'application/dash+xml' : undefined;
-      await player.load(source.url, undefined, mimeHint);
+      const pre = this.shakaPreloads.get(source.channelId);
+      if (pre) {
+        this.shakaPreloads.delete(source.channelId);
+      }
+      if (pre && pre.url === source.url && Date.now() - pre.ts < 45_000) {
+        logDiag('info', 'PRELOAD', `Shaka PreloadManager HIT for ch#${source.channelId}!`);
+        try {
+          await player.load(pre.mgr);
+        } catch {
+          void pre.mgr.destroy().catch(() => {});
+          await player.load(source.url, undefined, mimeHint);
+        }
+      } else {
+        if (pre) void pre.mgr.destroy().catch(() => {});
+        await player.load(source.url, undefined, mimeHint);
+      }
       if (seq !== this.loadSeq) return;
       if (this.preferredQuality !== 'auto') {
         this.applyQuality(this.preferredQuality);
@@ -1117,6 +1271,10 @@ export class DualStreamPlayer {
           // Fall through to full destroy if warm unload fails.
         }
       }
+      for (const pre of this.shakaPreloads.values()) {
+        void pre.mgr.destroy().catch(() => {});
+      }
+      this.shakaPreloads.clear();
       try {
         await this.shaka.destroy();
       } catch {

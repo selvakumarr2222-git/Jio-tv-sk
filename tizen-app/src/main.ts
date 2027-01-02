@@ -443,7 +443,7 @@ function buildDiagnosticReportText(): string {
     })
     .join('; ');
   const meta: Record<string, string | number | boolean> = {
-    AppVersion: 'v0.14.0',
+    AppVersion: 'v0.15.0',
     Environment: info?.isTizen ? 'Samsung Tizen TV' : 'Web Preview',
     Model: info?.model || 'Unknown',
     Firmware: info?.firmware || 'Unknown',
@@ -1794,7 +1794,7 @@ function renderSettingsTab(): string {
       <h1 class="stage-title">Settings & Diagnostics</h1>
       <div class="stage-meta" style="display:flex;align-items:center;gap:0.75rem">
         <button id="btn-jump-logs-top" class="btn-primary" style="padding:0.42rem 0.9rem;font-size:0.84rem" data-focusable="true">Logs &amp; QR (${errorCount} err)</button>
-        <span>v0.14.0 · Samsung Tizen 10</span>
+        <span>v0.15.0 · Samsung Tizen 10</span>
       </div>
     </header>
     <div class="stage-scroll">
@@ -3051,33 +3051,32 @@ function scheduleZapPreload(currentChannel: Channel, playlist: Channel[]): void 
   const tokenAtStart = creds.accessToken;
   preloadTimer = window.setTimeout(() => {
     preloadTimer = null;
-    void (async () => {
-      for (const nIdx of neighbours) {
-        if (myPreloadSeq !== preloadSeq || !state.playerOpen || state.demoMode) return;
-        const target = playlist[nIdx];
-        if (
-          !target ||
-          target.sourceType === 'iptv' ||
-          target.sourceType === 'addon' ||
-          streamCache.hasValid(target.id, tokenAtStart)
-        ) {
-          continue;
-        }
-        try {
-          const src = await resolveStreamUrl(target, undefined, false);
-          if (myPreloadSeq !== preloadSeq || !state.playerOpen) return;
-          const latestToken = loadCredentials()?.accessToken || tokenAtStart;
-          if (streamCache.put(target.id, src, latestToken)) {
-            logDiag('info', 'PRELOAD', `Pre-resolved #${target.number} ${target.name} for fast zap.`);
-            // Warm DNS/TLS/CDN edge for the next/previous channel manifest quietly without blocking playback.
-            if (typeof fetch === 'function' && src.url) {
-              void fetch(src.url, { method: 'GET', mode: 'no-cors', credentials: 'omit' }).catch(() => {});
-            }
+    const warmOne = async (nIdx: number, deepPreload: boolean): Promise<void> => {
+      if (myPreloadSeq !== preloadSeq || !state.playerOpen || state.demoMode) return;
+      const target = playlist[nIdx];
+      if (!target || target.sourceType === 'iptv' || target.sourceType === 'addon') return;
+      if (streamCache.hasValid(target.id, tokenAtStart)) return;
+      try {
+        const src = await resolveStreamUrl(target, undefined, false);
+        if (myPreloadSeq !== preloadSeq || !state.playerOpen) return;
+        const latestToken = loadCredentials()?.accessToken || tokenAtStart;
+        if (streamCache.put(target.id, src, latestToken)) {
+          logDiag('info', 'PRELOAD', `Pre-resolved #${target.number} ${target.name} for fast zap.`);
+          if (deepPreload) {
+            playerInstance?.preloadStream(src);
           }
-        } catch {
-          // Ignore silent prefetch errors so active playback is never affected.
         }
+      } catch {
+        // Ignore silent prefetch errors so active playback is never affected.
       }
+    };
+    void (async () => {
+      // Pre-resolve + deep-preload immediate neighbours (+1, -1) in parallel first!
+      const immediate = neighbours.slice(0, 2);
+      await Promise.all(immediate.map((nIdx) => warmOne(nIdx, true)));
+      // Then quietly pre-resolve +2 / -2 URLs without competing for bandwidth.
+      const further = neighbours.slice(2);
+      await Promise.all(further.map((nIdx) => warmOne(nIdx, false)));
     })();
   }, 150);
 }
