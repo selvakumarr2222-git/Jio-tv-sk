@@ -53,6 +53,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 enum class AppScreen {
+    SPLASH,
     ONBOARDING,
     HOME,
     GUIDE,
@@ -221,7 +222,7 @@ class MainViewModel(
 
     val playbackState: StateFlow<PlaybackUiState> = playerManager.playbackState
 
-    private val _currentScreen = MutableStateFlow(AppScreen.HOME)
+    private val _currentScreen = MutableStateFlow(AppScreen.SPLASH)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
 
     private val _activeChannel = MutableStateFlow<Channel?>(null)
@@ -259,9 +260,13 @@ class MainViewModel(
     // Tracks whichever channel card currently has TV D-pad focus (for Green favorite hotkey)
     private val _focusedChannel = MutableStateFlow<Channel?>(null)
 
-    // Incremented whenever Home should restore TV focus onto the active/last-played channel card
+    // Incremented whenever Home should restore TV focus onto the active/last-played or post-delete channel card
     private val _homeFocusRestoreTrigger = MutableStateFlow(0)
     val homeFocusRestoreTrigger: StateFlow<Int> = _homeFocusRestoreTrigger.asStateFlow()
+
+    // Optional one-shot focus target override (e.g. previous channel right after deleting a channel on Home)
+    private val _pendingHomeFocusChannelId = MutableStateFlow<String?>(null)
+    val pendingHomeFocusChannelId: StateFlow<String?> = _pendingHomeFocusChannelId.asStateFlow()
 
     // Triggered when the remote mic button opens Search and asks to immediately launch speech UI
     private val _autoStartVoiceSearch = MutableStateFlow(false)
@@ -320,7 +325,7 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             channelRepository.ensureInitialized()
-            val initialPrefs = preferences.first()
+            val initialPrefs = preferencesRepository.preferencesFlow.first()
             if (initialPrefs.includeIptvOrgTamil && !channelRepository.hasIptvOrgChannels()) {
                 channelRepository.syncIptvOrgTamil()
             } else if (!initialPrefs.includeIptvOrgTamil && channelRepository.hasIptvOrgChannels()) {
@@ -329,9 +334,10 @@ class MainViewModel(
             isInitialized.value = true
         }
 
-        // Sync onboarding gate & startup auto-play once preferences and channels are ready
+        // Sync onboarding gate & startup auto-play once REAL DataStore preferences and channels are ready
+        // (avoids ever flashing HOME before ONBOARDING on cold start!)
         viewModelScope.launch {
-            combine(preferences, channelByNumber, isInitialized) { prefs, map, ready ->
+            combine(preferencesRepository.preferencesFlow, channelByNumber, isInitialized) { prefs, map, ready ->
                 Triple(prefs, map, ready)
             }.collect { (prefs, map, ready) ->
                 if (!ready) return@collect
@@ -342,7 +348,7 @@ class MainViewModel(
                     _currentScreen.value = AppScreen.ONBOARDING
                 } else if (!didAttemptStartupAutoPlay) {
                     didAttemptStartupAutoPlay = true
-                    if (_currentScreen.value == AppScreen.ONBOARDING) {
+                    if (_currentScreen.value == AppScreen.SPLASH || _currentScreen.value == AppScreen.ONBOARDING) {
                         _currentScreen.value = AppScreen.HOME
                     }
                     val lastNum = prefs.lastWatchedChannelNumber
@@ -732,6 +738,17 @@ class MainViewModel(
     fun switchChannelSource(variant: Channel, openPlayer: Boolean = true) {
         val groupKey = ChannelIndexEngine.normalizeGroupKey(variant)
         val label = ChannelIndexEngine.resolveSourceLabel(variant, preferences.value.additionalM3uUrls)
+        val anchorEntry = homeUiState.value.displayedChannels.firstOrNull { item ->
+            ChannelIndexEngine.normalizeGroupKey(item.channel) == groupKey
+        }?.alternateSources?.firstOrNull()
+        val tunedVariant = if (anchorEntry != null) {
+            variant.copy(
+                channelNumber = anchorEntry.channelNumber,
+                category = anchorEntry.category
+            )
+        } else {
+            variant
+        }
         viewModelScope.launch {
             val updated = preferences.value.preferredChannelSources.toMutableMap()
             updated[groupKey] = variant.id
@@ -739,10 +756,10 @@ class MainViewModel(
         }
         com.omnijtv.app.core.util.OmniDiagnosticsLogger.log(
             "SOURCE",
-            "Switched \"${variant.name}\" -> $label (${variant.id})"
+            "Switched \"${variant.name}\" -> $label (${variant.id}, kept #${tunedVariant.channelNumber})"
         )
         showQuickToast("Source: $label")
-        tuneToChannel(variant, openPlayer = openPlayer)
+        tuneToChannel(tunedVariant, openPlayer = openPlayer)
     }
 
     fun setFastChannelSwitchingEnabled(enabled: Boolean) {
@@ -955,7 +972,8 @@ class MainViewModel(
 
         // Never hijack soft/hardware keyboard keys during Onboarding, Settings, dialogs, or while typing in a text field
         val screen = _currentScreen.value
-        if (screen == AppScreen.ONBOARDING ||
+        if (screen == AppScreen.SPLASH ||
+            screen == AppScreen.ONBOARDING ||
             screen == AppScreen.SETTINGS ||
             _isSearchDialogOpen.value ||
             _isJioLoginDialogOpen.value ||
@@ -1220,8 +1238,13 @@ class MainViewModel(
         preferencesRepository.setVolumeLevellingEnabled(enabled)
     }
 
+    fun consumePendingHomeFocus() {
+        _pendingHomeFocusChannelId.value = null
+    }
+
     fun hideChannel(channel: Channel) = viewModelScope.launch {
         val currentList = homeUiState.value.displayedChannels.map { it.channel }
+        val removedIdx = currentList.indexOfFirst { it.id == channel.id }
         val updated = preferences.value.hiddenChannelIds + channel.id
         preferencesRepository.setHiddenChannelIds(updated)
         val msg = "Removed \"${channel.name}\" from channel list. Restore anytime in Settings → Channels."
@@ -1238,6 +1261,19 @@ class MainViewModel(
             } else {
                 exitPlayerToHome()
             }
+        } else if (_currentScreen.value == AppScreen.HOME || _currentScreen.value == AppScreen.GUIDE) {
+            // Prefer the PREVIOUS visible channel (falling back to next if deleting the very first item)
+            val prevOrNext = if (removedIdx > 0) {
+                (removedIdx - 1 downTo 0).firstNotNullOfOrNull { idx ->
+                    currentList[idx].takeIf { it.id !in updated }
+                } ?: (removedIdx + 1 until currentList.size).firstNotNullOfOrNull { idx ->
+                    currentList[idx].takeIf { it.id !in updated }
+                }
+            } else {
+                currentList.firstOrNull { it.id != channel.id && it.id !in updated }
+            }
+            _pendingHomeFocusChannelId.value = prevOrNext?.id
+            _homeFocusRestoreTrigger.update { it + 1 }
         }
     }
 

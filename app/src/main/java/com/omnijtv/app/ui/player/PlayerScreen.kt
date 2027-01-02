@@ -351,11 +351,11 @@ fun PlayerScreen(
             )
         }
 
-        // Delayed Buffering Indicator (700 ms threshold, inspired by Fenyx JTV so quick zaps feel instant)
+        // Delayed Buffering Indicator (5s threshold so channels that open within 5s never flash a spinner)
         var showDelayedSpinner by remember { mutableStateOf(false) }
         LaunchedEffect(playbackState.isBuffering, playbackState.errorMessage) {
             if (playbackState.isBuffering && playbackState.errorMessage == null) {
-                delay(700L)
+                delay(5_000L)
                 showDelayedSpinner = true
             } else {
                 showDelayedSpinner = false
@@ -1110,7 +1110,8 @@ fun PlayerScreen(
             }
         }
 
-        // Quick Channel Drawer (Side sheet — toggled by Red remote button or D-Pad Up/Down in Mode B)
+        // Quick Channel Drawer (Floating rounded box — opened by D-pad Left, Red button, or Mode B Up/Down)
+        // Moving Up/Down only highlights; channel changes ONLY on OK press. Back/Right closes without changing.
         if (quickChannelDrawerOpen) {
             BackHandler(enabled = !editNumberDialogOpen && activeDrawer == PlayerDrawerPanel.NONE) {
                 onCloseQuickDrawer()
@@ -1120,46 +1121,81 @@ fun PlayerScreen(
             visible = quickChannelDrawerOpen,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterStart)
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .safeDrawingPadding()
+                .padding(start = 14.dp, top = 22.dp, bottom = 22.dp)
         ) {
             val drawerFocus = remember { FocusRequester() }
+            val drawerListState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val targetDrawerId = channel?.id ?: allChannels.firstOrNull()?.channel?.id
             LaunchedEffect(Unit) {
+                val activeIdx = allChannels.indexOfFirst { it.channel.id == targetDrawerId }
+                if (activeIdx >= 0) {
+                    drawerListState.scrollToItem(index = activeIdx, scrollOffset = -120)
+                }
                 withFrameNanos { }
                 withFrameNanos { }
                 runCatching { drawerFocus.requestFocus() }
             }
-            val targetDrawerId = channel?.id ?: allChannels.firstOrNull()?.channel?.id
+            val floatingShape = RoundedCornerShape(
+                topStart = 18.dp,
+                bottomStart = 18.dp,
+                topEnd = 28.dp,
+                bottomEnd = 28.dp
+            )
             Surface(
                 modifier = Modifier
-                    .fillMaxHeight()
-                    .widthIn(min = 300.dp, max = 380.dp),
-                color = OmniColors.Surface.copy(alpha = 0.96f),
-                border = BorderStroke(2.dp, OmniColors.PrimaryGold)
+                    .fillMaxHeight(0.86f)
+                    .widthIn(min = 290.dp, max = 370.dp)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                            onCloseQuickDrawer()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                shape = floatingShape,
+                color = OmniColors.Surface.copy(alpha = 0.94f),
+                border = BorderStroke(1.5.dp, OmniColors.PrimaryGold.copy(alpha = 0.85f)),
+                shadowElevation = if (com.omnijtv.app.ui.theme.LocalIsLowRamTv.current) 0.dp else 18.dp
             ) {
                 Column(
-                    modifier = Modifier
-                        .safeDrawingPadding()
-                        .padding(16.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Quick Channels",
-                            color = OmniColors.PrimaryGold,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = scaledSp(20f)
-                        )
-                        IconButton(onClick = onCloseQuickDrawer) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Channels",
+                                color = OmniColors.PrimaryGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(20f)
+                            )
+                            Text(
+                                text = "OK to switch • Right/Back to close",
+                                color = OmniColors.TextMuted,
+                                fontSize = scaledSp(11f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onCloseQuickDrawer,
+                            modifier = Modifier.tvFocusRing()
+                        ) {
                             Icon(Icons.Rounded.Close, contentDescription = "Close", tint = OmniColors.TextPrimary)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
                     LazyColumn(
+                        state = drawerListState,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp)
+                        contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
                         items(allChannels, key = { it.channel.id }, contentType = { "quick_drawer_ch" }) { item ->
                             val ch = item.channel

@@ -1543,6 +1543,9 @@ private fun PhoneTransferDialog(
         onDispose { server.stop() }
     }
 
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+    var copiedUrl by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = OmniColors.Surface,
@@ -1562,13 +1565,40 @@ private fun PhoneTransferDialog(
                     color = OmniColors.Background,
                     border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
                 ) {
-                    Text(
-                        text = serverUrl ?: "Could not start local server (check Wi-Fi)",
-                        color = OmniColors.PrimaryGold,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = scaledSp(20f),
-                        modifier = Modifier.padding(14.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(
+                                text = serverUrl ?: "Could not start local server (check Wi-Fi)",
+                                color = OmniColors.PrimaryGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = scaledSp(20f)
+                            )
+                        }
+                        if (serverUrl != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboardManager.setText(
+                                        androidx.compose.ui.text.AnnotatedString(serverUrl.orEmpty())
+                                    )
+                                    copiedUrl = true
+                                    lastEvent = "Copied URL to clipboard!"
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.tvFocusRing(),
+                                border = BorderStroke(1.dp, OmniColors.PrimaryGold)
+                            ) {
+                                Text(
+                                    text = if (copiedUrl) "Copied URL!" else "Copy URL",
+                                    color = OmniColors.PrimaryGold,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = scaledSp(13f)
+                                )
+                            }
+                        }
+                    }
                 }
                 Text(
                     text = lastEvent,

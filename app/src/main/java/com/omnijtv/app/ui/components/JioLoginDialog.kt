@@ -176,13 +176,13 @@ fun JioOtpLoginForm(
                         else -> false
                     }
                 },
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-            verticalAlignment = Alignment.Top
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             // Left: Server status + Always-visible huge readout + Actions
             Column(
                 modifier = Modifier.weight(1.15f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ServerStatusBadge(
                     label = serverLabel,
@@ -203,8 +203,11 @@ fun JioOtpLoginForm(
                     border = BorderStroke(2.dp, OmniColors.PrimaryGold)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
                             text = if (otpPhone != null) {
@@ -236,6 +239,7 @@ fun JioOtpLoginForm(
                 }
 
                 FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -244,7 +248,9 @@ fun JioOtpLoginForm(
                             onClick = { onVerifyJioOtp(targetServerUrl, otpPhone, otpInput) },
                             enabled = !isSourceBusy && otpInput.length >= 4 && canConnect,
                             shape = RoundedCornerShape(50),
-                            modifier = Modifier.tvFocusRing(borderColor = Color.White),
+                            modifier = Modifier
+                                .height(46.dp)
+                                .tvFocusRing(borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold,
@@ -259,9 +265,11 @@ fun JioOtpLoginForm(
                         onClick = { onSendJioOtp(targetServerUrl, mobileInput) },
                         enabled = !isSourceBusy && mobileInput.length == 10 && canConnect,
                         shape = RoundedCornerShape(50),
-                        modifier = Modifier.tvFocusRing(
-                            borderColor = if (!enteringOtp) Color.White else OmniColors.PrimaryGold
-                        ),
+                        modifier = Modifier
+                            .height(46.dp)
+                            .tvFocusRing(
+                                borderColor = if (!enteringOtp) Color.White else OmniColors.PrimaryGold
+                            ),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (!enteringOtp) OmniColors.PrimaryGold else OmniColors.SurfaceElevated,
                             contentColor = if (!enteringOtp) OmniColors.OnPrimaryGold else OmniColors.TextPrimary,
@@ -278,7 +286,9 @@ fun JioOtpLoginForm(
                         onClick = { onSyncJioTvGo(targetServerUrl) },
                         enabled = !isSourceBusy && canConnect,
                         shape = RoundedCornerShape(50),
-                        modifier = Modifier.tvFocusRing(),
+                        modifier = Modifier
+                            .height(46.dp)
+                            .tvFocusRing(),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
                         Text("Sync Existing", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
@@ -506,6 +516,7 @@ fun JioOtpLoginForm(
         }
 
         FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -516,6 +527,7 @@ fun JioOtpLoginForm(
                     enabled = !isSourceBusy && otpInput.length >= 4 && canConnect,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier
+                        .height(46.dp)
                         .focusRequester(verifyOtpFocus)
                         .onFocusChanged { verifyFocused = it.isFocused },
                     border = if (verifyFocused) BorderStroke(3.dp, Color.White) else null,
@@ -533,6 +545,7 @@ fun JioOtpLoginForm(
                 enabled = !isSourceBusy && mobileInput.length == 10 && canConnect,
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
+                    .height(46.dp)
                     .focusRequester(sendOtpFocus)
                     .onFocusChanged { sendFocused = it.isFocused },
                 border = if (sendFocused) BorderStroke(3.dp, Color.White) else null,
@@ -551,7 +564,9 @@ fun JioOtpLoginForm(
                 onClick = { onSyncJioTvGo(targetServerUrl) },
                 enabled = !isSourceBusy && canConnect,
                 shape = RoundedCornerShape(50),
-                modifier = Modifier.onFocusChanged { syncFocused = it.isFocused },
+                modifier = Modifier
+                    .height(46.dp)
+                    .onFocusChanged { syncFocused = it.isFocused },
                 border = BorderStroke(
                     if (syncFocused) 3.dp else 1.dp,
                     if (syncFocused) OmniColors.PrimaryGold else OmniColors.BorderSubtle

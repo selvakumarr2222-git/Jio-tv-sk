@@ -90,6 +90,8 @@ class OmniPlayerManager(private val context: Context) {
     private var isOffline = false
     private var behindLiveRecoveries = 0
     private var lastBehindLiveAtMs = 0L
+    private var live404Recoveries = 0
+    private var lastLive404AtMs = 0L
     private val isLowRamOrAmlogic: Boolean by lazy {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val mem = android.app.ActivityManager.MemoryInfo()
@@ -379,6 +381,8 @@ class OmniPlayerManager(private val context: Context) {
         forceSoftwareVideoFallback = false
         behindLiveRecoveries = 0
         lastBehindLiveAtMs = 0L
+        live404Recoveries = 0
+        lastLive404AtMs = 0L
         retryJob?.cancel()
         transitionJob?.cancel()
 
@@ -796,6 +800,36 @@ class OmniPlayerManager(private val context: Context) {
                 behindLiveRecoveries++
                 if (behindLiveRecoveries <= 5) {
                     OmniDiagnosticsLogger.log("PLAYER", "Silent BEHIND_LIVE_WINDOW recovery #$behindLiveRecoveries -> seekToDefaultPosition()")
+                    val player = exoPlayer
+                    if (player != null) {
+                        player.seekToDefaultPosition()
+                        player.prepare()
+                        player.playWhenReady = true
+                        return
+                    }
+                }
+            }
+
+            // 1b. Silent fresh-playlist recovery for expired live HLS segments (HTTP 404 on non-DRM IPTV streams)
+            val errHttpStatus = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            val errIsMpd = channel != null && (
+                channel.mimeType == MimeTypes.APPLICATION_MPD ||
+                    channel.streamUrl.contains("/live/mpd/", ignoreCase = true) ||
+                    channel.drmLicenseUrl.isNotBlank()
+                )
+            if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                errHttpStatus == 404 &&
+                channel != null &&
+                !errIsMpd
+            ) {
+                val now = System.currentTimeMillis()
+                if (now - lastLive404AtMs > 20_000L) {
+                    live404Recoveries = 0
+                }
+                lastLive404AtMs = now
+                live404Recoveries++
+                if (live404Recoveries <= 1) {
+                    OmniDiagnosticsLogger.log("PLAYER", "Silent live HLS 404 recovery #$live404Recoveries -> seekToDefaultPosition()")
                     val player = exoPlayer
                     if (player != null) {
                         player.seekToDefaultPosition()

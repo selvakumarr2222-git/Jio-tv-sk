@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -96,144 +98,164 @@ fun OnboardingWizardScreen(
         else -> 2
     }
 
-    Column(
+    androidx.compose.foundation.layout.Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(OmniColors.Background)
-            .padding(horizontal = if (isTv) 48.dp else 20.dp, vertical = 22.dp)
+            .background(OmniColors.Background),
+        contentAlignment = Alignment.TopCenter
     ) {
-        // Header + step progress
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 880.dp)
+                .padding(horizontal = if (isTv) 36.dp else 20.dp, vertical = if (isTv) 24.dp else 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Welcome to Omni JTV",
-                    color = OmniColors.PrimaryGold,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(25f)
-                )
-                Text(
-                    text = when (step) {
-                        1 -> "Step 1 of 4 • Sign in with Jio Account"
-                        2 -> "Step 2 of 4 • Choose Your Main Language"
-                        3 -> "Step 3 of 4 • Choose Default Picture Quality"
-                        else -> "Step 4 of 4 • Audio Language Priority"
-                    },
-                    color = OmniColors.TextSecondary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = scaledSp(15.5f)
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = OmniColors.SurfaceElevated,
-                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+            // Header + step progress
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "$step / $totalSteps",
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    color = OmniColors.PrimaryGold,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = scaledSp(14.5f),
-                    maxLines = 1,
-                    softWrap = false
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(id = com.omnijtv.app.R.drawable.ic_app_logo),
+                    contentDescription = "Omni JTV",
+                    modifier = Modifier.size(if (isTv) 48.dp else 40.dp)
                 )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            for (segment in 1..totalSteps) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Welcome to Omni JTV",
+                        color = OmniColors.PrimaryGold,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = scaledSp(if (isTv) 25f else 22f),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = when (step) {
+                            1 -> "Step 1 of 4 • Sign in with Jio Account"
+                            2 -> "Step 2 of 4 • Choose Your Main Language"
+                            3 -> "Step 3 of 4 • Choose Default Picture Quality"
+                            else -> "Step 4 of 4 • Audio Language Priority"
+                        },
+                        color = OmniColors.TextSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = scaledSp(if (isTv) 15f else 13.5f),
+                        maxLines = 1
+                    )
+                }
                 Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(5.dp),
                     shape = RoundedCornerShape(50),
-                    color = if (segment <= step) OmniColors.PrimaryGold else OmniColors.SurfaceElevated
-                ) {}
+                    color = OmniColors.SurfaceElevated,
+                    border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                ) {
+                    Text(
+                        text = "$step / $totalSteps",
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        color = OmniColors.PrimaryGold,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = scaledSp(14f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
-        }
 
-        Spacer(Modifier.height(16.dp))
-
-        // Step Body
-        Column(modifier = Modifier.weight(1f)) {
-            when (step) {
-                1 -> {
-                    Column(
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (segment in 1..totalSteps) {
+                    Surface(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Sign in with your Jio mobile number now to unlock all live TV channels and the program guide. You can also skip this and sign in later from Settings.",
-                            color = OmniColors.TextSecondary,
-                            fontSize = scaledSp(14.5f)
-                        )
-                        if (isJioLoggedIn) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = OmniColors.PrimaryGold.copy(alpha = 0.14f),
-                                border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .weight(1f)
+                            .height(5.dp),
+                        shape = RoundedCornerShape(50),
+                        color = if (segment <= step) OmniColors.PrimaryGold else OmniColors.SurfaceElevated
+                    ) {}
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Step Body
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                when (step) {
+                    1 -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Sign in with your Jio mobile number now to unlock all live TV channels and the program guide. You can also skip this and sign in later from Settings.",
+                                color = OmniColors.TextSecondary,
+                                fontSize = scaledSp(14.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (isJioLoggedIn) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = OmniColors.PrimaryGold.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = "Signed in",
-                                        tint = OmniColors.PrimaryGold
-                                    )
-                                    Text(
-                                        text = when {
-                                            jioChannelsLoaded && syncedChannelCount > 0 ->
-                                                "Ready! Signed in (••••$jioPhoneLast4) • Loaded $syncedChannelCount live channels"
-                                            isSourceBusy ->
-                                                "Signed in! Loading your live channels..."
-                                            jioPhoneLast4.isNotEmpty() ->
-                                                "Signed in (••••$jioPhoneLast4) — tap Sync Existing Login if channels aren't loaded yet"
-                                            else -> "Jio account connected!"
-                                        },
-                                        color = OmniColors.TextPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = scaledSp(14.5f)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Signed in",
+                                            tint = OmniColors.PrimaryGold
+                                        )
+                                        Text(
+                                            text = when {
+                                                jioChannelsLoaded && syncedChannelCount > 0 ->
+                                                    "Ready! Signed in (••••$jioPhoneLast4) • Loaded $syncedChannelCount live channels"
+                                                isSourceBusy ->
+                                                    "Signed in! Loading your live channels..."
+                                                jioPhoneLast4.isNotEmpty() ->
+                                                    "Signed in (••••$jioPhoneLast4) — tap Sync Existing Login if channels aren't loaded yet"
+                                                else -> "Jio account connected!"
+                                            },
+                                            color = OmniColors.TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = scaledSp(14.5f)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = OmniColors.Surface,
-                            border = BorderStroke(1.dp, OmniColors.BorderSubtle)
-                        ) {
-                            JioOtpLoginForm(
-                                serverUrl = serverUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL },
-                                embeddedServerState = embeddedServerState,
-                                isSourceBusy = isSourceBusy,
-                                otpSentForNumber = otpSentForNumber,
-                                statusMessage = statusMessage,
-                                onStartEmbeddedServer = onStartEmbeddedServer,
-                                onSendJioOtp = onSendJioOtp,
-                                onVerifyJioOtp = onVerifyJioOtp,
-                                onSyncJioTvGo = onSyncJioTvGo,
-                                onInputFocusChange = onInputFocusChange,
-                                onRegisterTvKeyConsumer = onRegisterTvKeyConsumer,
-                                modifier = Modifier.padding(16.dp)
-                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                color = OmniColors.Surface,
+                                border = BorderStroke(1.dp, OmniColors.BorderSubtle)
+                            ) {
+                                JioOtpLoginForm(
+                                    serverUrl = serverUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL },
+                                    embeddedServerState = embeddedServerState,
+                                    isSourceBusy = isSourceBusy,
+                                    otpSentForNumber = otpSentForNumber,
+                                    statusMessage = statusMessage,
+                                    onStartEmbeddedServer = onStartEmbeddedServer,
+                                    onSendJioOtp = onSendJioOtp,
+                                    onVerifyJioOtp = onVerifyJioOtp,
+                                    onSyncJioTvGo = onSyncJioTvGo,
+                                    onInputFocusChange = onInputFocusChange,
+                                    onRegisterTvKeyConsumer = onRegisterTvKeyConsumer,
+                                    modifier = Modifier.padding(if (isTv) 20.dp else 16.dp)
+                                )
+                            }
                         }
                     }
-                }
 
                 2 -> {
                     Text(
@@ -531,5 +553,6 @@ fun OnboardingWizardScreen(
                 )
             }
         }
+    }
     }
 }

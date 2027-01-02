@@ -29,7 +29,7 @@ object OmniDiagnosticsLogger {
     var enabled: Boolean = true
 
     private val redactRegex = Regex(
-        """(?i)(token|sig|signature|hdnea|hdnts|cookie|auth|authorization|password|pass|username|user|api_?key|key|jwt|session|__hdnea__|jct|pxe|st)=([^&\s|"']+)"""
+        """(?i)\b(token|sig|signature|hdnea|hdnts|cookie|auth|authorization|password|pass|username|user|api_?key|key|jwt|session|__hdnea__|jct|pxe|st)=([^&\s|"']+)"""
     )
 
     fun log(tag: String, message: String) {

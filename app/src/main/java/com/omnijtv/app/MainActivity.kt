@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
             val isJioLoginDialogOpen by viewModel.isJioLoginDialogOpen.collectAsStateWithLifecycle()
             val otpSentForNumber by viewModel.otpSentForNumber.collectAsStateWithLifecycle()
             val homeFocusRestoreTrigger by viewModel.homeFocusRestoreTrigger.collectAsStateWithLifecycle()
+            val pendingHomeFocusChannelId by viewModel.pendingHomeFocusChannelId.collectAsStateWithLifecycle()
             val quickToastMessage by viewModel.quickToastMessage.collectAsStateWithLifecycle()
             val isPlayerModalOpen by viewModel.isPlayerModalOpen.collectAsStateWithLifecycle()
             val embeddedServerState by EmbeddedJioTvGoService.state.collectAsStateWithLifecycle()
@@ -242,6 +243,36 @@ class MainActivity : ComponentActivity() {
                         label = "rootScreenTransition"
                     ) { targetScreen ->
                     when (targetScreen) {
+                        AppScreen.SPLASH -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(OmniColors.Background),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.foundation.layout.Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)
+                                ) {
+                                    androidx.compose.foundation.Image(
+                                        painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_app_logo),
+                                        contentDescription = "Omni JTV",
+                                        modifier = Modifier.padding(4.dp)
+                                    )
+                                    Text(
+                                        text = "Omni JTV",
+                                        color = OmniColors.PrimaryGold,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = com.omnijtv.app.ui.theme.scaledSp(26f)
+                                    )
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        color = OmniColors.PrimaryGold,
+                                        strokeWidth = 3.dp
+                                    )
+                                }
+                            }
+                        }
+
                         AppScreen.ONBOARDING -> {
                             Box(modifier = safeAreaModifier) {
                                 OnboardingWizardScreen(
@@ -284,6 +315,8 @@ class MainActivity : ComponentActivity() {
                                     isEpgSyncing = isEpgSyncing,
                                     epgStatusMessage = epgStatusMessage,
                                     focusRestoreTrigger = homeFocusRestoreTrigger,
+                                    focusTargetOverrideId = pendingHomeFocusChannelId,
+                                    onFocusRestoreConsumed = viewModel::consumePendingHomeFocus,
                                     onSelectLiveTv = { viewModel.navigateTo(AppScreen.HOME) },
                                     onSelectGuide = { viewModel.navigateTo(AppScreen.GUIDE) },
                                     onOpenSearch = { viewModel.openSearchDialog(startVoice = false) },

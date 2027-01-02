@@ -132,6 +132,8 @@ object RemoteKeyInterceptor {
                 RemoteDpadMode.CHANNEL_BUTTONS_ONLY -> RemoteAction.OpenMiniEpgOrDrawer
             }
 
+            KeyEvent.KEYCODE_DPAD_LEFT -> RemoteAction.OpenQuickChannelList
+
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER -> RemoteAction.ConfirmDialerOrToggleHud

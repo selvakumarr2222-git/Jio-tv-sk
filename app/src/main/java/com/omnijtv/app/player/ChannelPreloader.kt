@@ -175,7 +175,7 @@ class ChannelPreloader {
                 urlLower.contains(".m3u8") ||
                 urlLower.contains(".mpd")
 
-            val manifestBytes = if (looksLikeManifest) {
+            val fetchedBytes = if (looksLikeManifest) {
                 finalConn.inputStream.use { input ->
                     val buf = java.io.ByteArrayOutputStream()
                     val chunk = ByteArray(4096)
@@ -191,6 +191,7 @@ class ChannelPreloader {
                 runCatching { finalConn.inputStream.close() }
                 null
             }
+            val manifestBytes = fetchedBytes?.takeIf { isCacheableManifest(it, contentType, currentUrl) }
 
             val now = System.currentTimeMillis()
             cache[cleanUrl] = WarmEntry(
@@ -207,9 +208,10 @@ class ChannelPreloader {
                 if (oldestKey != null) cache.remove(oldestKey)
             }
             val elapsed = now - startedAt
+            val skippedLeaf = fetchedBytes != null && manifestBytes == null
             OmniDiagnosticsLogger.log(
                 "PRELOAD",
-                "Warmed #${channel.channelNumber} ${channel.name} (${manifestBytes?.size ?: 0}B, host=${safeHost(currentUrl)}) in ${elapsed}ms"
+                "Warmed #${channel.channelNumber} ${channel.name} (${manifestBytes?.size ?: 0}B${if (skippedLeaf) " leaf-skip" else ""}, host=${safeHost(currentUrl)}) in ${elapsed}ms"
             )
         } finally {
             runCatching { conn?.disconnect() }
@@ -260,6 +262,25 @@ class ChannelPreloader {
             val clean = streamUrl.substringBefore('|').trim()
             if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
             return !singleViewerCredRegex.containsMatchIn(clean)
+        }
+
+        /**
+         * Only cache manifests that are safe to hold for a few seconds:
+         * - HLS master playlists (`#EXT-X-STREAM-INF`)
+         * - DASH manifests (`<MPD` / `.mpd`)
+         *
+         * Never cache leaf HLS media playlists (`chunks.m3u8` / `#EXTINF:` without
+         * `#EXT-X-STREAM-INF`), because short sliding live windows expire before playback
+         * starts and cause `BEHIND_LIVE_WINDOW` / HTTP 404 errors on stale `.ts` segments.
+         */
+        internal fun isCacheableManifest(bytes: ByteArray, contentType: String, url: String): Boolean {
+            if (bytes.isEmpty()) return false
+            val preview = String(bytes, 0, minOf(bytes.size, 4096), Charsets.UTF_8)
+            val isHlsMaster = preview.contains("#EXT-X-STREAM-INF", ignoreCase = true)
+            val isDash = preview.contains("<MPD", ignoreCase = true) ||
+                contentType.contains("dash", ignoreCase = true) ||
+                url.contains(".mpd", ignoreCase = true)
+            return isHlsMaster || isDash
         }
     }
 }

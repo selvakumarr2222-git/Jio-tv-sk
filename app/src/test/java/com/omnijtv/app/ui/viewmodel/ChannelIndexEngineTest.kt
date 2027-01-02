@@ -261,6 +261,7 @@ class ChannelIndexEngineTest {
         assertEquals(3, grouped[0].alternateSources.size)
 
         // Preferred source override switches representative card immediately
+        // while keeping the anchor channel number (705) so it stays in the exact same position!
         val withPref = ChannelIndexEngine.filterChannels(
             allChannels = multi,
             epgByChannel = emptyMap(),
@@ -271,6 +272,7 @@ class ChannelIndexEngineTest {
             preferredChannelSources = mapOf("kalaignar tv" to "extra_${cncHash}_kal")
         )
         assertEquals("extra_${cncHash}_kal", withPref[0].channel.id)
+        assertEquals(705, withPref[0].channel.channelNumber)
 
         // Source labels are clean & readable
         assertEquals("JioTV Go", ChannelIndexEngine.resolveSourceLabel(multi[0], listOf(cncUrl)))

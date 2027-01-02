@@ -132,10 +132,16 @@ object ChannelIndexEngine {
                         .flatMap { it.availableAudioLanguages + it.language.isoCode }
                         .map { it.lowercase() }
                         .distinct()
+                    val anchor = distinctSources.first()
                     val preferredId = preferredSourcesByKey[groupKey]
                     val chosen = preferredId?.let { id -> distinctSources.firstOrNull { it.id == id } }
-                        ?: distinctSources.first()
-                    chosen.copy(availableAudioLanguages = mergedAudio) to distinctSources
+                        ?: anchor
+                    chosen.copy(
+                        channelNumber = anchor.channelNumber,
+                        category = anchor.category,
+                        isFavorite = group.any { it.isFavorite },
+                        availableAudioLanguages = mergedAudio
+                    ) to distinctSources
                 }
             }
             .sortedBy { it.first.channelNumber }

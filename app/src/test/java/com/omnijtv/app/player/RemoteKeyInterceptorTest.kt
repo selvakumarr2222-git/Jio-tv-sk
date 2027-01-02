@@ -157,4 +157,29 @@ class RemoteKeyInterceptorTest {
         )
         assertEquals(RemoteAction.SeekBy(10_000L), repeatedFf)
     }
+
+    @Test
+    fun `dpad left opens floating quick channel list in fullscreen when HUD is hidden`() {
+        val leftHidden = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_DPAD_LEFT,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false,
+            isPlayerHudVisible = false
+        )
+        assertEquals(RemoteAction.OpenQuickChannelList, leftHidden)
+
+        val leftWithHud = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_DPAD_LEFT,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false,
+            isPlayerHudVisible = true
+        )
+        assertEquals(RemoteAction.None, leftWithHud)
+    }
 }
