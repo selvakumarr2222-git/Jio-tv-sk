@@ -46,7 +46,15 @@ data class SettingsBackupPayload(
     val customChannelNumbers: Map<String, Int> = emptyMap(),
     val customAspectRatios: Map<String, AspectRatioMode> = emptyMap(),
     val customCategoryChannelIds: List<String> = emptyList(),
-    val includeIptvOrgTamil: Boolean = true
+    val includeIptvOrgTamil: Boolean = true,
+    val additionalM3uUrls: List<String> = emptyList(),
+    val customM3uUrl: String = "",
+    val useCompatibilityVideoView: Boolean = false,
+    val deadIptvChannelIds: List<String> = emptyList(),
+    val fastChannelSwitchingEnabled: Boolean = true,
+    val captureLogsEnabled: Boolean = true,
+    val preferredChannelSources: Map<String, String> = emptyMap(),
+    val preferHlsForJioTv: Boolean = false
 )
 
 object SettingsBackupManager {
@@ -84,13 +92,23 @@ object SettingsBackupManager {
             customChannelNumbers = prefs.customChannelNumbers,
             customAspectRatios = prefs.customAspectRatios,
             customCategoryChannelIds = prefs.customCategoryChannelIds.toList(),
-            includeIptvOrgTamil = prefs.includeIptvOrgTamil
+            includeIptvOrgTamil = prefs.includeIptvOrgTamil,
+            additionalM3uUrls = prefs.additionalM3uUrls,
+            customM3uUrl = prefs.customM3uUrl,
+            useCompatibilityVideoView = prefs.useCompatibilityVideoView,
+            deadIptvChannelIds = prefs.deadIptvChannelIds.toList(),
+            fastChannelSwitchingEnabled = prefs.fastChannelSwitchingEnabled,
+            captureLogsEnabled = prefs.captureLogsEnabled,
+            preferredChannelSources = prefs.preferredChannelSources,
+            preferHlsForJioTv = prefs.preferHlsForJioTv
         )
         return json.encodeToString(SettingsBackupPayload.serializer(), payload)
     }
 
     fun parseBackupJson(rawJson: String): Result<SettingsBackupPayload> = runCatching {
-        val trimmed = rawJson.trim()
+        val trimmed = rawJson
+            .replace("\uFEFF", "")
+            .trim()
         require(trimmed.startsWith("{")) { "Selected file is not a valid Omni JTV settings JSON." }
         json.decodeFromString(SettingsBackupPayload.serializer(), trimmed)
     }

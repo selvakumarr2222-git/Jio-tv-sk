@@ -82,49 +82,161 @@ fun ChannelSearchDialog(
     val keyboardController = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
     var voiceStatus by remember { mutableStateOf<String?>(null) }
+    var isListening by remember { mutableStateOf(false) }
     var textEditingActive by remember { mutableStateOf(false) }
     val searchFieldFocus = remember { FocusRequester() }
     val micButtonFocus = remember { FocusRequester() }
+    var speechRecognizer by remember { mutableStateOf<android.speech.SpeechRecognizer?>(null) }
+
+    fun handleSpokenText(spoken: String) {
+        val cleaned = spoken.trim()
+        if (cleaned.isEmpty()) {
+            voiceStatus = "Didn't catch that. Try again."
+            return
+        }
+        val parsedNumber = extractSpokenChannelNumber(cleaned)
+        val exactByNum = parsedNumber?.let { num ->
+            allChannels.firstOrNull { it.channelNumber == num }
+        }
+        if (exactByNum != null) {
+            voiceStatus = null
+            onDismiss()
+            onSelectChannel(exactByNum)
+        } else {
+            val cleanedName = cleaned
+                .replace(Regex("""\b(channel|open|play|tune to|watch|number)\b""", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifEmpty { cleaned }
+            query = parsedNumber?.toString() ?: cleanedName
+            voiceStatus = "Heard: \"$cleaned\""
+        }
+    }
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        isListening = false
         if (result.resultCode == Activity.RESULT_OK) {
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val spoken = matches?.firstOrNull()?.trim().orEmpty()
-            if (spoken.isNotEmpty()) {
-                val parsedNumber = extractSpokenChannelNumber(spoken)
-                val exactByNum = parsedNumber?.let { num ->
-                    allChannels.firstOrNull { it.channelNumber == num }
-                }
-                if (exactByNum != null) {
-                    voiceStatus = null
-                    onDismiss()
-                    onSelectChannel(exactByNum)
-                } else {
-                    val cleanedName = spoken
-                        .replace(Regex("""\b(channel|open|play|tune to|watch|number)\b""", RegexOption.IGNORE_CASE), "")
-                        .trim()
-                        .ifEmpty { spoken }
-                    query = parsedNumber?.toString() ?: cleanedName
-                    voiceStatus = "Heard: \"$spoken\""
-                }
-            } else {
-                voiceStatus = "Didn't catch that. Try again."
+            handleSpokenText(matches?.firstOrNull().orEmpty())
+        }
+    }
+
+    fun startInAppSpeechRecognizer() {
+        runCatching { speechRecognizer?.destroy() }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
+            isListening = false
+            voiceStatus = "No voice service on this TV. Enable Google/Voice Search in TV Settings, or tap Search to type."
+            runCatching { searchFieldFocus.requestFocus() }
+            return
+        }
+        val recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(context)
+        speechRecognizer = recognizer
+        recognizer.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(params: android.os.Bundle?) {
+                isListening = true
+                voiceStatus = "Listening... say a channel name or number"
             }
+
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                isListening = false
+            }
+
+            override fun onError(error: Int) {
+                isListening = false
+                voiceStatus = when (error) {
+                    android.speech.SpeechRecognizer.ERROR_AUDIO -> "Audio recording error. Check remote mic."
+                    android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mic permission denied."
+                    android.speech.SpeechRecognizer.ERROR_NETWORK,
+                    android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during voice search."
+                    android.speech.SpeechRecognizer.ERROR_NO_MATCH,
+                    android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Press Mic and try again."
+                    else -> "Voice search couldn't start. Tap Search to type."
+                }
+            }
+
+            override fun onResults(results: android.os.Bundle?) {
+                isListening = false
+                val spoken = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull().orEmpty()
+                handleSpokenText(spoken)
+            }
+
+            override fun onPartialResults(partialResults: android.os.Bundle?) {
+                val partial = partialResults?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (partial.isNotEmpty()) {
+                    voiceStatus = "Listening: \"$partial\""
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+        })
+        val listenIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        runCatching {
+            isListening = true
+            voiceStatus = "Listening... say a channel name or number"
+            recognizer.startListening(listenIntent)
+        }.onFailure {
+            isListening = false
+            voiceStatus = "Voice search isn't available on this TV. Tap Search to type."
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startInAppSpeechRecognizer()
+        } else {
+            voiceStatus = "Microphone permission is needed for TV voice search."
         }
     }
 
     fun launchVoiceSearch() {
         keyboardController?.hide()
+        if (isListening) {
+            runCatching { speechRecognizer?.stopListening() }
+            isListening = false
+            return
+        }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a channel name or number")
         }
-        runCatching {
-            speechLauncher.launch(intent)
-        }.onFailure {
-            voiceStatus = "Voice search isn't available on this device."
+        // Prefer standard speech activity when present (phones & devices with Google voice UI);
+        // fall back seamlessly to in-app SpeechRecognizer on Android TVs (e.g. Mi TV)!
+        val hasActivity = intent.resolveActivity(context.packageManager) != null
+        if (hasActivity) {
+            val launched = runCatching { speechLauncher.launch(intent) }.isSuccess
+            if (launched) return
+        }
+        val hasMicPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (hasMicPerm) {
+            startInAppSpeechRecognizer()
+        } else {
+            recordAudioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+            }
+            speechRecognizer = null
         }
     }
 
@@ -190,7 +302,7 @@ fun ChannelSearchDialog(
             shape = RoundedCornerShape(24.dp),
             color = OmniColors.Surface,
             border = BorderStroke(1.dp, OmniColors.BorderSubtle),
-            shadowElevation = 20.dp
+            shadowElevation = if (com.omnijtv.app.ui.theme.LocalIsLowRamTv.current) 0.dp else 20.dp
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -207,10 +319,13 @@ fun ChannelSearchDialog(
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = scaledSp(20f)
                     )
-                    IconButton(onClick = {
-                        keyboardController?.hide()
-                        onDismiss()
-                    }) {
+                    IconButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            onDismiss()
+                        },
+                        modifier = Modifier.tvFocusRing()
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close search",
@@ -328,7 +443,11 @@ fun ChannelSearchDialog(
                     FocusableCard(
                         onClick = { launchVoiceSearch() },
                         cornerRadius = 16.dp,
-                        containerColor = OmniColors.PrimaryGold.copy(alpha = 0.16f),
+                        containerColor = if (isListening) {
+                            OmniColors.DangerRed.copy(alpha = 0.25f)
+                        } else {
+                            OmniColors.PrimaryGold.copy(alpha = 0.16f)
+                        },
                         modifier = Modifier.focusRequester(micButtonFocus)
                     ) {
                         Row(
@@ -339,12 +458,12 @@ fun ChannelSearchDialog(
                             Icon(
                                 imageVector = Icons.Rounded.Mic,
                                 contentDescription = "Voice search",
-                                tint = OmniColors.PrimaryGold,
+                                tint = if (isListening) OmniColors.DangerRed else OmniColors.PrimaryGold,
                                 modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = "Mic",
-                                color = OmniColors.PrimaryGold,
+                                text = if (isListening) "Stop" else "Mic",
+                                color = if (isListening) OmniColors.DangerRed else OmniColors.PrimaryGold,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = scaledSp(13.5f),
                                 maxLines = 1,
@@ -432,7 +551,9 @@ fun ChannelSearchDialog(
                                     }
                                     IconButton(
                                         onClick = { onToggleMyList(channel) },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .tvFocusRing()
                                     ) {
                                         Icon(
                                             imageVector = if (inMyList) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
@@ -459,6 +580,7 @@ fun ChannelSearchDialog(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(50),
+                        modifier = Modifier.tvFocusRing(),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
                         Text("Close", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)

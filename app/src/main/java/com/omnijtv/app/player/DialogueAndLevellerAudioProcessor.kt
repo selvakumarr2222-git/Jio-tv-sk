@@ -48,6 +48,7 @@ class DialogueAndLevellerAudioProcessor : BaseAudioProcessor() {
     private var lowShelfFilters: Array<Biquad> = emptyArray()
     private var speechPeakFilters: Array<Biquad> = emptyArray()
     private var highShelfFilters: Array<Biquad> = emptyArray()
+    private var frameSamplesBuffer: FloatArray = FloatArray(0)
 
     // AGC / Volume Leveller state
     private var rmsEnvelope: Float = 0.08f
@@ -79,6 +80,9 @@ class DialogueAndLevellerAudioProcessor : BaseAudioProcessor() {
         lowShelfFilters = Array(ch) { Biquad.lowShelf(sr, freq = 250f, gainDb = -11f, slope = 0.85f) }
         speechPeakFilters = Array(ch) { Biquad.peaking(sr, freq = 1900f, gainDb = 7.5f, q = 0.85f) }
         highShelfFilters = Array(ch) { Biquad.highShelf(sr, freq = 5200f, gainDb = -4.5f, slope = 0.85f) }
+        if (frameSamplesBuffer.size != ch) {
+            frameSamplesBuffer = FloatArray(ch)
+        }
 
         attackCoeff = timeConstantCoeff(ms = 15f, sampleRate = sr)
         releaseCoeff = timeConstantCoeff(ms = 350f, sampleRate = sr)
@@ -125,7 +129,11 @@ class DialogueAndLevellerAudioProcessor : BaseAudioProcessor() {
             return
         }
 
-        val frameSamples = FloatArray(channels)
+        val frameSamples = if (frameSamplesBuffer.size == channels) {
+            frameSamplesBuffer
+        } else {
+            FloatArray(channels).also { frameSamplesBuffer = it }
+        }
         for (f in 0 until frames) {
             for (c in 0 until channels) {
                 frameSamples[c] = inputBuffer.short.toFloat() / 32768f

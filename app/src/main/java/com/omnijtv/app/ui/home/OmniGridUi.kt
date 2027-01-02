@@ -1,5 +1,6 @@
 package com.omnijtv.app.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,12 +16,14 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +60,8 @@ fun OmniGridUi(
     activeChannelId: String?,
     showEpg: Boolean,
     focusRestoreTrigger: Int = 0,
+    focusTargetOverrideId: String? = null,
+    onFocusRestoreConsumed: () -> Unit = {},
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onManageChannel: (Channel) -> Unit = {},
@@ -73,20 +78,26 @@ fun OmniGridUi(
         else -> 3
     }
 
-    val focusTargetId = remember(activeChannelId, channels) {
-        if (activeChannelId != null && channels.any { it.channel.id == activeChannelId }) {
-            activeChannelId
-        } else {
-            channels.firstOrNull()?.channel?.id
+    val focusTargetId = remember(focusTargetOverrideId, activeChannelId, channels) {
+        when {
+            focusTargetOverrideId != null && channels.any { it.channel.id == focusTargetOverrideId } ->
+                focusTargetOverrideId
+            activeChannelId != null && channels.any { it.channel.id == activeChannelId } ->
+                activeChannelId
+            else -> channels.firstOrNull()?.channel?.id
         }
     }
     val targetFocusRequester = remember { FocusRequester() }
 
-    // Scroll to active/last-played channel and hand TV D-pad focus straight to it on open & Back
-    LaunchedEffect(focusRestoreTrigger, isTv, channels.isNotEmpty()) {
+    // Scroll to active/last-played (or post-delete neighbor) channel and hand TV D-pad focus straight to it
+    LaunchedEffect(focusRestoreTrigger, focusTargetOverrideId, isTv, channels.isNotEmpty()) {
         if (focusTargetId == null) return@LaunchedEffect
         val targetIdx = channels.indexOfFirst { it.channel.id == focusTargetId }
         if (targetIdx >= 0) {
+            if (focusTargetOverrideId != null) {
+                // Give Compose & the closing management dialog a moment to release focus before targeting the neighbor
+                kotlinx.coroutines.delay(90L)
+            }
             val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
             if (!visible) {
                 gridState.scrollToItem(index = targetIdx, scrollOffset = -80)
@@ -95,6 +106,9 @@ fun OmniGridUi(
                 withFrameNanos { }
                 withFrameNanos { }
                 runCatching { targetFocusRequester.requestFocus() }
+            }
+            if (focusTargetOverrideId != null) {
+                onFocusRestoreConsumed()
             }
         }
     }
@@ -209,6 +223,23 @@ fun OmniGridUi(
                                     compact = true
                                 )
                                 channel.qualityBadge?.let { QualityBadgePill(it) }
+                                if (item.alternateSources.size > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = OmniColors.SecondaryCyan.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, OmniColors.SecondaryCyan.copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = "${item.alternateSources.size} src",
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            color = OmniColors.SecondaryCyan,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = scaledSp(9.5f),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // On TV, Green button toggles Favorite & Long-press OK opens options, so skip extra D-pad stops inside each tile!

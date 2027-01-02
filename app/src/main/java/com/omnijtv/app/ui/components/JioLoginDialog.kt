@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.omnijtv.app.player.RemoteKeyInterceptor
 import com.omnijtv.app.server.EmbeddedJioTvGoService
 import com.omnijtv.app.server.EmbeddedServerState
 import com.omnijtv.app.ui.theme.LocalIsTv
@@ -67,7 +69,7 @@ import com.omnijtv.app.ui.theme.scaledSp
 /**
  * Reusable Jio OTP sign-in form used inside BOTH Onboarding Step 1 and Settings login dialog.
  * - Phones/Tablets: clean soft-keyboard inputs.
- * - Android TV: built-in 2-column D-pad numeric keypad with a large always-visible `+91` / OTP
+ * - Android TV: built-in D-pad numeric keypad with a large always-visible `+91` / OTP
  *   digit preview so the TV system keyboard NEVER covers or hides what you're typing.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -94,46 +96,18 @@ fun JioOtpLoginForm(
 
     var mobileInput by remember { mutableStateOf("") }
     var otpInput by remember { mutableStateOf("") }
+    var lastDigitEventMs by remember { mutableLongStateOf(0L) }
+    var lastDigitValue by remember { mutableStateOf<Int?>(null) }
+    val consumedKeyCodes = remember { mutableSetOf<Int>() }
 
     DisposableEffect(Unit) {
         onInputFocusChange(true)
+        // Clear any legacy Activity-level consumer; TV digits are now handled directly via
+        // onPreviewKeyEvent inside this composable so Dialog windows work identically to Onboarding.
+        onRegisterTvKeyConsumer(null)
         onDispose {
             onInputFocusChange(false)
             onRegisterTvKeyConsumer(null)
-        }
-    }
-
-    val enteringOtpState = otpSentForNumber != null
-    // Allow physical TV remote numpad keys (0-9, numpad 0-9, Del/Backspace) to type directly
-    // into the mobile number / OTP readout regardless of which on-screen button is focused.
-    DisposableEffect(isTv, enteringOtpState) {
-        if (isTv) {
-            onRegisterTvKeyConsumer { keyCode ->
-                val digit = com.omnijtv.app.player.RemoteKeyInterceptor.keyCodeToDigit(keyCode)
-                when {
-                    digit != null -> {
-                        if (enteringOtpState) {
-                            if (otpInput.length < 8) otpInput += digit.toString()
-                        } else {
-                            if (mobileInput.length < 10) mobileInput += digit.toString()
-                        }
-                        true
-                    }
-                    keyCode == android.view.KeyEvent.KEYCODE_DEL ||
-                        keyCode == android.view.KeyEvent.KEYCODE_FORWARD_DEL -> {
-                        if (enteringOtpState) {
-                            if (otpInput.isNotEmpty()) otpInput = otpInput.dropLast(1)
-                        } else {
-                            if (mobileInput.isNotEmpty()) mobileInput = mobileInput.dropLast(1)
-                        }
-                        true
-                    }
-                    else -> false
-                }
-            }
-        }
-        onDispose {
-            if (isTv) onRegisterTvKeyConsumer(null)
         }
     }
 
@@ -150,19 +124,65 @@ fun JioOtpLoginForm(
 
     if (isTv) {
         // Android TV: side-by-side live digit preview + built-in D-pad keypad (NO floating IME!)
-        val enteringOtp = otpSentForNumber != null
+        val otpPhone = otpSentForNumber
+        val enteringOtp = otpPhone != null
         val activeDigits = if (enteringOtp) otpInput else mobileInput
-        val maxDigits = if (enteringOtp) 6 else 10
+        val maxDigits = if (enteringOtp) 8 else 10
+
+        val appendDigit: (Int) -> Unit = { d ->
+            val now = android.os.SystemClock.uptimeMillis()
+            // Guard against spurious hardware/IME double-fires for the exact same digit within 80ms
+            if (d == lastDigitValue && (now - lastDigitEventMs) < 80L) {
+                // Ignored duplicate bounce
+            } else {
+                lastDigitValue = d
+                lastDigitEventMs = now
+                if (enteringOtp) {
+                    if (otpInput.length < maxDigits) otpInput += d.toString()
+                } else {
+                    if (mobileInput.length < maxDigits) mobileInput += d.toString()
+                }
+            }
+        }
+        val deleteLastDigit: () -> Unit = {
+            lastDigitValue = null
+            if (enteringOtp) {
+                if (otpInput.isNotEmpty()) otpInput = otpInput.dropLast(1)
+            } else {
+                if (mobileInput.isNotEmpty()) mobileInput = mobileInput.dropLast(1)
+            }
+        }
 
         Row(
-            modifier = modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-            verticalAlignment = Alignment.Top
+            modifier = modifier
+                .fillMaxWidth()
+                .onPreviewKeyEvent { ev ->
+                    val native = ev.nativeKeyEvent
+                    val keyCode = native.keyCode
+                    val digit = RemoteKeyInterceptor.keyCodeToDigit(keyCode)
+                    val isDelete = keyCode == android.view.KeyEvent.KEYCODE_DEL ||
+                        keyCode == android.view.KeyEvent.KEYCODE_FORWARD_DEL
+                    if (digit == null && !isDelete) return@onPreviewKeyEvent false
+
+                    when (ev.type) {
+                        KeyEventType.KeyDown -> {
+                            consumedKeyCodes.add(keyCode)
+                            if (native.repeatCount == 0) {
+                                if (digit != null) appendDigit(digit) else deleteLastDigit()
+                            }
+                            true
+                        }
+                        KeyEventType.KeyUp -> consumedKeyCodes.remove(keyCode)
+                        else -> false
+                    }
+                },
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             // Left: Server status + Always-visible huge readout + Actions
             Column(
                 modifier = Modifier.weight(1.15f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ServerStatusBadge(
                     label = serverLabel,
@@ -183,12 +203,15 @@ fun JioOtpLoginForm(
                     border = BorderStroke(2.dp, OmniColors.PrimaryGold)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = if (enteringOtp) {
-                                "ENTER SMS OTP (••••${otpSentForNumber!!.takeLast(4)})"
+                            text = if (otpPhone != null) {
+                                "ENTER SMS OTP (••••${otpPhone.takeLast(4)})"
                             } else {
                                 "JIO MOBILE NUMBER (${mobileInput.length}/10)"
                             },
@@ -196,8 +219,9 @@ fun JioOtpLoginForm(
                             fontWeight = FontWeight.Bold,
                             fontSize = scaledSp(11.5f)
                         )
-                        val displayText = if (enteringOtp) {
-                            otpInput.padEnd(6, '•').chunked(1).joinToString(" ")
+                        val displayText = if (otpPhone != null) {
+                            val slotCount = maxOf(6, otpInput.length)
+                            otpInput.padEnd(slotCount, '•').chunked(1).joinToString(" ")
                         } else {
                             val padded = mobileInput.padEnd(10, '_')
                             "+91  ${padded.substring(0, 5)} ${padded.substring(5, 10)}"
@@ -206,21 +230,27 @@ fun JioOtpLoginForm(
                             text = displayText,
                             color = if (activeDigits.isEmpty()) OmniColors.TextMuted else OmniColors.PrimaryGold,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = scaledSp(26f),
-                            letterSpacing = scaledSp(1.5f)
+                            fontSize = scaledSp(24f),
+                            letterSpacing = scaledSp(1.0f),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
 
                 FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (enteringOtp) {
+                    if (otpPhone != null) {
                         Button(
-                            onClick = { onVerifyJioOtp(targetServerUrl, otpSentForNumber!!, otpInput) },
+                            onClick = { onVerifyJioOtp(targetServerUrl, otpPhone, otpInput) },
                             enabled = !isSourceBusy && otpInput.length >= 4 && canConnect,
                             shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .height(46.dp)
+                                .tvFocusRing(borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold,
@@ -235,6 +265,11 @@ fun JioOtpLoginForm(
                         onClick = { onSendJioOtp(targetServerUrl, mobileInput) },
                         enabled = !isSourceBusy && mobileInput.length == 10 && canConnect,
                         shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .height(46.dp)
+                            .tvFocusRing(
+                                borderColor = if (!enteringOtp) Color.White else OmniColors.PrimaryGold
+                            ),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (!enteringOtp) OmniColors.PrimaryGold else OmniColors.SurfaceElevated,
                             contentColor = if (!enteringOtp) OmniColors.OnPrimaryGold else OmniColors.TextPrimary,
@@ -251,6 +286,9 @@ fun JioOtpLoginForm(
                         onClick = { onSyncJioTvGo(targetServerUrl) },
                         enabled = !isSourceBusy && canConnect,
                         shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .height(46.dp)
+                            .tvFocusRing(),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
                         Text("Sync Existing", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)
@@ -277,13 +315,6 @@ fun JioOtpLoginForm(
                 modifier = Modifier.weight(0.85f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val appendDigit: (Int) -> Unit = { d ->
-                    if (enteringOtp) {
-                        if (otpInput.length < 8) otpInput += d.toString()
-                    } else {
-                        if (mobileInput.length < 10) mobileInput += d.toString()
-                    }
-                }
                 val rows = listOf(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7, 8, 9))
                 rows.forEach { row ->
                     Row(
@@ -293,7 +324,7 @@ fun JioOtpLoginForm(
                         row.forEach { digit ->
                             TvLoginKeypadButton(
                                 label = digit.toString(),
-                                enabled = activeDigits.length < if (enteringOtp) 8 else maxDigits,
+                                enabled = activeDigits.length < maxDigits,
                                 onClick = { appendDigit(digit) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -306,11 +337,13 @@ fun JioOtpLoginForm(
                 ) {
                     OutlinedButton(
                         onClick = {
+                            lastDigitValue = null
                             if (enteringOtp) otpInput = "" else mobileInput = ""
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(48.dp)
+                            .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
@@ -318,21 +351,16 @@ fun JioOtpLoginForm(
                     }
                     TvLoginKeypadButton(
                         label = "0",
-                        enabled = activeDigits.length < if (enteringOtp) 8 else maxDigits,
+                        enabled = activeDigits.length < maxDigits,
                         onClick = { appendDigit(0) },
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedButton(
-                        onClick = {
-                            if (enteringOtp) {
-                                if (otpInput.isNotEmpty()) otpInput = otpInput.dropLast(1)
-                            } else {
-                                if (mobileInput.isNotEmpty()) mobileInput = mobileInput.dropLast(1)
-                            }
-                        },
+                        onClick = deleteLastDigit,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(48.dp)
+                            .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
@@ -488,6 +516,7 @@ fun JioOtpLoginForm(
         }
 
         FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -498,6 +527,7 @@ fun JioOtpLoginForm(
                     enabled = !isSourceBusy && otpInput.length >= 4 && canConnect,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier
+                        .height(46.dp)
                         .focusRequester(verifyOtpFocus)
                         .onFocusChanged { verifyFocused = it.isFocused },
                     border = if (verifyFocused) BorderStroke(3.dp, Color.White) else null,
@@ -515,6 +545,7 @@ fun JioOtpLoginForm(
                 enabled = !isSourceBusy && mobileInput.length == 10 && canConnect,
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
+                    .height(46.dp)
                     .focusRequester(sendOtpFocus)
                     .onFocusChanged { sendFocused = it.isFocused },
                 border = if (sendFocused) BorderStroke(3.dp, Color.White) else null,
@@ -533,7 +564,9 @@ fun JioOtpLoginForm(
                 onClick = { onSyncJioTvGo(targetServerUrl) },
                 enabled = !isSourceBusy && canConnect,
                 shape = RoundedCornerShape(50),
-                modifier = Modifier.onFocusChanged { syncFocused = it.isFocused },
+                modifier = Modifier
+                    .height(46.dp)
+                    .onFocusChanged { syncFocused = it.isFocused },
                 border = BorderStroke(
                     if (syncFocused) 3.dp else 1.dp,
                     if (syncFocused) OmniColors.PrimaryGold else OmniColors.BorderSubtle
@@ -601,6 +634,7 @@ private fun ServerStatusBadge(
                 OutlinedButton(
                     onClick = onStart,
                     shape = RoundedCornerShape(50),
+                    modifier = Modifier.tvFocusRing(),
                     border = BorderStroke(1.dp, OmniColors.PrimaryGold)
                 ) {
                     Text("Start", color = OmniColors.PrimaryGold, fontWeight = FontWeight.Bold)
@@ -712,7 +746,10 @@ fun JioLoginDialog(
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = scaledSp(20f)
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusRing()
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close login dialog",
@@ -748,6 +785,7 @@ fun JioLoginDialog(
                     OutlinedButton(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(50),
+                        modifier = Modifier.tvFocusRing(),
                         border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                     ) {
                         Text("Close", color = OmniColors.TextPrimary, fontWeight = FontWeight.Bold)

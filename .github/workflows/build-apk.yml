@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -59,6 +59,39 @@ jobs:
           name: OmniJTV-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish direct APK pre-release (no zip)
+        if: success() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="omni-jtv-dev"
+          APK="OmniJTV-latest.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
+          SHA256=$(sha256sum "$APK" | awk '{print $1}')
+          SIZE_MB=$(du -m "$APK" | awk '{print $1}')
+
+          cat > /tmp/omni-release-notes.md <<EOF
+          Universal Omni JTV debug APK (**${SIZE_MB} MB**, direct \`.apk\` download — no \`.zip\` extraction required).
+
+          Signed with the persistent \`app/omni-debug.keystore\` so you can install **in-place** over previous builds without losing settings.
+
+          ### Build info
+          - **Run:** \`#${GITHUB_RUN_NUMBER}\` (version \`1.1.${GITHUB_RUN_NUMBER}\`, code \`$((100 + GITHUB_RUN_NUMBER))\`)
+          - **Commit:** \`${GITHUB_SHA::7}\`
+          - **SHA-256:** \`${SHA256}\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --prerelease --latest=false --notes-file /tmp/omni-release-notes.md
+          else
+            gh release create "$TAG" "$APK" \
+              --prerelease \
+              --latest=false \
+              --title "Omni JTV Dev Build (Direct APK)" \
+              --notes-file /tmp/omni-release-notes.md
+          fi
 
       - name: Upload unit test report
         if: always()

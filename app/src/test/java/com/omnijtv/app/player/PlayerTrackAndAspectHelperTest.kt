@@ -61,4 +61,43 @@ class PlayerTrackAndAspectHelperTest {
         )
         assertEquals(2, chosen)
     }
+
+    @Test
+    fun `computeVideoSurfaceScale calculates exact FIT, FILL, and ZOOM geometry for 4_3 video on 16_9 TV`() {
+        val fit = PlayerTrackAndAspectHelper.computeVideoSurfaceScale(
+            mode = AspectRatioMode.FIT,
+            videoWidth = 640,
+            videoHeight = 480,
+            containerWidth = 1920,
+            containerHeight = 1080
+        )
+        assertEquals(1440, fit.widthPx)
+        assertEquals(1080, fit.heightPx)
+        assertEquals(0.75f, fit.scaleX, 0.01f)
+        assertEquals(1f, fit.scaleY, 0.01f)
+
+        val fill = PlayerTrackAndAspectHelper.computeVideoSurfaceScale(
+            mode = AspectRatioMode.FILL,
+            videoWidth = 640,
+            videoHeight = 480,
+            containerWidth = 1920,
+            containerHeight = 1080
+        )
+        assertEquals(1920, fill.widthPx)
+        assertEquals(1080, fill.heightPx)
+        assertEquals(1f, fill.scaleX, 0.01f)
+        assertEquals(1f, fill.scaleY, 0.01f)
+
+        val zoom = PlayerTrackAndAspectHelper.computeVideoSurfaceScale(
+            mode = AspectRatioMode.ZOOM,
+            videoWidth = 640,
+            videoHeight = 480,
+            containerWidth = 1920,
+            containerHeight = 1080
+        )
+        assertEquals(1920, zoom.widthPx)
+        assertEquals(1440, zoom.heightPx)
+        assertEquals(1f, zoom.scaleX, 0.01f)
+        assertEquals(1.333f, zoom.scaleY, 0.02f)
+    }
 }

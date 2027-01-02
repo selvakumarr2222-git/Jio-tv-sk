@@ -50,7 +50,8 @@ data class ChannelWithEpg(
     val channel: Channel,
     val currentProgram: EpgProgram? = null,
     val nextProgram: EpgProgram? = null,
-    val dayPrograms: List<EpgProgram> = emptyList()
+    val dayPrograms: List<EpgProgram> = emptyList(),
+    val alternateSources: List<Channel> = emptyList()
 )
 
 data class UserPreferences(
@@ -87,5 +88,12 @@ data class UserPreferences(
     val customAspectRatios: Map<String, AspectRatioMode> = emptyMap(),
     val customCategoryChannelIds: Set<String> = emptySet(),
     val includeIptvOrgTamil: Boolean = true,
-    val previousWatchedChannelNumber: Int? = null
+    val previousWatchedChannelNumber: Int? = null,
+    val additionalM3uUrls: List<String> = emptyList(),
+    val useCompatibilityVideoView: Boolean = false,
+    val deadIptvChannelIds: Set<String> = emptySet(),
+    val fastChannelSwitchingEnabled: Boolean = true,
+    val captureLogsEnabled: Boolean = true,
+    val preferredChannelSources: Map<String, String> = emptyMap(),
+    val preferHlsForJioTv: Boolean = false
 )

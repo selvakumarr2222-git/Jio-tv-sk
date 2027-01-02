@@ -89,6 +89,12 @@ class MainActivity : ComponentActivity() {
         )
 
         val isTvDevice = detectTelevisionMode()
+        val isLowRamTv = isTvDevice && run {
+            val am = getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val mem = android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mem)
+            am?.isLowRamDevice == true || (mem.totalMem in 1L..2_200_000_000L)
+        }
 
         // Automatically start the bundled JioTV Go server on this device (no Termux/PC required)
         EmbeddedJioTvGoService.start(this)
@@ -121,10 +127,10 @@ class MainActivity : ComponentActivity() {
             val isJioLoginDialogOpen by viewModel.isJioLoginDialogOpen.collectAsStateWithLifecycle()
             val otpSentForNumber by viewModel.otpSentForNumber.collectAsStateWithLifecycle()
             val homeFocusRestoreTrigger by viewModel.homeFocusRestoreTrigger.collectAsStateWithLifecycle()
+            val pendingHomeFocusChannelId by viewModel.pendingHomeFocusChannelId.collectAsStateWithLifecycle()
             val quickToastMessage by viewModel.quickToastMessage.collectAsStateWithLifecycle()
             val isPlayerModalOpen by viewModel.isPlayerModalOpen.collectAsStateWithLifecycle()
             val embeddedServerState by EmbeddedJioTvGoService.state.collectAsStateWithLifecycle()
-            val embeddedServerLog by EmbeddedJioTvGoService.logTail.collectAsStateWithLifecycle()
             val classicListState = rememberLazyListState()
             val omniGridState = rememberLazyGridState()
             val guideListState = rememberLazyListState()
@@ -199,7 +205,8 @@ class MainActivity : ComponentActivity() {
                 isTv = isTvDevice,
                 isTablet = isTablet,
                 accessibilityScale = preferences.accessibilityScale,
-                themeMode = preferences.themeMode
+                themeMode = preferences.themeMode,
+                isLowRamTv = isLowRamTv
             ) {
                 Box(
                     modifier = Modifier
@@ -214,24 +221,58 @@ class MainActivity : ComponentActivity() {
                     AnimatedContent(
                         targetState = screenKey,
                         transitionSpec = {
-                            if (targetState == AppScreen.SETTINGS) {
-                                (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
-                                    fadeIn(tween(220))) togetherWith
-                                    (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 10 } +
-                                        fadeOut(tween(180)))
-                            } else if (initialState == AppScreen.SETTINGS) {
-                                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 10 } +
-                                    fadeIn(tween(200))) togetherWith
-                                    (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
-                                        fadeOut(tween(180)))
-                            } else {
-                                fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                            when {
+                                isLowRamTv -> androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                                isTvDevice -> fadeIn(tween(90)) togetherWith fadeOut(tween(70))
+                                targetState == AppScreen.SETTINGS -> {
+                                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
+                                        fadeIn(tween(220))) togetherWith
+                                        (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                            fadeOut(tween(180)))
+                                }
+                                initialState == AppScreen.SETTINGS -> {
+                                    (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                        fadeIn(tween(200))) togetherWith
+                                        (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
+                                            fadeOut(tween(180)))
+                                }
+                                else -> fadeIn(tween(200)) togetherWith fadeOut(tween(160))
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
                         label = "rootScreenTransition"
                     ) { targetScreen ->
                     when (targetScreen) {
+                        AppScreen.SPLASH -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(OmniColors.Background),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.foundation.layout.Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)
+                                ) {
+                                    androidx.compose.foundation.Image(
+                                        painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_app_logo),
+                                        contentDescription = "Omni JTV",
+                                        modifier = Modifier.padding(4.dp)
+                                    )
+                                    Text(
+                                        text = "Omni JTV",
+                                        color = OmniColors.PrimaryGold,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = com.omnijtv.app.ui.theme.scaledSp(26f)
+                                    )
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        color = OmniColors.PrimaryGold,
+                                        strokeWidth = 3.dp
+                                    )
+                                }
+                            }
+                        }
+
                         AppScreen.ONBOARDING -> {
                             Box(modifier = safeAreaModifier) {
                                 OnboardingWizardScreen(
@@ -274,6 +315,8 @@ class MainActivity : ComponentActivity() {
                                     isEpgSyncing = isEpgSyncing,
                                     epgStatusMessage = epgStatusMessage,
                                     focusRestoreTrigger = homeFocusRestoreTrigger,
+                                    focusTargetOverrideId = pendingHomeFocusChannelId,
+                                    onFocusRestoreConsumed = viewModel::consumePendingHomeFocus,
                                     onSelectLiveTv = { viewModel.navigateTo(AppScreen.HOME) },
                                     onSelectGuide = { viewModel.navigateTo(AppScreen.GUIDE) },
                                     onOpenSearch = { viewModel.openSearchDialog(startVoice = false) },
@@ -303,6 +346,7 @@ class MainActivity : ComponentActivity() {
                                     onResetChannelNumber = viewModel::resetChannelNumber,
                                     onInputFocusChange = viewModel::setTextInputFocused,
                                     onHideChannel = viewModel::hideChannel,
+                                    onSelectChannelSource = { viewModel.switchChannelSource(it, openPlayer = true) },
                                     classicListState = classicListState,
                                     omniGridState = omniGridState,
                                     guideListState = guideListState
@@ -311,7 +355,8 @@ class MainActivity : ComponentActivity() {
                         }
 
                         AppScreen.PLAYER -> {
-                            val exoPlayer = viewModel.playerManager.getOrCreatePlayer(preferences)
+                            val activePlayer by viewModel.playerManager.activePlayerFlow.collectAsStateWithLifecycle()
+                            val exoPlayer = activePlayer ?: viewModel.playerManager.getOrCreatePlayer(preferences)
                             PlayerScreen(
                                 exoPlayer = exoPlayer,
                                 activeChannelWithEpg = activeChannelWithEpg,
@@ -320,6 +365,7 @@ class MainActivity : ComponentActivity() {
                                         com.omnijtv.app.core.model.ChannelWithEpg(it)
                                     }
                                 },
+                                masterChannels = homeState.allChannels,
                                 playbackState = playbackState,
                                 preferences = preferences,
                                 crossLanguageBadge = crossLanguageBadge,
@@ -330,6 +376,7 @@ class MainActivity : ComponentActivity() {
                                 onKeepHudAlive = viewModel::showHudTemporarily,
                                 onStepChannel = viewModel::stepChannel,
                                 onSelectChannel = { viewModel.tuneToChannel(it, openPlayer = true) },
+                                onSelectChannelSource = { viewModel.switchChannelSource(it, openPlayer = true) },
                                 onToggleFavorite = { viewModel.toggleFavorite(it, showToast = true) },
                                 onTogglePlayPause = { viewModel.playerManager.togglePlayPause() },
                                 onRetry = { viewModel.playerManager.retryCurrentChannel() },
@@ -341,6 +388,8 @@ class MainActivity : ComponentActivity() {
                                 onSelectQualityOverride = viewModel::setSessionQualityOverride,
                                 onSelectAspectRatio = viewModel::setAspectRatioMode,
                                 onSelectChannelAspectRatio = viewModel::setChannelAspectRatio,
+                                onToggleCompatibilityVideoView = viewModel::setUseCompatibilityVideoView,
+                                onDisableDeadIptvChannel = viewModel::disableDeadIptvChannel,
                                 onSeekBy = { deltaMs -> viewModel.playerManager.seekBy(deltaMs) },
                                 onBackToHome = viewModel::exitPlayerToHome,
                                 previousChannel = previousChannel,
@@ -353,19 +402,24 @@ class MainActivity : ComponentActivity() {
                                 onSwapChannelNumbers = viewModel::swapChannelNumbers,
                                 onResetChannelNumber = viewModel::resetChannelNumber,
                                 onModalOpenChange = viewModel::setPlayerModalOpen,
-                                onInputFocusChange = viewModel::setTextInputFocused
+                                onInputFocusChange = viewModel::setTextInputFocused,
+                                onPlayerViewAttached = { viewModel.playerManager.onPlayerViewAttached() },
+                                onPlayerViewDetached = { viewModel.playerManager.onPlayerViewDetached() }
                             )
                         }
 
                         AppScreen.SETTINGS -> {
+                            val isCheckingIptvHealth by viewModel.isCheckingIptvHealth.collectAsStateWithLifecycle()
+                            val iptvHealthStatus by viewModel.iptvHealthStatus.collectAsStateWithLifecycle()
                             Box(modifier = safeAreaModifier) {
                                 SettingsScreen(
                                     preferences = preferences,
                                     statusMessage = statusMessage,
                                     isSourceBusy = isSourceBusy,
                                     isEpgSyncing = isEpgSyncing,
+                                    isCheckingIptvHealth = isCheckingIptvHealth,
+                                    iptvHealthStatus = iptvHealthStatus,
                                     embeddedServerState = embeddedServerState,
-                                    embeddedServerLog = embeddedServerLog,
                                     onStartEmbeddedServer = { EmbeddedJioTvGoService.start(this@MainActivity) },
                                     onStopEmbeddedServer = { EmbeddedJioTvGoService.stop(this@MainActivity) },
                                     onDismissStatus = viewModel::clearStatusMessage,
@@ -378,6 +432,7 @@ class MainActivity : ComponentActivity() {
                                     onSetAppLanguage = viewModel::setAppLanguage,
                                     onSetDefaultQuality = viewModel::setDefaultQuality,
                                     onSetAspectRatioMode = viewModel::setAspectRatioMode,
+                                    onSetUseCompatibilityVideoView = viewModel::setUseCompatibilityVideoView,
                                     onSetRemoteDpadMode = viewModel::setRemoteDpadMode,
                                     onSetInvertChannelDirection = viewModel::setInvertChannelDirection,
                                     onSetPreferHardwareDecoding = viewModel::setPreferHardwareDecoding,
@@ -397,9 +452,27 @@ class MainActivity : ComponentActivity() {
                                     onRestoreAllHiddenChannels = viewModel::restoreAllHiddenChannels,
                                     onResetCustomOrder = viewModel::resetCustomChannelOrder,
                                     onResetAllCustomNumbers = viewModel::resetAllCustomChannelNumbers,
+                                    onExportSettingsJson = viewModel::exportSettingsJson,
                                     onSaveSettingsBackup = {
-                                        runCatching { saveBackupLauncher.launch("omni_jtv_settings.json") }
-                                            .onFailure { viewModel.notifyStatus("No file picker available on this device. Use Share or Paste JSON instead.") }
+                                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_TITLE, "omni_jtv_settings.json")
+                                        }
+                                        if (intent.resolveActivity(packageManager) != null) {
+                                            runCatching { saveBackupLauncher.launch("omni_jtv_settings.json") }
+                                                .onFailure { viewModel.notifyStatus("Use Phone Browser (Wi-Fi) or Share on TV.") }
+                                        } else {
+                                            val saved = runCatching {
+                                                val file = java.io.File(getExternalFilesDir(null) ?: filesDir, "omni_jtv_settings.json")
+                                                file.writeText(viewModel.exportSettingsJson(), Charsets.UTF_8)
+                                                file.absolutePath
+                                            }.getOrNull()
+                                            viewModel.notifyStatus(
+                                                if (saved != null) "No file picker on TV — saved to app folder:\n$saved"
+                                                else "No file picker on TV. Use Phone Browser (Wi-Fi) or Share instead."
+                                            )
+                                        }
                                     },
                                     onShareSettingsBackup = {
                                         val jsonText = viewModel.exportSettingsJson()
@@ -411,14 +484,28 @@ class MainActivity : ComponentActivity() {
                                         runCatching {
                                             startActivity(Intent.createChooser(sendIntent, "Share Omni JTV Settings"))
                                         }.onFailure {
-                                            viewModel.notifyStatus("No share app available on this device.")
+                                            viewModel.notifyStatus("No share app available. Use Phone Browser (Wi-Fi) instead.")
                                         }
                                     },
                                     onImportSettingsBackupFile = {
-                                        runCatching { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
-                                            .onFailure { viewModel.notifyStatus("No file picker available on this device. Use Paste JSON instead.") }
+                                        val probe = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                            type = "application/json"
+                                        }
+                                        if (probe.resolveActivity(packageManager) != null) {
+                                            runCatching { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                                                .onFailure { viewModel.notifyStatus("No file picker on TV. Use Phone Browser (Wi-Fi) or Paste JSON.") }
+                                        } else {
+                                            val fallbackFile = java.io.File(getExternalFilesDir(null) ?: filesDir, "omni_jtv_settings.json")
+                                            if (fallbackFile.exists()) {
+                                                viewModel.importSettingsJson(fallbackFile.readText(Charsets.UTF_8))
+                                            } else {
+                                                viewModel.notifyStatus("No file picker app on this TV. Tap 'Phone Browser (Wi-Fi)' above to upload your JSON from your phone!")
+                                            }
+                                        }
                                     },
                                     onImportSettingsBackupJson = viewModel::importSettingsJson,
+                                    onImportSettingsJsonSync = viewModel::importSettingsJsonBlocking,
                                     onSetBufferProfile = viewModel::setBufferProfile,
                                     onSetMaxRetryCount = viewModel::setMaxRetryCount,
                                     onSetAudioPriority = viewModel::setAudioPriority,
@@ -426,6 +513,32 @@ class MainActivity : ComponentActivity() {
                                     onResetCatalog = viewModel::resetBundledCatalog,
                                     onSetIncludeIptvOrgTamil = viewModel::setIncludeIptvOrgTamil,
                                     onSyncIptvOrgTamil = viewModel::syncIptvOrgTamilLive,
+                                    onAddAdditionalM3uUrl = { url, name, lang ->
+                                        viewModel.addAdditionalM3uUrl(url, name, lang)
+                                    },
+                                    onSyncAdditionalM3uUrl = viewModel::syncAdditionalM3uUrl,
+                                    onRemoveAdditionalM3uUrl = viewModel::removeAdditionalM3uUrl,
+                                    onCheckIptvHealth = viewModel::checkAllIptvHealth,
+                                    onRecheckDisabledIptv = viewModel::recheckDisabledIptvChannels,
+                                    onEnableDeadIptvChannel = viewModel::enableDeadIptvChannel,
+                                    onSetFastChannelSwitchingEnabled = viewModel::setFastChannelSwitchingEnabled,
+                                    onSetPreferHlsForJioTv = viewModel::setPreferHlsForJioTv,
+                                    onSetCaptureLogsEnabled = viewModel::setCaptureLogsEnabled,
+                                    onClearLogs = viewModel::clearDiagnosticsLogs,
+                                    onBuildLogsReport = { viewModel.buildDiagnosticsReport(this@MainActivity) },
+                                    onShareLogs = {
+                                        val report = viewModel.buildDiagnosticsReport(this@MainActivity)
+                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, "Omni JTV Diagnostics Logs")
+                                            putExtra(Intent.EXTRA_TEXT, report)
+                                        }
+                                        runCatching {
+                                            startActivity(Intent.createChooser(sendIntent, "Share Omni JTV Logs"))
+                                        }.onFailure {
+                                            viewModel.notifyStatus("No share app on this TV. Tap 'Download via Wi-Fi' instead!")
+                                        }
+                                    },
                                     onBack = { viewModel.navigateTo(AppScreen.HOME) }
                                 )
                             }
@@ -448,10 +561,7 @@ class MainActivity : ComponentActivity() {
                         activeLanguageFilter = preferences.appLanguage,
                         onDigit = { digit -> viewModel.onDialerDigit(digit, fromTvRemote = false) },
                         onBackspace = { viewModel.onDialerBackspace(fromTvRemote = false) },
-                        onClear = {
-                            viewModel.dismissDialer()
-                            viewModel.openTouchDialpad()
-                        },
+                        onClear = viewModel::clearDialerDigits,
                         onConfirm = viewModel::confirmDialer,
                         onSelectChannel = { channel ->
                             viewModel.dismissDialer()
@@ -521,7 +631,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (viewModel.handleKeyEvent(event.keyCode, event.action)) {
+        if (viewModel.handleKeyEvent(event.keyCode, event.action, event.repeatCount)) {
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -530,21 +640,36 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (!detectTelevisionMode() &&
+            !isFinishing &&
             viewModel.currentScreen.value == AppScreen.PLAYER &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
         ) {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
                 .build()
-            enterPictureInPictureMode(params)
+            runCatching { enterPictureInPictureMode(params) }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.resumeActiveChannelIfStopped()
     }
 
     override fun onStop() {
         super.onStop()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (!isChangingConfigurations && !inPip && viewModel.currentScreen.value == AppScreen.PLAYER) {
-            viewModel.playerManager.stopPlayback()
+            viewModel.playerManager.stopPlayback(fromLifecycle = true)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level >= TRIM_MEMORY_BACKGROUND) {
+            viewModel.playerManager.trimMemory()
         }
     }
 

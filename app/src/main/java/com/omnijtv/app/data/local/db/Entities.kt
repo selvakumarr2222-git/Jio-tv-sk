@@ -1,6 +1,7 @@
 package com.omnijtv.app.data.local.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.Channel
@@ -68,7 +69,14 @@ data class ChannelEntity(
     }
 }
 
-@Entity(tableName = "epg_programs")
+@Entity(
+    tableName = "epg_programs",
+    indices = [
+        Index(value = ["channelId"]),
+        Index(value = ["startTimeMs"]),
+        Index(value = ["endTimeMs"])
+    ]
+)
 data class EpgEntity(
     @PrimaryKey val id: String,
     val channelId: String,

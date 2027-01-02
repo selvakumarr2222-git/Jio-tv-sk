@@ -84,6 +84,14 @@ class EmbeddedJioTvGoService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout reached (fgsType=$fgsType); stopping cleanly")
+        stopEmbeddedProcess()
+        _state.value = EmbeddedServerState.Stopped
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
         stopEmbeddedProcess()
         serviceScope.cancel()
@@ -114,7 +122,7 @@ class EmbeddedJioTvGoService : Service() {
                 val workDir = configFile.parentFile ?: filesDir
 
                 // Check if port 5001 is already serving (e.g., restarted activity or existing instance)
-                if (isPortResponding(LOCAL_SERVER_URL)) {
+                if (isPortResponding(LOCAL_SERVER_URL, allowHttpFallback = true)) {
                     _state.value = EmbeddedServerState.Running(LOCAL_SERVER_URL)
                     updateNotification("Running on $LOCAL_SERVER_URL")
                     return@launch
@@ -139,18 +147,27 @@ class EmbeddedJioTvGoService : Service() {
                 val proc = pb.start()
                 serverProcess = proc
 
-                // Read combined stdout/stderr so pipe never blocks and surface errors cleanly
+                // Read combined stdout/stderr so pipe never blocks and throttle UI log emissions
                 launch(Dispatchers.IO) {
                     val buffer = ArrayDeque<String>()
+                    var lastEmitMs = 0L
                     try {
                         proc.inputStream.bufferedReader().useLines { lines ->
                             lines.forEach { line ->
                                 Log.d(TAG, line)
                                 if (buffer.size >= 25) buffer.removeFirst()
                                 buffer.addLast(line)
-                                _logTail.value = buffer.joinToString("\n")
+                                val now = System.currentTimeMillis()
+                                val isImportant = line.contains("err", ignoreCase = true) ||
+                                    line.contains("fail", ignoreCase = true) ||
+                                    line.contains("listening on", ignoreCase = true)
+                                if (isImportant || now - lastEmitMs >= 1_000L) {
+                                    lastEmitMs = now
+                                    _logTail.value = buffer.joinToString("\n")
+                                }
                                 // Slow Android TV CPUs may take 3-4s on initial GET / — mark Running as soon as server answers
                                 if (_state.value !is EmbeddedServerState.Running &&
+                                    serverProcess === proc &&
                                     (line.contains("200 -") || line.contains("listening on", ignoreCase = true) || line.contains("GET /"))
                                 ) {
                                     _state.value = EmbeddedServerState.Running(LOCAL_SERVER_URL)
@@ -161,9 +178,11 @@ class EmbeddedJioTvGoService : Service() {
                     } catch (_: Exception) {
                         // Stream closed on process stop
                     }
+                    val finalTail = buffer.joinToString("\n")
                     val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
-                    if (_state.value !is EmbeddedServerState.Stopped) {
-                        val detail = _logTail.value.lines().lastOrNull { it.isNotBlank() }
+                    if (serverProcess === proc && _state.value !is EmbeddedServerState.Stopped) {
+                        _logTail.value = finalTail
+                        val detail = finalTail.lines().lastOrNull { it.isNotBlank() }
                         _state.value = EmbeddedServerState.Error(
                             "Server exited (code $exitCode)${if (!detail.isNullOrBlank()) ": $detail" else ""}"
                         )
@@ -172,6 +191,7 @@ class EmbeddedJioTvGoService : Service() {
 
                 // Wait for localhost:5001 TCP listener (up to 30s for slower Android TV CPUs)
                 val ready = awaitServerReady(LOCAL_SERVER_URL, timeoutMs = 30_000L)
+                if (serverProcess !== proc) return@launch
                 if (ready) {
                     _state.value = EmbeddedServerState.Running(LOCAL_SERVER_URL)
                     updateNotification("Built-in JioTV Go ready ($LOCAL_SERVER_URL)")
@@ -235,23 +255,26 @@ class EmbeddedJioTvGoService : Service() {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (serverProcess?.isAlive != true) return false
-            if (isPortResponding(url)) return true
+            if (isPortResponding(url, allowHttpFallback = false)) return true
             delay(350L)
         }
         return false
     }
 
-    private fun isPortResponding(urlString: String): Boolean {
+    private fun isPortResponding(urlString: String, allowHttpFallback: Boolean): Boolean {
         // 1. Fast TCP handshake check (<1ms) so slow TV CPUs rendering "/" never false-timeout
         val tcpOk = try {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress("127.0.0.1", SERVER_PORT), 1_000)
                 true
             }
+        } catch (_: java.net.ConnectException) {
+            return false
         } catch (_: Exception) {
             false
         }
         if (tcpOk) return true
+        if (!allowHttpFallback) return false
 
         // 2. Fallback HTTP probe
         var conn: HttpURLConnection? = null
@@ -336,10 +359,9 @@ class EmbeddedJioTvGoService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context.applicationContext, EmbeddedJioTvGoService::class.java).apply {
-                action = ACTION_STOP
-            }
-            runCatching { context.applicationContext.startService(intent) }
+            val intent = Intent(context.applicationContext, EmbeddedJioTvGoService::class.java)
+            _state.value = EmbeddedServerState.Stopped
+            runCatching { context.applicationContext.stopService(intent) }
         }
     }
 }

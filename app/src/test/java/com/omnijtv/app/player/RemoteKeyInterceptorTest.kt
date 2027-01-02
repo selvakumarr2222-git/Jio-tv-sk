@@ -118,4 +118,68 @@ class RemoteKeyInterceptorTest {
         )
         assertEquals(RemoteAction.ToggleFavorite, green)
     }
+
+    @Test
+    fun `repeated ACTION_DOWN events are suppressed for digits and channel switches`() {
+        val repeatedDigit = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_5,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = false,
+            hasActiveDialerDigits = false,
+            repeatCount = 1
+        )
+        assertEquals(RemoteAction.None, repeatedDigit)
+
+        val repeatedUp = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_DPAD_UP,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false,
+            repeatCount = 2
+        )
+        assertEquals(RemoteAction.None, repeatedUp)
+    }
+
+    @Test
+    fun `media rewind and fast forward remain repeatable while holding`() {
+        val repeatedFf = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false,
+            repeatCount = 2
+        )
+        assertEquals(RemoteAction.SeekBy(10_000L), repeatedFf)
+    }
+
+    @Test
+    fun `dpad left opens floating quick channel list in fullscreen when HUD is hidden`() {
+        val leftHidden = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_DPAD_LEFT,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false,
+            isPlayerHudVisible = false
+        )
+        assertEquals(RemoteAction.OpenQuickChannelList, leftHidden)
+
+        val leftWithHud = RemoteKeyInterceptor.mapKeyEvent(
+            keyCode = KeyEvent.KEYCODE_DPAD_LEFT,
+            action = KeyEvent.ACTION_DOWN,
+            dpadMode = RemoteDpadMode.BOTH,
+            invertChannelDirection = false,
+            isPlayerFullscreen = true,
+            hasActiveDialerDigits = false,
+            isPlayerHudVisible = true
+        )
+        assertEquals(RemoteAction.None, leftWithHud)
+    }
 }

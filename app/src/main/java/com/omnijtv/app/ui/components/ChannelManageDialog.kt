@@ -1,5 +1,6 @@
 package com.omnijtv.app.ui.components
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -46,15 +47,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,8 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.ui.theme.LocalIsLowRamTv
+import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
 import com.omnijtv.app.ui.theme.scaledSp
+import kotlinx.coroutines.delay
 
 enum class ManageSheetMode {
     MAIN,
@@ -94,14 +107,34 @@ fun ChannelManageDialog(
     onMoveDelta: (Int) -> Unit = {},
     onMoveToPosition: (Int) -> Unit = {},
     onHideChannel: () -> Unit = {},
+    alternateSources: List<Channel> = emptyList(),
+    additionalM3uUrls: List<String> = emptyList(),
+    onSelectSource: (Channel) -> Unit = {},
     onInputFocusChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val isTv = LocalIsTv.current
+    val isLowRamTv = LocalIsLowRamTv.current
     var mode by remember(channel.id, initialMode) { mutableStateOf(initialMode) }
     var digits by remember(channel.id) { mutableStateOf("") }
     var conflictChannel by remember(channel.id) { mutableStateOf<Channel?>(null) }
     var suggestedFreeNumber by remember(channel.id) { mutableStateOf<Int?>(null) }
     var feedback by remember(channel.id) { mutableStateOf<String?>(null) }
+
+    // Guard against the trailing KeyUp / repeated KeyDown from the long-press OK that opened this dialog.
+    // On Android TV, the new Dialog window receives the KeyUp when the user releases OK, which previously
+    // triggered the first focused button (Close) and dismissed the options sheet immediately!
+    val openedAtMs = remember(channel.id) { SystemClock.elapsedRealtime() }
+    var awaitingInitialRelease by remember(channel.id) { mutableStateOf(true) }
+    LaunchedEffect(channel.id) {
+        delay(800L)
+        awaitingInitialRelease = false
+    }
+    val safeDismiss: () -> Unit = {
+        if (SystemClock.elapsedRealtime() - openedAtMs >= 400L) {
+            onDismiss()
+        }
+    }
 
     DisposableEffect(mode) {
         // Prevent TV remote global dialer from hijacking keys while using the keypad sub-view
@@ -128,7 +161,7 @@ fun ChannelManageDialog(
             if (mode != ManageSheetMode.MAIN && initialMode == ManageSheetMode.MAIN) {
                 mode = ManageSheetMode.MAIN
             } else {
-                onDismiss()
+                safeDismiss()
             }
         },
         properties = DialogProperties(
@@ -148,15 +181,45 @@ fun ChannelManageDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 460.dp)
-                .padding(vertical = 20.dp),
+                .padding(vertical = 20.dp)
+                .onPreviewKeyEvent { ev ->
+                    val isCenter = ev.key == Key.DirectionCenter ||
+                        ev.key == Key.Enter ||
+                        ev.key == Key.NumPadEnter
+                    if (awaitingInitialRelease && isCenter) {
+                        val elapsed = SystemClock.elapsedRealtime() - openedAtMs
+                        if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount > 0) {
+                            return@onPreviewKeyEvent true
+                        }
+                        if (ev.type == KeyEventType.KeyUp) {
+                            awaitingInitialRelease = false
+                            if (elapsed < 1500L) {
+                                return@onPreviewKeyEvent true
+                            }
+                        }
+                    } else if (awaitingInitialRelease && ev.type == KeyEventType.KeyDown &&
+                        (ev.key == Key.DirectionUp || ev.key == Key.DirectionDown ||
+                            ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight ||
+                            ev.key == Key.Back)
+                    ) {
+                        awaitingInitialRelease = false
+                    }
+                    false
+                },
             shape = RoundedCornerShape(28.dp),
             color = OmniColors.Surface,
             border = BorderStroke(1.dp, OmniColors.BorderSubtle),
-            shadowElevation = 24.dp
+            shadowElevation = if (isLowRamTv) 0.dp else 24.dp
         ) {
             AnimatedContent(
                 targetState = mode,
-                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = {
+                    if (isTv) {
+                        fadeIn(tween(80)) togetherWith fadeOut(tween(60))
+                    } else {
+                        fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                    }
+                },
                 label = "manageSheetMode"
             ) { currentMode ->
                 when (currentMode) {
@@ -168,6 +231,7 @@ fun ChannelManageDialog(
                         currentPosition = currentPosition,
                         totalCount = totalCount,
                         onOpenEditNumber = {
+                            if (awaitingInitialRelease && SystemClock.elapsedRealtime() - openedAtMs < 400L) return@MainManageView
                             digits = ""
                             conflictChannel = null
                             suggestedFreeNumber = null
@@ -190,7 +254,13 @@ fun ChannelManageDialog(
                             onHideChannel()
                             onDismiss()
                         },
-                        onDismiss = onDismiss
+                        alternateSources = alternateSources,
+                        additionalM3uUrls = additionalM3uUrls,
+                        onSelectSource = { variant ->
+                            onSelectSource(variant)
+                            onDismiss()
+                        },
+                        onDismiss = safeDismiss
                     )
 
                     ManageSheetMode.EDIT_NUMBER -> BuiltInKeypadView(
@@ -317,8 +387,21 @@ private fun MainManageView(
     onMoveDelta: (Int) -> Unit,
     onMoveToPosition: (Int) -> Unit,
     onHideChannel: () -> Unit,
+    alternateSources: List<Channel> = emptyList(),
+    additionalM3uUrls: List<String> = emptyList(),
+    onSelectSource: (Channel) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val isTv = LocalIsTv.current
+    val primaryActionFocus = remember { FocusRequester() }
+    LaunchedEffect(channel.id, isTv) {
+        if (isTv) {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { primaryActionFocus.requestFocus() }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -368,6 +451,7 @@ private fun MainManageView(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(OmniColors.SurfaceElevated)
+                    .tvFocusRing()
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -419,6 +503,9 @@ private fun MainManageView(
                         Button(
                             onClick = onOpenEditNumber,
                             shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .focusRequester(primaryActionFocus)
+                                .tvFocusRing(borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
                                 contentColor = OmniColors.OnPrimaryGold
@@ -444,7 +531,9 @@ private fun MainManageView(
                     if (isCustomNumber) {
                         OutlinedButton(
                             onClick = onResetChannelNumber,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusRing(shape = RoundedCornerShape(12.dp)),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, OmniColors.BorderSubtle)
                         ) {
@@ -467,12 +556,84 @@ private fun MainManageView(
             }
         }
 
+        // Section: Multi-Source Switcher (only shown when channel exists in 2+ sources like JioTV Go / IPTV / CNCVerse)
+        if (alternateSources.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "SOURCES (${alternateSources.size} AVAILABLE)",
+                    color = OmniColors.SecondaryCyan,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = scaledSp(11f),
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = OmniColors.Background,
+                    border = BorderStroke(1.dp, OmniColors.SecondaryCyan.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        alternateSources.forEach { variant ->
+                            val isCurrent = variant.id == channel.id
+                            val sourceLabel = com.omnijtv.app.ui.viewmodel.ChannelIndexEngine
+                                .resolveSourceLabel(variant, additionalM3uUrls)
+                            val streamHint = when {
+                                variant.drmLicenseUrl.isNotBlank() || variant.streamUrl.contains("/live/mpd/", true) -> "DASH DRM"
+                                variant.streamUrl.contains(".m3u8", true) -> "HLS"
+                                else -> "Live"
+                            }
+                            OutlinedButton(
+                                onClick = { onSelectSource(variant) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusRing(shape = RoundedCornerShape(12.dp)),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    if (isCurrent) 1.5.dp else 1.dp,
+                                    if (isCurrent) OmniColors.PrimaryGold else OmniColors.BorderSubtle
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isCurrent) "✓ $sourceLabel • ${variant.name}" else "$sourceLabel • ${variant.name}",
+                                        color = if (isCurrent) OmniColors.PrimaryGold else OmniColors.TextPrimary,
+                                        fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = scaledSp(12.5f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${variant.qualityBadge ?: streamHint}",
+                                        color = OmniColors.TextMuted,
+                                        fontSize = scaledSp(11f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Section: My List custom cross-language category
         OutlinedButton(
             onClick = onToggleMyList,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .height(48.dp)
+                .tvFocusRing(shape = RoundedCornerShape(16.dp)),
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(
                 1.5.dp,
@@ -487,12 +648,13 @@ private fun MainManageView(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (isInMyList) "Saved in My List (Tap to Remove)" else "Add to My List (Custom Category)",
+                text = if (isInMyList) "Saved in My List" else "Add to My List",
                 color = if (isInMyList) OmniColors.PrimaryGold else OmniColors.TextPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = scaledSp(13.5f),
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -559,7 +721,8 @@ private fun MainManageView(
                         onClick = onOpenJumpPosition,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
+                            .height(44.dp)
+                            .tvFocusRing(shape = RoundedCornerShape(12.dp)),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, OmniColors.PrimaryGold.copy(alpha = 0.55f))
                     ) {
@@ -591,7 +754,9 @@ private fun MainManageView(
             shape = RoundedCornerShape(16.dp),
             color = OmniColors.DangerRed.copy(alpha = 0.12f),
             border = BorderStroke(1.dp, OmniColors.DangerRed.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocusRing(shape = RoundedCornerShape(16.dp), borderColor = OmniColors.DangerRed)
         ) {
             Row(
                 modifier = Modifier
@@ -641,7 +806,9 @@ private fun CompactMoveButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(44.dp),
+        modifier = modifier
+            .height(44.dp)
+            .tvFocusRing(shape = RoundedCornerShape(12.dp)),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
             1.dp,
@@ -705,6 +872,7 @@ private fun BuiltInKeypadView(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(OmniColors.SurfaceElevated)
+                    .tvFocusRing()
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -789,7 +957,9 @@ private fun BuiltInKeypadView(
                     ) {
                         Button(
                             onClick = { onSwapWithConflict(conflictChannel) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusRing(borderColor = Color.White),
                             shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OmniColors.PrimaryGold,
@@ -813,7 +983,9 @@ private fun BuiltInKeypadView(
                         }
                         OutlinedButton(
                             onClick = { onUseFreeNumber(suggestedFreeNumber) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusRing(),
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.5.dp, OmniColors.PrimaryGold)
                         ) {
@@ -822,7 +994,8 @@ private fun BuiltInKeypadView(
                                 color = OmniColors.PrimaryGold,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -859,7 +1032,8 @@ private fun BuiltInKeypadView(
                 onClick = onClear,
                 modifier = Modifier
                     .weight(1f)
-                    .height(50.dp),
+                    .height(50.dp)
+                    .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
             ) {
@@ -882,7 +1056,8 @@ private fun BuiltInKeypadView(
                 onClick = onBackspace,
                 modifier = Modifier
                     .weight(1f)
-                    .height(50.dp),
+                    .height(50.dp)
+                    .tvFocusRing(shape = RoundedCornerShape(14.dp)),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, OmniColors.BorderSubtle)
             ) {
@@ -901,7 +1076,8 @@ private fun BuiltInKeypadView(
             enabled = digits.isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp),
+                .height(50.dp)
+                .tvFocusRing(borderColor = Color.White),
             shape = RoundedCornerShape(50),
             colors = ButtonDefaults.buttonColors(
                 containerColor = OmniColors.PrimaryGold,

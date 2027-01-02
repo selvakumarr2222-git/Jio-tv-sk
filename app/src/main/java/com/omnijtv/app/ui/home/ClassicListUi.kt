@@ -61,6 +61,8 @@ fun ClassicListUi(
     activeChannelId: String?,
     showEpg: Boolean,
     focusRestoreTrigger: Int = 0,
+    focusTargetOverrideId: String? = null,
+    onFocusRestoreConsumed: () -> Unit = {},
     onChannelClick: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onManageChannel: (Channel) -> Unit = {},
@@ -70,20 +72,25 @@ fun ClassicListUi(
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTv.current
-    val focusTargetId = remember(activeChannelId, channels) {
-        if (activeChannelId != null && channels.any { it.channel.id == activeChannelId }) {
-            activeChannelId
-        } else {
-            channels.firstOrNull()?.channel?.id
+    val focusTargetId = remember(focusTargetOverrideId, activeChannelId, channels) {
+        when {
+            focusTargetOverrideId != null && channels.any { it.channel.id == focusTargetOverrideId } ->
+                focusTargetOverrideId
+            activeChannelId != null && channels.any { it.channel.id == activeChannelId } ->
+                activeChannelId
+            else -> channels.firstOrNull()?.channel?.id
         }
     }
     val targetFocusRequester = remember { FocusRequester() }
 
-    // Scroll to active/last-played channel and hand TV D-pad focus straight to it on open & Back
-    LaunchedEffect(focusRestoreTrigger, isTv, channels.isNotEmpty()) {
+    // Scroll to active/last-played (or post-delete neighbor) channel and hand TV D-pad focus straight to it
+    LaunchedEffect(focusRestoreTrigger, focusTargetOverrideId, isTv, channels.isNotEmpty()) {
         if (focusTargetId == null) return@LaunchedEffect
         val targetIdx = channels.indexOfFirst { it.channel.id == focusTargetId }
         if (targetIdx >= 0) {
+            if (focusTargetOverrideId != null) {
+                kotlinx.coroutines.delay(90L)
+            }
             val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
             if (!visible) {
                 listState.scrollToItem(index = targetIdx, scrollOffset = -80)
@@ -92,6 +99,9 @@ fun ClassicListUi(
                 withFrameNanos { }
                 withFrameNanos { }
                 runCatching { targetFocusRequester.requestFocus() }
+            }
+            if (focusTargetOverrideId != null) {
+                onFocusRestoreConsumed()
             }
         }
     }
@@ -187,6 +197,23 @@ fun ClassicListUi(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 channel.qualityBadge?.let { QualityBadgePill(it) }
+                                if (item.alternateSources.size > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = OmniColors.SecondaryCyan.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, OmniColors.SecondaryCyan.copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = "${item.alternateSources.size} src",
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            color = OmniColors.SecondaryCyan,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = scaledSp(10f),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
                             IconButton(
                                 onClick = { onToggleFavorite(channel) },

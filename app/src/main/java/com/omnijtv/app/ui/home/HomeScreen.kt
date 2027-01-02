@@ -63,6 +63,7 @@ import com.omnijtv.app.ui.components.AppNavigationDock
 import com.omnijtv.app.ui.components.AppNavigationRail
 import com.omnijtv.app.ui.components.ChannelManageDialog
 import com.omnijtv.app.ui.components.DockTab
+import com.omnijtv.app.ui.components.tvFocusRing
 import com.omnijtv.app.ui.theme.LocalIsTablet
 import com.omnijtv.app.ui.theme.LocalIsTv
 import com.omnijtv.app.ui.theme.OmniColors
@@ -79,6 +80,8 @@ fun HomeScreen(
     isEpgSyncing: Boolean = false,
     epgStatusMessage: String? = null,
     focusRestoreTrigger: Int = 0,
+    focusTargetOverrideId: String? = null,
+    onFocusRestoreConsumed: () -> Unit = {},
     onSelectLiveTv: () -> Unit,
     onSelectGuide: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -101,6 +104,7 @@ fun HomeScreen(
     onResetChannelNumber: (String) -> Unit = {},
     onInputFocusChange: (Boolean) -> Unit = {},
     onHideChannel: (Channel) -> Unit = {},
+    onSelectChannelSource: (Channel) -> Unit = {},
     classicListState: LazyListState = rememberLazyListState(),
     omniGridState: LazyGridState = rememberLazyGridState(),
     guideListState: LazyListState = rememberLazyListState()
@@ -155,7 +159,10 @@ fun HomeScreen(
                                     fontSize = scaledSp(21f)
                                 )
                                 if (activeTab == DockTab.LIVE_TV) {
-                                    IconButton(onClick = onToggleUiMode) {
+                                    IconButton(
+                                        onClick = onToggleUiMode,
+                                        modifier = Modifier.tvFocusRing()
+                                    ) {
                                         Icon(
                                             imageVector = if (preferences.uiMode == UiMode.OMNI) {
                                                 Icons.Rounded.ViewList
@@ -209,6 +216,7 @@ fun HomeScreen(
                                                 selected = selected,
                                                 onClick = { onSelectCategory(category) },
                                                 shape = RoundedCornerShape(50),
+                                                modifier = Modifier.tvFocusRing(),
                                                 label = {
                                                     Text(
                                                         text = "${category.label} ($count)",
@@ -232,7 +240,10 @@ fun HomeScreen(
                                 Spacer(Modifier.weight(1f))
                             }
                             if (!isCompactPhone && activeTab == DockTab.LIVE_TV) {
-                                IconButton(onClick = onToggleUiMode) {
+                                IconButton(
+                                    onClick = onToggleUiMode,
+                                    modifier = Modifier.tvFocusRing()
+                                ) {
                                     Icon(
                                         imageVector = if (preferences.uiMode == UiMode.OMNI) {
                                             Icons.Rounded.ViewList
@@ -274,6 +285,7 @@ fun HomeScreen(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tvFocusRing(shape = RoundedCornerShape(12.dp), borderColor = accentColor)
                                     .clickable(
                                         onClick = if (embeddedServerState is EmbeddedServerState.Error) {
                                             onOpenSettings
@@ -310,10 +322,17 @@ fun HomeScreen(
                     }
                 }
 
-                // Main Content Area (Live TV <-> Guide smooth cross-fade)
+                // Main Content Area (Live TV <-> Guide smooth cross-fade; instant on low-RAM TVs)
+                val isLowRamTv = com.omnijtv.app.ui.theme.LocalIsLowRamTv.current
                 AnimatedContent(
                     targetState = activeTab,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    transitionSpec = {
+                        when {
+                            isLowRamTv -> androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                            isTv -> fadeIn(tween(80)) togetherWith fadeOut(tween(60))
+                            else -> fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                     label = "homeTabTransition"
                 ) { tab ->
@@ -365,6 +384,7 @@ fun HomeScreen(
                                         Button(
                                             onClick = { onChangeLanguage(AppLanguage.ALL) },
                                             shape = RoundedCornerShape(50),
+                                            modifier = Modifier.tvFocusRing(),
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = OmniColors.PrimaryGold,
                                                 contentColor = OmniColors.OnPrimaryGold
@@ -381,6 +401,8 @@ fun HomeScreen(
                                         activeChannelId = activeChannel?.id,
                                         showEpg = preferences.showEpg,
                                         focusRestoreTrigger = focusRestoreTrigger,
+                                        focusTargetOverrideId = focusTargetOverrideId,
+                                        onFocusRestoreConsumed = onFocusRestoreConsumed,
                                         onChannelClick = onSelectChannel,
                                         onToggleFavorite = onToggleFavorite,
                                         onManageChannel = { managingChannel = it },
@@ -392,6 +414,8 @@ fun HomeScreen(
                                         activeChannelId = activeChannel?.id,
                                         showEpg = preferences.showEpg,
                                         focusRestoreTrigger = focusRestoreTrigger,
+                                        focusTargetOverrideId = focusTargetOverrideId,
+                                        onFocusRestoreConsumed = onFocusRestoreConsumed,
                                         onChannelClick = onSelectChannel,
                                         onToggleFavorite = onToggleFavorite,
                                         onManageChannel = { managingChannel = it },
@@ -422,6 +446,13 @@ fun HomeScreen(
         val target = managingChannel
         if (target != null) {
             val posIdx = homeState.displayedChannels.indexOfFirst { it.channel.id == target.id }
+            val targetEntry = homeState.displayedChannels.getOrNull(posIdx)
+            val groupKey = com.omnijtv.app.ui.viewmodel.ChannelIndexEngine.normalizeGroupKey(target)
+            val targetSources = targetEntry?.alternateSources?.takeIf { it.size > 1 }
+                ?: homeState.allChannels
+                    .filter { it.id !in preferences.hiddenChannelIds && it.id !in preferences.deadIptvChannelIds }
+                    .filter { com.omnijtv.app.ui.viewmodel.ChannelIndexEngine.normalizeGroupKey(it) == groupKey }
+                    .distinctBy { it.streamUrl.substringBefore('|').trim() }
             ChannelManageDialog(
                 channel = target,
                 allChannels = homeState.allChannels,
@@ -436,6 +467,9 @@ fun HomeScreen(
                 onMoveDelta = { delta -> onMoveChannelDelta(target, delta) },
                 onMoveToPosition = { pos -> onMoveChannelToPosition(target, pos) },
                 onHideChannel = { onHideChannel(target) },
+                alternateSources = targetSources,
+                additionalM3uUrls = preferences.additionalM3uUrls,
+                onSelectSource = onSelectChannelSource,
                 onInputFocusChange = onInputFocusChange,
                 onDismiss = { managingChannel = null }
             )
@@ -456,7 +490,9 @@ private fun LanguageDropdownPill(
             shape = RoundedCornerShape(50),
             border = BorderStroke(1.dp, OmniColors.PrimaryGold.copy(alpha = 0.65f)),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-            modifier = Modifier.height(38.dp)
+            modifier = Modifier
+                .height(38.dp)
+                .tvFocusRing()
         ) {
             Icon(
                 imageVector = Icons.Rounded.Language,

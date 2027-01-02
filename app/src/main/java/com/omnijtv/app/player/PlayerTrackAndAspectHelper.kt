@@ -162,4 +162,62 @@ object PlayerTrackAndAspectHelper {
         }
         return if (availableLanguages.isNotEmpty()) 0 else C.INDEX_UNSET
     }
+
+    /**
+     * Exact scale factors (relative to a full-container video view) for FIT, FILL, and ZOOM.
+     * Used directly for GPU TextureView.setTransform(Matrix) AND explicit SurfaceView LayoutParams
+     * so older Android TVs (e.g., 32" Mi TV) obey aspect ratio even when hw-composer ignores
+     * Media3 AspectRatioFrameLayout / videoScalingMode.
+     */
+    data class SurfaceScaleSpec(
+        val scaleX: Float = 1f,
+        val scaleY: Float = 1f,
+        val widthPx: Int = 0,
+        val heightPx: Int = 0
+    )
+
+    fun computeVideoSurfaceScale(
+        mode: AspectRatioMode,
+        videoWidth: Int,
+        videoHeight: Int,
+        pixelWidthHeightRatio: Float = 1f,
+        containerWidth: Int,
+        containerHeight: Int
+    ): SurfaceScaleSpec {
+        if (containerWidth <= 0 || containerHeight <= 0) return SurfaceScaleSpec()
+        val resolvedMode = resolveResizeMode(
+            mode = mode,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            pixelWidthHeightRatio = pixelWidthHeightRatio,
+            containerWidth = containerWidth,
+            containerHeight = containerHeight
+        )
+        if (resolvedMode == AspectRatioFrameLayout.RESIZE_MODE_FILL || videoWidth <= 0 || videoHeight <= 0) {
+            return SurfaceScaleSpec(1f, 1f, containerWidth, containerHeight)
+        }
+        val videoRatio = ((videoWidth.toFloat() * pixelWidthHeightRatio) / videoHeight.toFloat()).coerceAtLeast(0.1f)
+        val containerRatio = (containerWidth.toFloat() / containerHeight.toFloat()).coerceAtLeast(0.1f)
+        return when (resolvedMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT -> {
+                if (videoRatio > containerRatio) {
+                    val h = (containerWidth / videoRatio).toInt().coerceAtLeast(1)
+                    SurfaceScaleSpec(1f, h.toFloat() / containerHeight.toFloat(), containerWidth, h)
+                } else {
+                    val w = (containerHeight * videoRatio).toInt().coerceAtLeast(1)
+                    SurfaceScaleSpec(w.toFloat() / containerWidth.toFloat(), 1f, w, containerHeight)
+                }
+            }
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> {
+                if (videoRatio > containerRatio) {
+                    val w = (containerHeight * videoRatio).toInt().coerceAtLeast(1)
+                    SurfaceScaleSpec(w.toFloat() / containerWidth.toFloat(), 1f, w, containerHeight)
+                } else {
+                    val h = (containerWidth / videoRatio).toInt().coerceAtLeast(1)
+                    SurfaceScaleSpec(1f, h.toFloat() / containerHeight.toFloat(), containerWidth, h)
+                }
+            }
+            else -> SurfaceScaleSpec(1f, 1f, containerWidth, containerHeight)
+        }
+    }
 }

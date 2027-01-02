@@ -60,6 +60,13 @@ class PreferencesRepository(private val context: Context) {
         val CUSTOM_CATEGORY_IDS = stringPreferencesKey("custom_category_ids")
         val INCLUDE_IPTV_ORG_TAMIL = booleanPreferencesKey("include_iptv_org_tamil")
         val PREVIOUS_CHANNEL_NUMBER = intPreferencesKey("previous_channel_number")
+        val ADDITIONAL_M3U_URLS = stringPreferencesKey("additional_m3u_urls")
+        val USE_COMPAT_VIDEO_VIEW = booleanPreferencesKey("use_compat_video_view")
+        val DEAD_IPTV_CHANNEL_IDS = stringPreferencesKey("dead_iptv_channel_ids")
+        val FAST_CHANNEL_SWITCHING = booleanPreferencesKey("fast_channel_switching")
+        val CAPTURE_LOGS = booleanPreferencesKey("capture_logs")
+        val PREFERRED_CHANNEL_SOURCES = stringPreferencesKey("preferred_channel_sources")
+        val PREFER_HLS_FOR_JIOTV = booleanPreferencesKey("prefer_hls_for_jiotv")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -142,7 +149,36 @@ class PreferencesRepository(private val context: Context) {
                 ?.toSet()
                 ?: emptySet(),
             includeIptvOrgTamil = prefs[Keys.INCLUDE_IPTV_ORG_TAMIL] ?: true,
-            previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER]
+            previousWatchedChannelNumber = prefs[Keys.PREVIOUS_CHANNEL_NUMBER],
+            additionalM3uUrls = prefs[Keys.ADDITIONAL_M3U_URLS]
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?: emptyList(),
+            useCompatibilityVideoView = prefs[Keys.USE_COMPAT_VIDEO_VIEW] ?: false,
+            deadIptvChannelIds = prefs[Keys.DEAD_IPTV_CHANNEL_IDS]
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet(),
+            fastChannelSwitchingEnabled = prefs[Keys.FAST_CHANNEL_SWITCHING] ?: true,
+            captureLogsEnabled = prefs[Keys.CAPTURE_LOGS] ?: true,
+            preferredChannelSources = prefs[Keys.PREFERRED_CHANNEL_SOURCES]
+                ?.split("\n")
+                ?.mapNotNull { line ->
+                    val sep = line.lastIndexOf('=')
+                    if (sep <= 0) null
+                    else {
+                        val key = line.substring(0, sep).trim()
+                        val chId = line.substring(sep + 1).trim()
+                        if (key.isNotEmpty() && chId.isNotEmpty()) key to chId else null
+                    }
+                }
+                ?.toMap()
+                ?: emptyMap(),
+            preferHlsForJioTv = prefs[Keys.PREFER_HLS_FOR_JIOTV] ?: false
         )
     }
 
@@ -230,8 +266,42 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setIncludeIptvOrgTamil(include: Boolean) = update {
         it[Keys.INCLUDE_IPTV_ORG_TAMIL] = include
     }
+    suspend fun setAdditionalM3uUrls(urls: List<String>) = update {
+        it[Keys.ADDITIONAL_M3U_URLS] = urls
+            .map { u -> u.trim() }
+            .filter { u -> u.isNotEmpty() }
+            .distinct()
+            .joinToString("\n")
+    }
+    suspend fun setUseCompatibilityVideoView(enabled: Boolean) = update {
+        it[Keys.USE_COMPAT_VIDEO_VIEW] = enabled
+    }
+    suspend fun setDeadIptvChannelIds(ids: Set<String>) = update {
+        it[Keys.DEAD_IPTV_CHANNEL_IDS] = ids.joinToString("\n")
+    }
+    suspend fun setFastChannelSwitchingEnabled(enabled: Boolean) = update {
+        it[Keys.FAST_CHANNEL_SWITCHING] = enabled
+    }
+    suspend fun setCaptureLogsEnabled(enabled: Boolean) = update {
+        it[Keys.CAPTURE_LOGS] = enabled
+    }
+    suspend fun setPreferredChannelSources(sources: Map<String, String>) = update {
+        it[Keys.PREFERRED_CHANNEL_SOURCES] = sources.entries
+            .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+            .joinToString("\n") { (k, v) -> "$k=$v" }
+    }
+    suspend fun setPreferHlsForJioTv(enabled: Boolean) = update {
+        it[Keys.PREFER_HLS_FOR_JIOTV] = enabled
+    }
     suspend fun setPreviousWatchedChannelNumber(number: Int) = update {
         it[Keys.PREVIOUS_CHANNEL_NUMBER] = number
+    }
+
+    suspend fun setLastAndPreviousChannelNumbers(last: Int, previous: Int?) = update {
+        it[Keys.LAST_CHANNEL_NUMBER] = last
+        if (previous != null) {
+            it[Keys.PREVIOUS_CHANNEL_NUMBER] = previous
+        }
     }
 
     suspend fun applyBackup(payload: SettingsBackupPayload) {
@@ -265,6 +335,22 @@ class PreferencesRepository(private val context: Context) {
                 .joinToString("\n") { (id, mode) -> "$id=${mode.name}" }
             prefs[Keys.CUSTOM_CATEGORY_IDS] = payload.customCategoryChannelIds.joinToString("\n")
             prefs[Keys.INCLUDE_IPTV_ORG_TAMIL] = payload.includeIptvOrgTamil
+            prefs[Keys.ADDITIONAL_M3U_URLS] = payload.additionalM3uUrls
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString("\n")
+            if (payload.customM3uUrl.isNotBlank()) {
+                prefs[Keys.CUSTOM_M3U_URL] = payload.customM3uUrl.trim()
+            }
+            prefs[Keys.USE_COMPAT_VIDEO_VIEW] = payload.useCompatibilityVideoView
+            prefs[Keys.DEAD_IPTV_CHANNEL_IDS] = payload.deadIptvChannelIds.joinToString("\n")
+            prefs[Keys.FAST_CHANNEL_SWITCHING] = payload.fastChannelSwitchingEnabled
+            prefs[Keys.CAPTURE_LOGS] = payload.captureLogsEnabled
+            prefs[Keys.PREFERRED_CHANNEL_SOURCES] = payload.preferredChannelSources.entries
+                .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+                .joinToString("\n") { (k, v) -> "$k=$v" }
+            prefs[Keys.PREFER_HLS_FOR_JIOTV] = payload.preferHlsForJioTv
         }
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

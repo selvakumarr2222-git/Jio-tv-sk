@@ -185,4 +185,98 @@ class ChannelIndexEngineTest {
         )
         assertEquals(2, counts[ChannelCategory.MY_LIST])
     }
+
+    @Test
+    fun `pickNextAfterRemoval chooses next channel or previous if last was removed`() {
+        // Middle channel (index 1: jtv_sun_news) -> picks index 2 (jtv_times_now)
+        val afterMiddle = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = channels,
+            removedId = "jtv_sun_news",
+            hiddenIds = setOf("jtv_sun_news")
+        )
+        assertEquals("jtv_times_now", afterMiddle?.id)
+
+        // First channel (index 0: jtv_sun_tv_hd) -> picks index 1 (jtv_sun_news)
+        val afterFirst = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = channels,
+            removedId = "jtv_sun_tv_hd",
+            hiddenIds = setOf("jtv_sun_tv_hd")
+        )
+        assertEquals("jtv_sun_news", afterFirst?.id)
+
+        // Last channel (index 3: jtv_aaj_tak_hd) -> falls back to index 2 (jtv_times_now)
+        val afterLast = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = channels,
+            removedId = "jtv_aaj_tak_hd",
+            hiddenIds = setOf("jtv_aaj_tak_hd")
+        )
+        assertEquals("jtv_times_now", afterLast?.id)
+
+        // Sole remaining channel removed -> returns null
+        val afterOnly = ChannelIndexEngine.pickNextAfterRemoval(
+            displayed = listOf(channels.first()),
+            removedId = channels.first().id,
+            hiddenIds = setOf(channels.first().id)
+        )
+        assertEquals(null, afterOnly)
+    }
+
+    @Test
+    fun `malay channels are never shown in Tamil filter`() {
+        val withMalay = channels + listOf(
+            Channel("iptvorg_BeritaRTM.my@SD", 3010, "Berita RTM", "", "https://m", AppLanguage.ENGLISH, ChannelCategory.NEWS, availableAudioLanguages = listOf("ms")),
+            Channel("iptvorg_TV2.my@SD", 3011, "TV2 (Malaysia)", "", "https://m2", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT, availableAudioLanguages = listOf("ta"))
+        )
+        val tamil = ChannelIndexEngine.filterChannels(
+            allChannels = withMalay,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            includeMultiAudio = true
+        )
+        assertFalse(tamil.any { it.channel.name.contains("Berita RTM", true) })
+        assertFalse(tamil.any { it.channel.name.contains("Malaysia", true) })
+    }
+
+    @Test
+    fun `groups same channel from JioTV Go IPTV-org and CNCVerse into one entry with selectable sources`() {
+        val cncUrl = "https://addon.cncverse.example/manifest.json"
+        val cncHash = Integer.toHexString(cncUrl.lowercase().hashCode()).take(8)
+        val multi = listOf(
+            Channel("jtv_kalaignar", 705, "Kalaignar TV HD", "", "http://127.0.0.1:5001/live/mpd/705", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT, isHd = true),
+            Channel("iptvorg_KalaignarTV.in@SD", 3005, "Kalaignar TV (576p)", "", "https://iptv.example.com/kal.m3u8", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT),
+            Channel("extra_${cncHash}_kal", 4005, "TA | Kalaignar TV [CNCVerse]", "", "https://cnc.example.com/kal.m3u8", AppLanguage.TAMIL, ChannelCategory.ENTERTAINMENT)
+        )
+        val grouped = ChannelIndexEngine.filterChannels(
+            allChannels = multi,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            groupLanguagesTogether = true
+        )
+        assertEquals(1, grouped.size)
+        assertEquals("jtv_kalaignar", grouped[0].channel.id)
+        assertEquals(3, grouped[0].alternateSources.size)
+
+        // Preferred source override switches representative card immediately
+        // while keeping the anchor channel number (705) so it stays in the exact same position!
+        val withPref = ChannelIndexEngine.filterChannels(
+            allChannels = multi,
+            epgByChannel = emptyMap(),
+            languageFilter = AppLanguage.TAMIL,
+            categoryFilter = ChannelCategory.ALL,
+            freeToAirOnly = false,
+            groupLanguagesTogether = true,
+            preferredChannelSources = mapOf("kalaignar tv" to "extra_${cncHash}_kal")
+        )
+        assertEquals("extra_${cncHash}_kal", withPref[0].channel.id)
+        assertEquals(705, withPref[0].channel.channelNumber)
+
+        // Source labels are clean & readable
+        assertEquals("JioTV Go", ChannelIndexEngine.resolveSourceLabel(multi[0], listOf(cncUrl)))
+        assertEquals("IPTV-org", ChannelIndexEngine.resolveSourceLabel(multi[1], listOf(cncUrl)))
+        assertEquals("CNCVerse", ChannelIndexEngine.resolveSourceLabel(multi[2], listOf(cncUrl)))
+    }
 }
