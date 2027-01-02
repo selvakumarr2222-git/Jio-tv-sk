@@ -83,7 +83,7 @@ interface ShakaPlayerInstance {
       fn: (type: number, request: { uris: string[]; headers: Record<string, string> }) => void,
     ) => void;
   } | null;
-  load: (url: string) => Promise<void>;
+  load: (url: string, startTime?: number | null, mimeType?: string) => Promise<void>;
   getVariantTracks: () => Array<{
     id: number;
     height?: number;
@@ -440,26 +440,26 @@ export class DualStreamPlayer {
       lowLatencyMode: false,
       startFragPrefetch: true,
       liveDurationInfinity: true,
-      liveSyncDurationCount: isExternal ? 8 : isPartner ? 7 : 6,
-      liveMaxLatencyDurationCount: isExternal ? 20 : isPartner ? 18 : 16,
-      maxBufferLength: isExternal ? 40 : isPartner ? 34 : 32,
-      maxMaxBufferLength: 75,
+      liveSyncDurationCount: isExternal ? 4 : isPartner ? 4 : 3,
+      liveMaxLatencyDurationCount: isExternal ? 18 : 14,
+      maxBufferLength: isExternal ? 45 : 36,
+      maxMaxBufferLength: 90,
       backBufferLength: 20,
       highBufferWatchdogPeriod: 2,
       maxBufferHole: 0.8,
       nudgeOffset: 0.25,
       nudgeMaxRetry: 12,
       fragLoadingMaxRetry: isExternal ? 5 : 6,
-      fragLoadingRetryDelay: 500,
+      fragLoadingRetryDelay: 250,
       fragLoadingTimeOut: isPartner ? 8000 : 12000,
       levelLoadingMaxRetry: isExternal ? 3 : 6,
-      levelLoadingRetryDelay: 600,
+      levelLoadingRetryDelay: 250,
       manifestLoadingMaxRetry: isExternal ? 3 : 6,
-      manifestLoadingRetryDelay: 600,
+      manifestLoadingRetryDelay: 250,
       manifestLoadingTimeOut: isPartner ? 8000 : 11000,
       loader: TokenAwareHlsLoader,
       // Optimistic initial estimate so HD channels start crisp instead of ramping from ~320p.
-      abrEwmaDefaultEstimate: 3_500_000,
+      abrEwmaDefaultEstimate: 4_500_000,
       abrBandWidthUpFactor: 0.8,
       abrBandWidthFactor: 0.85,
       abrEwmaFastLive: 3.0,
@@ -700,7 +700,7 @@ export class DualStreamPlayer {
         },
         abr: {
           enabled: true,
-          defaultBandwidthEstimate: 3_500_000,
+          defaultBandwidthEstimate: 4_500_000,
           bandwidthUpgradeTarget: 0.85,
           bandwidthDowngradeTarget: 0.95,
           switchInterval: 15,
@@ -708,27 +708,27 @@ export class DualStreamPlayer {
           clearBufferSwitch: false,
         },
         streaming: {
-          bufferingGoal: isPartner ? 34 : 30,
-          rebufferingGoal: 3.0,
+          bufferingGoal: isPartner ? 36 : 32,
+          rebufferingGoal: 1.0,
           bufferBehind: 20,
           ignoreTextStreamFailures: true,
           disableTextPrefetch: true,
-          segmentPrefetchLimit: 2,
+          segmentPrefetchLimit: 3,
           stallEnabled: true,
           stallThreshold: 1.5,
           stallSkip: 0.5,
           safeSeekEndOffset: 0.5,
           liveSync: {
             enabled: true,
-            targetLatency: isPartner ? 36 : 20,
+            targetLatency: isPartner ? 24 : 14,
             targetLatencyTolerance: 1.5,
             maxPlaybackRate: 1.005,
             minPlaybackRate: 0.995,
           },
           retryParameters: {
             maxAttempts: isPartner ? 4 : 6,
-            baseDelay: 350,
-            backoffFactor: 1.6,
+            baseDelay: 200,
+            backoffFactor: 1.5,
             timeout: isPartner ? 8000 : 12000,
           },
         },
@@ -750,7 +750,8 @@ export class DualStreamPlayer {
         }
       });
 
-      await player.load(source.url);
+      const mimeHint = /\.mpd(\?|$)/i.test(source.url) ? 'application/dash+xml' : undefined;
+      await player.load(source.url, undefined, mimeHint);
       if (seq !== this.loadSeq) return;
       if (this.preferredQuality !== 'auto') {
         this.applyQuality(this.preferredQuality);

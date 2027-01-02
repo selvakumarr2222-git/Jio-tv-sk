@@ -443,7 +443,7 @@ function buildDiagnosticReportText(): string {
     })
     .join('; ');
   const meta: Record<string, string | number | boolean> = {
-    AppVersion: 'v0.13.0',
+    AppVersion: 'v0.14.0',
     Environment: info?.isTizen ? 'Samsung Tizen TV' : 'Web Preview',
     Model: info?.model || 'Unknown',
     Firmware: info?.firmware || 'Unknown',
@@ -1794,7 +1794,7 @@ function renderSettingsTab(): string {
       <h1 class="stage-title">Settings & Diagnostics</h1>
       <div class="stage-meta" style="display:flex;align-items:center;gap:0.75rem">
         <button id="btn-jump-logs-top" class="btn-primary" style="padding:0.42rem 0.9rem;font-size:0.84rem" data-focusable="true">Logs &amp; QR (${errorCount} err)</button>
-        <span>v0.13.0 · Samsung Tizen 10</span>
+        <span>v0.14.0 · Samsung Tizen 10</span>
       </div>
     </header>
     <div class="stage-scroll">
@@ -3079,7 +3079,7 @@ function scheduleZapPreload(currentChannel: Channel, playlist: Channel[]): void 
         }
       }
     })();
-  }, 400);
+  }, 150);
 }
 
 async function openPlayer(
@@ -3150,7 +3150,9 @@ async function openPlayer(
     );
 
     if (channel.sourceType === 'iptv' || channel.sourceType === 'addon') {
+      const stopPromise = playerInstance?.stop(false);
       const extSource = await resolveExternalStream(channel);
+      if (stopPromise) await stopPromise;
       if (seq !== tuneSeq || !state.playerOpen) return;
       await playerInstance?.load(extSource);
       return;
@@ -3177,7 +3179,10 @@ async function openPlayer(
       logDiag('info', 'PRELOAD', `Fast-zap cache hit for #${channel.number} ${channel.name}.`);
     } else {
       if (forceFresh) streamCache.remove(channel.id);
+      // Overlap old decoder/stream teardown with the geturl network call to cut channel-switch delay.
+      const stopPromise = playerInstance?.stop(Boolean(channel.isDrmHint));
       source = await resolveStreamUrl(channel, catchup);
+      if (stopPromise) await stopPromise;
     }
 
     if (seq !== tuneSeq || !state.playerOpen) return;
@@ -3633,30 +3638,20 @@ function renderPlayerRightDrawer(focusFirst = true): void {
           .join('')}
       </div>
     </div>
-    <div>
-      <div class="field-label">Audio / Language</div>
-      ${
-        state.playerAudioTracks.length > 1
-          ? `<div class="pill-group">
+    ${
+      state.playerAudioTracks.length > 1
+        ? `<div>
+            <div class="field-label">Audio / Language</div>
+            <div class="pill-group">
               ${state.playerAudioTracks
                 .map(
                   (t) => `<button class="opt-pill ${activeAudioId === t.id ? 'is-selected' : ''}" data-opt-audio="${escapeHtml(t.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(t.label)}</button>`,
                 )
                 .join('')}
-            </div>`
-          : `<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.4rem">
-              Current stream: ${escapeHtml(state.playerAudioTracks[0]?.label || ch.language || 'Default')} (single audio track)
             </div>
-            <div class="pill-group">
-              ${['', 'Tamil', 'English', 'Hindi', 'Telugu', 'Malayalam', 'Kannada']
-                .map(
-                  (lang) => `<button class="opt-pill ${state.preferredAudioLang === lang ? 'is-selected' : ''}"
-                    data-opt-pref-audio="${escapeHtml(lang)}" data-focusable="true" data-focus-group="drawer-opt">${lang || 'Auto'}</button>`,
-                )
-                .join('')}
-            </div>`
-      }
-    </div>
+          </div>`
+        : ''
+    }
     <div>
       <div class="field-label">Aspect Ratio</div>
       <div class="pill-group">
@@ -3717,15 +3712,6 @@ function renderPlayerRightDrawer(focusFirst = true): void {
         savePreferredAudioLang(norm);
       }
       showToast(`Audio: ${btn.textContent}`);
-      renderPlayerRightDrawer(false);
-    });
-  });
-  el.querySelectorAll<HTMLElement>('[data-opt-pref-audio]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const lang = btn.dataset.optPrefAudio || '';
-      state.preferredAudioLang = lang;
-      savePreferredAudioLang(lang);
-      showToast(lang ? `Preferred audio: ${lang}` : 'Preferred audio: Auto');
       renderPlayerRightDrawer(false);
     });
   });
@@ -3872,8 +3858,13 @@ function bindGlobalKeys(): void {
     const isLockedInput = isTvInput && active.hasAttribute('readonly');
     const editing = isEditableElement(active) && !isLockedInput;
 
-    // While actively typing in an unlocked input: let keys type freely; Back/Escape/Up/Down exits editing cleanly.
+    // While actively typing in an unlocked input: let text/Backspace/Delete/Clear keys work naturally;
+    // only Escape/Samsung Return exits editing cleanly.
     if (editing) {
+      const code = e.keyCode || e.which;
+      if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Clear' || code === 8 || code === 46 || code === 12) {
+        return;
+      }
       if (action === 'back') {
         e.preventDefault();
         if (isTvInput) active.setAttribute('readonly', 'true');
