@@ -62,6 +62,13 @@ export interface StreamSource {
   headers: Record<string, string>;
   cookieHeader?: string;
   isCatchup: boolean;
+  sourceType?: 'jiotv' | 'iptv' | 'addon' | 'demo';
+  alternateStreams?: Array<{
+    kind: 'hls' | 'dash';
+    url: string;
+    headers: Record<string, string>;
+    title?: string;
+  }>;
   rawCode?: number;
   rawMessage?: string;
 }

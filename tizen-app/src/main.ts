@@ -78,7 +78,7 @@ import {
   parseBackupText,
   serializeBackupJson,
 } from './platform/backup';
-import { buildQrSvg, uploadRedactedReport } from './platform/shareQr';
+import { buildQrSvg, toRawTextUrl, uploadRedactedReport } from './platform/shareQr';
 import {
   exitTizenApp,
   getTizenDiagnostics,
@@ -111,6 +111,7 @@ const state = {
   manageQuery: '',
   manageShowHiddenOnly: false,
   manageRespectLangFilter: true,
+  manageExpanded: false,
   backupText: '',
   backupError: '',
   diagFilter: 'all' as 'all' | 'errors' | 'player' | 'network',
@@ -118,6 +119,7 @@ const state = {
   diagReportText: '',
   qrModalOpen: false,
   qrModalUrl: '',
+  qrModalMode: 'page' as 'page' | 'raw',
   qrModalBusy: false,
   qrModalError: '',
   logModalOpen: false,
@@ -426,11 +428,25 @@ function updateSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K
 function buildDiagnosticReportText(): string {
   const info = state.tizenInfo;
   const videoEl = document.getElementById('player-video') as HTMLVideoElement | null;
+  const srcSummary = state.iptvSources
+    .map((s) => {
+      let host = 'invalid';
+      try {
+        host = new URL(s.url).hostname;
+      } catch {
+        // Ignore parse failure.
+      }
+      return `${s.kind}:${host}(${s.channelCount}${s.enabled ? '' : ',off'}${s.lastError ? `,err` : ''})`;
+    })
+    .join('; ');
   const meta: Record<string, string | number | boolean> = {
-    AppVersion: 'v0.10.0',
+    AppVersion: 'v0.11.0',
     Environment: info?.isTizen ? 'Samsung Tizen TV' : 'Web Preview',
     Model: info?.model || 'Unknown',
+    Firmware: info?.firmware || 'Unknown',
     TizenVersion: info?.platformVersion || 'Unknown',
+    Network: `${info?.networkType || 'Unknown'} (onLine=${navigator.onLine})`,
+    Visibility: document.visibilityState,
     WebApis_AVPlay: `${info?.hasWebApis ? 'yes' : 'no'} / ${info?.hasAvPlay ? 'yes' : 'no'}`,
     WidevineEME: info?.hasWidevineSupport ? 'yes' : 'no',
     Viewport: `${window.innerWidth}x${window.innerHeight} (dpr=${window.devicePixelRatio || 1})`,
@@ -441,6 +457,7 @@ function buildDiagnosticReportText(): string {
     Quality_Aspect: `${state.settings.quality} / ${state.settings.aspectMode}`,
     ApiVersionCode: state.settings.customApiVersion,
     ChannelsTotal: `${state.channels.length} (base=${state.baseChannels.length}, iptvSources=${state.iptvSources.length}, hidden=${state.hiddenIds.length}, favs=${state.favorites.length}, deadIptv=${state.deadIptvUrls.length})`,
+    IptvSources: srcSummary || 'none',
     PlayerOpen: state.playerOpen,
     PlayerChannel: state.playerChannel
       ? `#${state.playerChannel.number} ${state.playerChannel.name} [${state.playerChannel.sourceType || 'jiotv'}]`
@@ -482,7 +499,7 @@ function closeQrShareModal(): void {
   }
 }
 
-function renderQrShareModal(): void {
+function renderQrShareModal(focusId = 'btn-qr-close'): void {
   const el = document.getElementById('qr-share-modal');
   if (!el) return;
   if (!state.qrModalOpen) {
@@ -510,11 +527,23 @@ function renderQrShareModal(): void {
       </div>
     `;
   } else if (state.qrModalUrl) {
+    const rawUrl = toRawTextUrl(state.qrModalUrl);
+    const activeUrl = state.qrModalMode === 'raw' ? rawUrl : state.qrModalUrl;
     bodyHtml = `
-      <div class="qr-code-box">${buildQrSvg(state.qrModalUrl)}</div>
-      <div class="qr-url-pill">${escapeHtml(state.qrModalUrl)}</div>
+      <div class="pill-group" style="justify-content:center">
+        <button id="btn-qr-mode-page" class="opt-pill ${state.qrModalMode === 'page' ? 'is-selected' : ''}" data-focusable="true">Open &amp; Copy</button>
+        <button id="btn-qr-mode-raw" class="opt-pill ${state.qrModalMode === 'raw' ? 'is-selected' : ''}" data-focusable="true">Save .TXT to Phone</button>
+      </div>
+      <div class="qr-code-box">${buildQrSvg(activeUrl)}</div>
+      <div class="qr-url-row">
+        <div class="qr-url-pill">${escapeHtml(activeUrl)}</div>
+      </div>
       <div style="font-size:0.88rem;color:#cbd5e1;line-height:1.45">
-        Scan with your phone camera, copy the page, and paste it into chat.<br/>
+        ${
+          state.qrModalMode === 'raw'
+            ? 'Scan to open the plain <strong>.txt</strong> file on your phone → tap browser menu <strong>Share / Download / Save to Files</strong>.'
+            : 'Scan with your phone camera, tap <strong>Copy to Clipboard</strong>, and paste here.'
+        }<br/>
         <span style="color:#94a3b8">Auto-deletes in 24h · Tokens &amp; phone numbers masked</span>
       </div>
     `;
@@ -530,6 +559,14 @@ function renderQrShareModal(): void {
     </div>
   `;
 
+  document.getElementById('btn-qr-mode-page')?.addEventListener('click', () => {
+    state.qrModalMode = 'page';
+    renderQrShareModal('btn-qr-mode-page');
+  });
+  document.getElementById('btn-qr-mode-raw')?.addEventListener('click', () => {
+    state.qrModalMode = 'raw';
+    renderQrShareModal('btn-qr-mode-raw');
+  });
   document.getElementById('btn-qr-close')?.addEventListener('click', () => closeQrShareModal());
   document.getElementById('btn-qr-retry')?.addEventListener('click', () => void openQrShareModal());
   document.getElementById('btn-qr-fallback-logs')?.addEventListener('click', () => {
@@ -538,6 +575,7 @@ function renderQrShareModal(): void {
   });
 
   const preferred =
+    document.getElementById(focusId) ||
     document.getElementById('btn-qr-close') ||
     document.getElementById('btn-qr-retry') ||
     el.querySelector<HTMLElement>('[data-focusable="true"]');
@@ -552,6 +590,7 @@ async function openQrShareModal(): Promise<void> {
   state.qrModalBusy = true;
   state.qrModalError = '';
   state.qrModalUrl = '';
+  state.qrModalMode = 'raw';
   renderQrShareModal();
   const seq = ++qrUploadSeq;
   try {
@@ -560,14 +599,14 @@ async function openQrShareModal(): Promise<void> {
     state.qrModalUrl = url;
     state.qrModalBusy = false;
     logDiag('info', 'DIAG', `Uploaded redacted log report to ${url}`);
-    renderQrShareModal();
+    renderQrShareModal('btn-qr-mode-raw');
   } catch (err) {
     if (seq !== qrUploadSeq || !state.qrModalOpen) return;
     state.qrModalBusy = false;
     state.qrModalError =
       err instanceof Error ? err.message : 'Unable to upload logs right now. Try Full-Screen View.';
     logDiag('warn', 'DIAG', `QR share upload failed: ${state.qrModalError}`);
-    renderQrShareModal();
+    renderQrShareModal('btn-qr-retry');
   }
 }
 
@@ -1731,11 +1770,21 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.10.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta" style="display:flex;align-items:center;gap:0.75rem">
+        <button id="btn-jump-logs-top" class="btn-primary" style="padding:0.42rem 0.9rem;font-size:0.84rem" data-focusable="true">Logs &amp; QR (${errorCount} err)</button>
+        <span>v0.11.0 · Samsung Tizen 10</span>
+      </div>
     </header>
     <div class="stage-scroll">
+      <nav class="settings-jump-bar" aria-label="Settings quick jump">
+        <button class="opt-pill" data-settings-jump="sec-display" data-focusable="true">Display</button>
+        <button class="opt-pill" data-settings-jump="sec-iptv" data-focusable="true">IPTV &amp; Addons</button>
+        <button class="opt-pill is-selected" data-settings-jump="sec-diagnostics" data-focusable="true">Logs &amp; Diagnostics</button>
+        <button class="opt-pill" data-settings-jump="sec-backup" data-focusable="true">Backup &amp; Restore</button>
+        <button class="opt-pill" data-settings-jump="sec-manage" data-focusable="true">Manage Channels</button>
+      </nav>
       <div class="settings-grid">
-        <section class="settings-card">
+        <section id="sec-display" class="settings-card">
           <h3>Display & Playback</h3>
           <div class="setting-row">
             <div>
@@ -1878,7 +1927,7 @@ function renderSettingsTab(): string {
           </div>
         </section>
 
-        <section class="settings-card" style="grid-column: 1 / -1">
+        <section id="sec-iptv" class="settings-card" style="grid-column: 1 / -1">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
             <h3 style="margin:0">IPTV Playlists & Live TV Addons <span class="row-count">(${state.iptvSources.length} added)</span></h3>
             <div class="pill-group">
@@ -1972,20 +2021,111 @@ function renderSettingsTab(): string {
           </div>
         </section>
 
-        <section class="settings-card" style="grid-column: 1 / -1">
+        <section id="sec-diagnostics" class="settings-card" style="grid-column: 1 / -1">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+            <h3 style="margin:0">Samsung Tizen TV Diagnostics <span class="row-count">(${allLogs.length} logs · ${errorCount} errors)</span></h3>
+            <div class="pill-group">
+              <button id="btn-toggle-debug-logs" class="opt-pill ${state.settings.debugLogs ? 'is-selected' : ''}" data-focusable="true">
+                ${state.settings.debugLogs ? '✓ Capture Logs: ON' : 'Capture Logs: OFF'}
+              </button>
+              <button id="btn-share-logs-qr" class="btn-primary" data-focusable="true">Share QR</button>
+              <button id="btn-fullscreen-logs" class="btn-secondary" data-focusable="true">Full-Screen View</button>
+              <button id="btn-mark-bug" class="btn-secondary" data-focusable="true">Mark Bug</button>
+              <button id="btn-copy-logs" class="btn-secondary" data-focusable="true">Copy Logs</button>
+              <button id="btn-export-logs" class="btn-secondary" data-focusable="true">Export .TXT</button>
+              <button id="btn-toggle-log-report" class="opt-pill ${state.diagShowReport ? 'is-selected' : ''}" data-focusable="true">
+                ${state.diagShowReport ? 'Hide Report' : 'Show Report'}
+              </button>
+              <button id="btn-reprobe-tv" class="opt-pill" data-focusable="true">Re-check TV</button>
+              <button id="btn-clear-logs" class="opt-pill" data-focusable="true">Clear Logs</button>
+            </div>
+          </div>
+          <div class="setting-hint">Tokens & phone numbers are automatically masked before saving, viewing, or uploading. Errors/warnings are kept in a separate buffer (never overwritten by zapping info logs). Use <strong>Share QR → Save .TXT to Phone</strong> to download the log file straight onto your phone (24h auto-expiry), or <strong>Full-Screen View</strong> for a crisp TV photo. Press <strong>Blue</strong> on your Samsung remote anytime while watching to mark a bug.</div>
+          <dl class="diag-kv">
+            <dt>Environment</dt><dd>${info?.isTizen ? 'Samsung Tizen TV Runtime' : 'Desktop / Web Preview'}</dd>
+            <dt>Model / Platform</dt><dd>${escapeHtml(info?.model || '—')} · Tizen ${escapeHtml(info?.platformVersion || '—')}${info?.firmware ? ` · FW ${escapeHtml(info.firmware)}` : ''}</dd>
+            <dt>Network</dt><dd>${escapeHtml(info?.networkType || (navigator.onLine ? 'Online' : 'Offline'))}</dd>
+            <dt>webapis / AVPlay</dt><dd>${info?.hasWebApis ? 'Available' : 'Absent'} / ${info?.hasAvPlay ? 'Available' : 'Absent'}</dd>
+            <dt>Widevine EME</dt><dd>${info?.hasWidevineSupport ? 'Supported (com.widevine.alpha)' : 'Not available on this origin'}</dd>
+            <dt>User-Agent</dt><dd>${escapeHtml(info?.userAgent || navigator.userAgent)}</dd>
+          </dl>
+          ${
+            state.diagShowReport
+              ? `<textarea id="input-diag-report" class="backup-textarea" readonly data-tv-input="true" data-focusable="true"
+                  placeholder="Diagnostic report appears here — press OK to select/copy.">${escapeHtml(state.diagReportText || buildDiagnosticReportText())}</textarea>`
+              : ''
+          }
+          <div class="pill-group">
+            ${(
+              [
+                { id: 'all', label: `All (${allLogs.length})` },
+                { id: 'errors', label: `Errors & Warns (${allLogs.filter((l) => l.level !== 'info').length})` },
+                { id: 'player', label: 'Player' },
+                { id: 'network', label: 'Network & IPTV' },
+              ] as const
+            )
+              .map(
+                (f) => `<button class="opt-pill ${state.diagFilter === f.id ? 'is-selected' : ''}"
+                data-diag-filter="${f.id}" data-focusable="true">${f.label}</button>`,
+              )
+              .join('')}
+          </div>
+          <div class="diag-log-box">
+            ${
+              logs.length === 0
+                ? '<span class="log-info">No matching diagnostic events yet. Turn on Capture Logs, reproduce the bug, then Share QR or Export .TXT.</span>'
+                : logs
+                    .map(
+                      (l) =>
+                        `<div class="log-${l.level}">[${new Date(l.ts).toLocaleTimeString('en-IN', {
+                          hour12: false,
+                        })}] [${l.level.toUpperCase()}] [${escapeHtml(l.tag)}] ${escapeHtml(l.message)}</div>`,
+                    )
+                    .join('')
+            }
+          </div>
+        </section>
+
+        <section id="sec-backup" class="settings-card" style="grid-column: 1 / -1">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+            <h3 style="margin:0">Backup & Restore</h3>
+            <span class="setting-hint">Saves settings, theme, text size, language filter, favourites, removed channels, IPTV/addon URLs & offline list</span>
+          </div>
+          <div class="pill-group">
+            <button id="btn-backup-export-file" class="btn-primary" data-focusable="true">Export JSON File</button>
+            <button id="btn-backup-show" class="btn-secondary" data-focusable="true">Generate Backup Text</button>
+            <button id="btn-backup-copy" class="btn-secondary" data-focusable="true">Copy Backup</button>
+            <button id="btn-backup-import-file" class="btn-secondary" data-focusable="true">Import JSON File</button>
+            <button id="btn-backup-restore-text" class="opt-pill is-selected" data-focusable="true">Restore from Text</button>
+            <input id="input-backup-file" type="file" accept=".json,application/json" style="display:none" />
+          </div>
+          <textarea id="input-backup-text" class="backup-textarea" readonly data-tv-input="true"
+                    placeholder="Click 'Generate Backup Text' to view your backup, or press OK here to paste a JTV backup JSON / JTV1: code…"
+                    data-focusable="true">${escapeHtml(state.backupText)}</textarea>
+          ${state.backupError ? `<div class="iptv-source-error">${escapeHtml(state.backupError)}</div>` : ''}
+        </section>
+
+        <section id="sec-manage" class="settings-card" style="grid-column: 1 / -1">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
             <h3 style="margin:0">Manage / Remove Channels <span class="row-count">(${manageAllMatches.length} shown · ${state.hiddenIds.length} removed)</span></h3>
             <div class="pill-group">
+              <button id="btn-manage-expand" class="${state.manageExpanded ? 'opt-pill is-selected' : 'btn-secondary'}" data-focusable="true">
+                ${state.manageExpanded ? 'Hide Channel List' : `Show Channel List (${manageAllMatches.length})`}
+              </button>
               ${
-                hasLangFilter
+                state.manageExpanded && hasLangFilter
                   ? `<button id="btn-manage-toggle-lang" class="opt-pill ${state.manageRespectLangFilter ? 'is-selected' : ''}" data-focusable="true">
                       ${state.manageRespectLangFilter ? escapeHtml(state.settings.languages.join(', ')) : 'All Languages'}
                     </button>`
                   : ''
               }
-              <button id="btn-manage-toggle-hidden" class="opt-pill ${state.manageShowHiddenOnly ? 'is-selected' : ''}" data-focusable="true">
-                ${state.manageShowHiddenOnly ? 'Showing Removed' : `Removed Only (${state.hiddenIds.length})`}
-              </button>
+              ${
+                state.manageExpanded
+                  ? `<button id="btn-manage-toggle-hidden" class="opt-pill ${state.manageShowHiddenOnly ? 'is-selected' : ''}" data-focusable="true">
+                      ${state.manageShowHiddenOnly ? 'Showing Removed' : `Removed Only (${state.hiddenIds.length})`}
+                    </button>`
+                  : ''
+              }
               ${
                 state.hiddenIds.length > 0
                   ? `<button id="btn-restore-all-channels" class="opt-pill" data-focusable="true">Restore All</button>`
@@ -1993,6 +2133,10 @@ function renderSettingsTab(): string {
               }
             </div>
           </div>
+          ${
+            !state.manageExpanded
+              ? `<div class="setting-hint">Collapsed so you can jump straight to Logs and Backup. Press <strong>Show Channel List</strong> to remove or restore channels.</div>`
+              : `
           <div class="manage-toolbar">
             <input id="input-manage-search" class="tv-input" style="padding:0.5rem 0.8rem;font-size:0.86rem"
                    type="text" readonly data-tv-input="true" placeholder="Filter channels (press OK to type)…"
@@ -2026,90 +2170,8 @@ function renderSettingsTab(): string {
                     })
                     .join('')
             }
-          </div>
-        </section>
-
-        <section class="settings-card" style="grid-column: 1 / -1">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
-            <h3 style="margin:0">Backup & Restore</h3>
-            <span class="setting-hint">Saves settings, theme, text size, language filter, favourites, removed channels, IPTV/addon URLs & offline list</span>
-          </div>
-          <div class="pill-group">
-            <button id="btn-backup-export-file" class="btn-primary" data-focusable="true">Export JSON File</button>
-            <button id="btn-backup-show" class="btn-secondary" data-focusable="true">Generate Backup Text</button>
-            <button id="btn-backup-copy" class="btn-secondary" data-focusable="true">Copy Backup</button>
-            <button id="btn-backup-import-file" class="btn-secondary" data-focusable="true">Import JSON File</button>
-            <button id="btn-backup-restore-text" class="opt-pill is-selected" data-focusable="true">Restore from Text</button>
-            <input id="input-backup-file" type="file" accept=".json,application/json" style="display:none" />
-          </div>
-          <textarea id="input-backup-text" class="backup-textarea" readonly data-tv-input="true"
-                    placeholder="Click 'Generate Backup Text' to view your backup, or press OK here to paste a JTV backup JSON / JTV1: code…"
-                    data-focusable="true">${escapeHtml(state.backupText)}</textarea>
-          ${state.backupError ? `<div class="iptv-source-error">${escapeHtml(state.backupError)}</div>` : ''}
-        </section>
-
-        <section class="settings-card" style="grid-column: 1 / -1">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
-            <h3 style="margin:0">Samsung Tizen TV Diagnostics <span class="row-count">(${allLogs.length} logs · ${errorCount} errors)</span></h3>
-            <div class="pill-group">
-              <button id="btn-toggle-debug-logs" class="opt-pill ${state.settings.debugLogs ? 'is-selected' : ''}" data-focusable="true">
-                ${state.settings.debugLogs ? '✓ Capture Logs: ON' : 'Capture Logs: OFF'}
-              </button>
-              <button id="btn-share-logs-qr" class="btn-primary" data-focusable="true">Share QR</button>
-              <button id="btn-fullscreen-logs" class="btn-secondary" data-focusable="true">Full-Screen View</button>
-              <button id="btn-mark-bug" class="btn-secondary" data-focusable="true">Mark Bug</button>
-              <button id="btn-copy-logs" class="btn-secondary" data-focusable="true">Copy Logs</button>
-              <button id="btn-export-logs" class="btn-secondary" data-focusable="true">Export .TXT</button>
-              <button id="btn-toggle-log-report" class="opt-pill ${state.diagShowReport ? 'is-selected' : ''}" data-focusable="true">
-                ${state.diagShowReport ? 'Hide Report' : 'Show Report'}
-              </button>
-              <button id="btn-reprobe-tv" class="opt-pill" data-focusable="true">Re-check TV</button>
-              <button id="btn-clear-logs" class="opt-pill" data-focusable="true">Clear Logs</button>
-            </div>
-          </div>
-          <div class="setting-hint">Tokens & phone numbers are automatically masked before saving, viewing, or uploading. Use <strong>Share QR</strong> to scan your log on your phone (24h auto-expiry), or <strong>Full-Screen View</strong> for a crisp TV photo. Press <strong>Blue</strong> on your Samsung remote anytime while watching to mark a bug.</div>
-          <dl class="diag-kv">
-            <dt>Environment</dt><dd>${info?.isTizen ? 'Samsung Tizen TV Runtime' : 'Desktop / Web Preview'}</dd>
-            <dt>Model / Platform</dt><dd>${escapeHtml(info?.model || '—')} · Tizen ${escapeHtml(info?.platformVersion || '—')}</dd>
-            <dt>webapis / AVPlay</dt><dd>${info?.hasWebApis ? 'Available' : 'Absent'} / ${info?.hasAvPlay ? 'Available' : 'Absent'}</dd>
-            <dt>Widevine EME</dt><dd>${info?.hasWidevineSupport ? 'Supported (com.widevine.alpha)' : 'Not available on this origin'}</dd>
-            <dt>User-Agent</dt><dd>${escapeHtml(info?.userAgent || navigator.userAgent)}</dd>
-          </dl>
-          ${
-            state.diagShowReport
-              ? `<textarea id="input-diag-report" class="backup-textarea" readonly data-tv-input="true" data-focusable="true"
-                  placeholder="Diagnostic report appears here — press OK to select/copy.">${escapeHtml(state.diagReportText || buildDiagnosticReportText())}</textarea>`
-              : ''
+          </div>`
           }
-          <div class="pill-group">
-            ${(
-              [
-                { id: 'all', label: `All (${allLogs.length})` },
-                { id: 'errors', label: `Errors & Warns (${allLogs.filter((l) => l.level !== 'info').length})` },
-                { id: 'player', label: 'Player' },
-                { id: 'network', label: 'Network & IPTV' },
-              ] as const
-            )
-              .map(
-                (f) => `<button class="opt-pill ${state.diagFilter === f.id ? 'is-selected' : ''}"
-                data-diag-filter="${f.id}" data-focusable="true">${f.label}</button>`,
-              )
-              .join('')}
-          </div>
-          <div class="diag-log-box">
-            ${
-              logs.length === 0
-                ? '<span class="log-info">No matching diagnostic events yet. Turn on Capture Logs, reproduce the bug, then Copy Logs or Export .TXT.</span>'
-                : logs
-                    .map(
-                      (l) =>
-                        `<div class="log-${l.level}">[${new Date(l.ts).toLocaleTimeString('en-IN', {
-                          hour12: false,
-                        })}] [${l.level.toUpperCase()}] [${escapeHtml(l.tag)}] ${escapeHtml(l.message)}</div>`,
-                    )
-                    .join('')
-            }
-          </div>
         </section>
       </div>
     </div>
@@ -2539,6 +2601,34 @@ function wireShellEvents(): void {
       showToast(`Removed ${src?.name || 'IPTV source'}`);
       renderApp(false);
     });
+  });
+
+  const jumpToSettingsSection = (secId: string): void => {
+    const sec = document.getElementById(secId);
+    if (!sec) return;
+    sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const firstBtn =
+      secId === 'sec-diagnostics'
+        ? document.getElementById('btn-share-logs-qr')
+        : sec.querySelector<HTMLElement>('[data-focusable="true"]');
+    if (firstBtn) focusElement(firstBtn, false);
+  };
+
+  document.getElementById('btn-jump-logs-top')?.addEventListener('click', () => {
+    jumpToSettingsSection('sec-diagnostics');
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-settings-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.settingsJump;
+      if (targetId) jumpToSettingsSection(targetId);
+    });
+  });
+
+  document.getElementById('btn-manage-expand')?.addEventListener('click', () => {
+    state.manageExpanded = !state.manageExpanded;
+    renderApp(false);
+    focusElement(document.getElementById('btn-manage-expand'));
   });
 
   document.getElementById('btn-manage-toggle-lang')?.addEventListener('click', () => {
@@ -3205,6 +3295,7 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
   const activeShow = state.playerCatchup || now;
   // Never treat initial 'loading' (video.paused === true) as user-paused, or OSD stays stuck forever!
   const isPaused = state.playerStatus === 'paused';
+  const showControls = focusCenter || isPaused;
   const isFav = state.favorites.includes(ch.id);
   const langs = getChannelLanguages(ch);
 
@@ -3242,15 +3333,19 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
       </div>
     </div>
     <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.65rem;flex-shrink:0">
-      <div class="osd-actions">
-        <button id="osd-btn-playpause" class="osd-ctrl-btn is-primary" data-focusable="true" data-focus-group="osd">
-          ${isPaused ? ICONS.play : ICONS.pause}
-          <span>${isPaused ? 'Play' : 'Pause'}</span>
-        </button>
-        <button id="osd-btn-fav" class="osd-ctrl-btn" data-focusable="true" data-focus-group="osd" title="Favourite">
-          <span>${isFav ? '★ Saved' : '☆ Save'}</span>
-        </button>
-      </div>
+      ${
+        showControls
+          ? `<div class="osd-actions">
+              <button id="osd-btn-playpause" class="osd-ctrl-btn is-primary" data-focusable="true" data-focus-group="osd">
+                ${isPaused ? ICONS.play : ICONS.pause}
+                <span>${isPaused ? 'Play' : 'Pause'}</span>
+              </button>
+              <button id="osd-btn-fav" class="osd-ctrl-btn" data-focusable="true" data-focus-group="osd" title="Favourite">
+                <span>${isFav ? '★ Saved' : '☆ Save'}</span>
+              </button>
+            </div>`
+          : ''
+      }
       <div class="osd-hints">
         <div><span class="kbd">OK</span> Controls &nbsp; <span class="kbd">↑</span> Next &nbsp; <span class="kbd">↓</span> Prev</div>
         <div><span class="kbd">←</span> Channels &nbsp; <span class="kbd">→</span> Options &nbsp; <span class="kbd">Back</span> Exit</div>
@@ -3281,8 +3376,10 @@ function showPlayerCardOsd(autoHide = true, focusCenter = false): void {
   osd.classList.toggle('with-right-drawer', state.playerRightDrawerOpen);
   osd.classList.remove('is-hidden');
   state.playerOsdVisible = true;
-  if (!state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {
+  if (showControls && !state.playerLeftDrawerOpen && !state.playerRightDrawerOpen) {
     renderCenterPlayerOsd(isPaused, focusCenter);
+  } else {
+    document.getElementById('player-center-osd')?.classList.add('is-hidden');
   }
   resetOsdAutoHide(autoHide);
   if (osdRefreshInterval === null) {
@@ -3949,8 +4046,7 @@ function bindGlobalKeys(): void {
         e.preventDefault();
         if (state.playerOsdVisible) {
           if (action === 'ok' && !state.playerCenterFocused) {
-            renderCenterPlayerOsd(state.playerStatus === 'paused', true);
-            resetOsdAutoHide(true);
+            showPlayerCardOsd(true, true);
           } else {
             hidePlayerCardOsd();
           }

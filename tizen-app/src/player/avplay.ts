@@ -1,0 +1,237 @@
+import { logDiag } from '../platform/storage';
+
+interface SamsungAvPlay {
+  open: (url: string) => void;
+  close: () => void;
+  stop: () => void;
+  pause: () => void;
+  play: () => void;
+  prepareAsync: (onSuccess: () => void, onError?: (err: unknown) => void) => void;
+  setDisplayRect: (x: number, y: number, w: number, h: number) => void;
+  setDisplayMethod?: (mode: string) => void;
+  setStreamingProperty?: (property: string, value: string) => void;
+  setBufferingParam?: (option: string, unit: string, value: number) => void;
+  setListener: (listener: {
+    onbufferingstart?: () => void;
+    onbufferingprogress?: (percent: number) => void;
+    onbufferingcomplete?: () => void;
+    oncurrentplaytime?: (ms: number) => void;
+    onstreamcompleted?: () => void;
+    onevent?: (type: string, data: unknown) => void;
+    onerror?: (errType: string) => void;
+  }) => void;
+  getState?: () => string;
+  jumpForward?: (ms: number) => void;
+  jumpBackward?: (ms: number) => void;
+}
+
+function getAvPlay(): SamsungAvPlay | null {
+  const api = (window as unknown as { webapis?: { avplay?: SamsungAvPlay } }).webapis?.avplay;
+  if (!api || typeof api.open !== 'function' || typeof api.prepareAsync !== 'function') {
+    return null;
+  }
+  return api;
+}
+
+export function isAvPlayAvailable(): boolean {
+  return getAvPlay() !== null;
+}
+
+export function hasForbiddenBrowserHeaders(headers: Record<string, string>): boolean {
+  for (const k of Object.keys(headers)) {
+    const lk = k.toLowerCase();
+    if (lk === 'user-agent' || lk === 'referer' || lk === 'origin' || lk === 'cookie') {
+      return true;
+    }
+  }
+  return false;
+}
+
+export class AvPlayAdapter {
+  private active = false;
+  private paused = false;
+  private onStatus: (status: 'loading' | 'playing' | 'paused' | 'error', detail?: string) => void;
+  private onError: (detail: string) => void;
+
+  constructor(
+    onStatus: (status: 'loading' | 'playing' | 'paused' | 'error', detail?: string) => void,
+    onError: (detail: string) => void,
+  ) {
+    this.onStatus = onStatus;
+    this.onError = onError;
+  }
+
+  public isActive(): boolean {
+    return this.active;
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public openAndPlay(url: string, headers: Record<string, string> = {}): boolean {
+    const av = getAvPlay();
+    if (!av) return false;
+
+    this.stopAndClose();
+    try {
+      const layer = document.getElementById('player-layer');
+      layer?.classList.add('avplay-active');
+      document.documentElement.classList.add('avplay-active');
+      document.body.classList.add('avplay-active');
+
+      const headerKeys = Object.keys(headers);
+      logDiag(
+        'info',
+        'AVPLAY',
+        `Opening stream via Samsung AVPlay${headerKeys.length ? ` headers=[${headerKeys.join(',')}]` : ''}`,
+      );
+
+      av.open(url);
+      av.setDisplayRect(0, 0, 1920, 1080);
+      try {
+        av.setDisplayMethod?.('PLAYER_DISPLAY_MODE_FULL_SCREEN');
+      } catch {
+        // Optional on some firmware.
+      }
+      try {
+        av.setBufferingParam?.('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 3);
+        av.setBufferingParam?.('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
+      } catch {
+        // Ignore if unsupported.
+      }
+
+      const customHeaderLines: string[] = [];
+      for (const [k, v] of Object.entries(headers)) {
+        if (!v) continue;
+        const lk = k.toLowerCase();
+        try {
+          if (lk === 'user-agent') {
+            av.setStreamingProperty?.('USER_AGENT', v);
+          } else if (lk === 'cookie') {
+            av.setStreamingProperty?.('COOKIE', v);
+          } else if (lk === 'referer' || lk === 'origin') {
+            customHeaderLines.push(`${k}: ${v}`);
+          }
+        } catch {
+          // Ignore unsupported streaming property.
+        }
+      }
+      if (customHeaderLines.length > 0) {
+        try {
+          av.setStreamingProperty?.('CUSTOM_MESSAGE', customHeaderLines.join('\r\n'));
+        } catch {
+          // Ignore if firmware rejects CUSTOM_MESSAGE.
+        }
+      }
+
+      this.active = true;
+      this.paused = false;
+
+      av.setListener({
+        onbufferingstart: () => {
+          if (this.active) this.onStatus('loading', 'Buffering (AVPlay)…');
+        },
+        onbufferingcomplete: () => {
+          if (this.active && !this.paused) this.onStatus('playing');
+        },
+        onstreamcompleted: () => {
+          if (this.active) {
+            logDiag('warn', 'AVPLAY', 'Stream completed');
+            this.onError('AVPlay stream ended');
+          }
+        },
+        onerror: (errType: string) => {
+          if (!this.active) return;
+          logDiag('error', 'AVPLAY', `Playback error: ${errType}`);
+          this.stopAndClose();
+          this.onError(`AVPlay error: ${errType}`);
+        },
+      });
+
+      this.onStatus('loading', 'Opening via Samsung AVPlay…');
+      av.prepareAsync(
+        () => {
+          if (!this.active) return;
+          try {
+            av.play();
+            this.paused = false;
+            logDiag('info', 'AVPLAY', 'Playback started');
+            this.onStatus('playing');
+          } catch (err) {
+            const msg = (err as Error).message || String(err);
+            logDiag('error', 'AVPLAY', `play() failed: ${msg}`);
+            this.stopAndClose();
+            this.onError(`AVPlay play failed: ${msg}`);
+          }
+        },
+        (err) => {
+          if (!this.active) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          logDiag('error', 'AVPLAY', `prepareAsync failed: ${msg}`);
+          this.stopAndClose();
+          this.onError(`AVPlay prepare failed: ${msg}`);
+        },
+      );
+      return true;
+    } catch (err) {
+      const msg = (err as Error).message || String(err);
+      logDiag('error', 'AVPLAY', `open failed: ${msg}`);
+      this.stopAndClose();
+      return false;
+    }
+  }
+
+  public togglePlayPause(): boolean {
+    const av = getAvPlay();
+    if (!av || !this.active) return false;
+    try {
+      if (this.paused) {
+        av.play();
+        this.paused = false;
+        this.onStatus('playing');
+      } else {
+        av.pause();
+        this.paused = true;
+        this.onStatus('paused');
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public seekRelative(deltaSeconds: number): boolean {
+    const av = getAvPlay();
+    if (!av || !this.active) return false;
+    try {
+      const ms = Math.abs(Math.round(deltaSeconds * 1000));
+      if (deltaSeconds < 0) av.jumpBackward?.(ms);
+      else av.jumpForward?.(ms);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public stopAndClose(): void {
+    const av = getAvPlay();
+    this.active = false;
+    this.paused = false;
+    document.getElementById('player-layer')?.classList.remove('avplay-active');
+    document.documentElement.classList.remove('avplay-active');
+    document.body.classList.remove('avplay-active');
+    if (!av) return;
+    try {
+      const state = av.getState?.();
+      if (state && state !== 'NONE') {
+        if (state === 'PLAYING' || state === 'PAUSED' || state === 'READY') {
+          av.stop();
+        }
+        av.close();
+      }
+    } catch {
+      // Ignore cleanup error when state already reset.
+    }
+  }
+}

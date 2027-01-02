@@ -22,6 +22,8 @@ export interface TizenInfo {
   isTizen: boolean;
   platformVersion: string;
   model: string;
+  firmware?: string;
+  networkType?: string;
   userAgent: string;
   hasWebApis: boolean;
   hasAvPlay: boolean;
@@ -53,6 +55,9 @@ interface WebApisGlobal {
   productinfo?: {
     getRealModel?: () => string;
     getFirmware?: () => string;
+  };
+  network?: {
+    getActiveConnectionType?: () => number;
   };
   avplay?: unknown;
 }
@@ -139,6 +144,8 @@ export async function getTizenDiagnostics(): Promise<TizenInfo> {
   const webapis = getWebApis();
   let model = 'Browser Preview';
   let platformVersion = 'N/A';
+  let firmware = '';
+  let networkType = navigator.onLine ? 'Online' : 'Offline';
 
   if (tizen?.systeminfo?.getCapability) {
     try {
@@ -157,6 +164,23 @@ export async function getTizenDiagnostics(): Promise<TizenInfo> {
     }
   } else if (isTizenRuntime()) {
     model = 'Samsung Tizen TV';
+  }
+
+  if (webapis?.productinfo?.getFirmware) {
+    try {
+      firmware = webapis.productinfo.getFirmware() || '';
+    } catch {
+      firmware = '';
+    }
+  }
+
+  if (webapis?.network?.getActiveConnectionType) {
+    try {
+      const code = webapis.network.getActiveConnectionType();
+      networkType = code === 1 ? 'Wi-Fi' : code === 2 ? 'Cellular' : code === 3 ? 'Ethernet' : `Code ${code}`;
+    } catch {
+      // Keep navigator.onLine fallback.
+    }
   }
 
   let hasWidevineSupport = false;
@@ -178,6 +202,8 @@ export async function getTizenDiagnostics(): Promise<TizenInfo> {
     isTizen: isTizenRuntime(),
     platformVersion,
     model,
+    firmware: firmware || undefined,
+    networkType,
     userAgent: navigator.userAgent,
     hasWebApis: Boolean(webapis),
     hasAvPlay: Boolean(webapis?.avplay),

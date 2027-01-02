@@ -1,4 +1,5 @@
 import { xhrRequest } from './http';
+import { logDiag } from '../platform/storage';
 import type { Channel, IptvSource, StreamSource } from './types';
 
 // Explicit Tamil channel & broadcaster markers (kept narrow to avoid false positives).
@@ -443,6 +444,37 @@ export async function probeIptvChannels(
   };
 }
 
+interface AddonStreamEntry {
+  url?: string;
+  title?: string;
+  name?: string;
+  headers?: Record<string, string>;
+  behaviorHints?: {
+    proxyHeaders?: {
+      request?: Record<string, string>;
+    };
+  };
+}
+
+function collectAddonStreamHeaders(
+  stream: AddonStreamEntry,
+  fallback?: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = { ...(fallback || {}) };
+  if (stream.headers && typeof stream.headers === 'object') {
+    for (const [k, v] of Object.entries(stream.headers)) {
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+  }
+  const proxyReq = stream.behaviorHints?.proxyHeaders?.request;
+  if (proxyReq && typeof proxyReq === 'object') {
+    for (const [k, v] of Object.entries(proxyReq)) {
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+  }
+  return out;
+}
+
 export async function resolveExternalStream(channel: Channel): Promise<StreamSource> {
   if (channel.directStreamUrl) {
     return {
@@ -451,6 +483,7 @@ export async function resolveExternalStream(channel: Channel): Promise<StreamSou
       url: channel.directStreamUrl,
       headers: channel.directHeaders || {},
       isCatchup: false,
+      sourceType: channel.sourceType === 'addon' ? 'addon' : 'iptv',
     };
   }
 
@@ -461,18 +494,44 @@ export async function resolveExternalStream(channel: Channel): Promise<StreamSou
       throw new Error(`Addon stream lookup returned HTTP ${res.status}`);
     }
     const data = JSON.parse(res.responseText) as {
-      streams?: Array<{ url?: string; title?: string }>;
+      streams?: AddonStreamEntry[];
     };
-    const streamUrl = data.streams?.find((s) => s.url && /^https?:\/\//i.test(s.url))?.url;
-    if (!streamUrl) {
+    const candidates = (Array.isArray(data.streams) ? data.streams : []).filter(
+      (s) => Boolean(s?.url && /^https?:\/\//i.test(s.url)),
+    );
+    if (candidates.length === 0) {
       throw new Error('Addon returned no playable stream URL for this channel');
+    }
+    const primary = candidates[0];
+    const primaryUrl = primary.url!;
+    const primaryHeaders = collectAddonStreamHeaders(primary, channel.directHeaders);
+    const alternates = candidates.slice(1, 5).map((s) => ({
+      kind: inferStreamType(s.url!),
+      url: s.url!,
+      headers: collectAddonStreamHeaders(s, channel.directHeaders),
+      title: s.title || s.name,
+    }));
+    const hdrKeys = Object.keys(primaryHeaders);
+    try {
+      const host = new URL(primaryUrl).hostname;
+      logDiag(
+        'info',
+        'ADDON',
+        `${channel.name}: resolved ${candidates.length} stream(s) -> ${host} (${inferStreamType(primaryUrl).toUpperCase()})${
+          hdrKeys.length > 0 ? ` headers=[${hdrKeys.join(',')}]` : ''
+        }`,
+      );
+    } catch {
+      // Ignore invalid URL parse during logging.
     }
     return {
       channelId: channel.id,
-      kind: inferStreamType(streamUrl),
-      url: streamUrl,
-      headers: channel.directHeaders || {},
+      kind: inferStreamType(primaryUrl),
+      url: primaryUrl,
+      headers: primaryHeaders,
       isCatchup: false,
+      sourceType: 'addon',
+      alternateStreams: alternates.length > 0 ? alternates : undefined,
     };
   }
 

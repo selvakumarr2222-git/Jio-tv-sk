@@ -3,6 +3,11 @@ import { xhrRequest } from '../api/http';
 
 const DPASTE_ENDPOINT = 'https://dpaste.com/api/v2/';
 
+export function toRawTextUrl(pasteUrl: string): string {
+  const clean = pasteUrl.trim().replace(/\/+$/, '');
+  return clean.endsWith('.txt') ? clean : `${clean}.txt`;
+}
+
 /**
  * Generates a crisp high-contrast SVG QR code with a generous white quiet zone
  * so phone cameras scan reliably from a living-room couch.
@@ -22,7 +27,8 @@ export function buildQrSvg(text: string): string {
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img" aria-label="QR code for ${text}">
+  const safeLabel = text.replace(/["&<>]/g, '');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img" aria-label="QR code for ${safeLabel}">
     <rect width="${size}" height="${size}" fill="#ffffff"/>
     <path d="${path}" fill="#000000"/>
   </svg>`;
@@ -30,7 +36,7 @@ export function buildQrSvg(text: string): string {
 
 /**
  * Uploads an already-redacted diagnostic report to dpaste.com (24h auto-expiry, zero auth, CORS-enabled).
- * Called ONLY when the user explicitly clicks "Share to Phone (QR)".
+ * Called ONLY when the user explicitly clicks "Share QR".
  */
 export async function uploadRedactedReport(
   reportText: string,

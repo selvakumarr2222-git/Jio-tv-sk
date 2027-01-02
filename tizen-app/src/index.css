@@ -1988,3 +1988,30 @@ html[data-theme="light"] .backup-textarea {
     display: none;
   }
 }
+
+/* Samsung AVPlay renders on a hardware plane behind Chromium; make layers transparent while active. */
+html.avplay-active,
+body.avplay-active,
+#player-layer.avplay-active {
+  background: transparent !important;
+}
+#player-layer.avplay-active #player-video {
+  opacity: 0;
+}
+
+.settings-jump-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  align-items: center;
+}
+
+.qr-url-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  align-items: center;
+}
+

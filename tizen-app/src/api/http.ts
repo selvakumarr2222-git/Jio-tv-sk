@@ -28,10 +28,21 @@ const FORBIDDEN_HEADERS = new Set([
   'connection',
 ]);
 
+function safeLogUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return raw.split('?')[0].slice(0, 140);
+  }
+}
+
 export function xhrRequest(opts: XhrRequestOptions): Promise<XhrResponse> {
   return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const method = opts.method || 'GET';
     const xhr = new XMLHttpRequest();
-    xhr.open(opts.method || 'GET', opts.url, true);
+    xhr.open(method, opts.url, true);
     xhr.timeout = opts.timeoutMs ?? 12000;
     xhr.withCredentials = Boolean(opts.withCredentials);
 
@@ -48,6 +59,12 @@ export function xhrRequest(opts: XhrRequestOptions): Promise<XhrResponse> {
     }
 
     xhr.onload = () => {
+      const elapsed = Date.now() - started;
+      if (xhr.status >= 400) {
+        logDiag('warn', 'XHR', `${method} ${safeLogUrl(opts.url)} -> HTTP ${xhr.status} (${elapsed}ms)`);
+      } else if (elapsed > 5000) {
+        logDiag('warn', 'XHR', `Slow ${method} ${safeLogUrl(opts.url)} -> HTTP ${xhr.status} (${elapsed}ms)`);
+      }
       resolve({
         status: xhr.status,
         statusText: xhr.statusText,
@@ -57,7 +74,8 @@ export function xhrRequest(opts: XhrRequestOptions): Promise<XhrResponse> {
     };
 
     xhr.onerror = () => {
-      logDiag('error', 'XHR', `Network/CORS failure: ${opts.method || 'GET'} ${opts.url}`);
+      const elapsed = Date.now() - started;
+      logDiag('error', 'XHR', `Network/CORS failure: ${method} ${safeLogUrl(opts.url)} (${elapsed}ms)`);
       let host = opts.url;
       try {
         host = new URL(opts.url).hostname;
@@ -68,7 +86,7 @@ export function xhrRequest(opts: XhrRequestOptions): Promise<XhrResponse> {
     };
 
     xhr.ontimeout = () => {
-      logDiag('warn', 'XHR', `Timeout (${xhr.timeout}ms): ${opts.url}`);
+      logDiag('warn', 'XHR', `Timeout (${xhr.timeout}ms): ${method} ${safeLogUrl(opts.url)}`);
       reject(new Error(`Request timed out (${xhr.timeout}ms)`));
     };
 
@@ -82,6 +100,7 @@ export function xhrBinary(
   timeoutMs = 12000,
 ): Promise<{ status: number; data: ArrayBuffer }> {
   return new Promise((resolve, reject) => {
+    const started = Date.now();
     const xhr = new XMLHttpRequest();
     xhr.open('GET', url, true);
     xhr.responseType = 'arraybuffer';
@@ -99,10 +118,19 @@ export function xhrBinary(
     }
 
     xhr.onload = () => {
+      if (xhr.status >= 400) {
+        logDiag('warn', 'XHR_BIN', `GET ${safeLogUrl(url)} -> HTTP ${xhr.status} (${Date.now() - started}ms)`);
+      }
       resolve({ status: xhr.status, data: xhr.response as ArrayBuffer });
     };
-    xhr.onerror = () => reject(new Error(`Key/binary XHR failed: ${url}`));
-    xhr.ontimeout = () => reject(new Error(`Key/binary XHR timeout: ${url}`));
+    xhr.onerror = () => {
+      logDiag('error', 'XHR_BIN', `Network/CORS failure: GET ${safeLogUrl(url)}`);
+      reject(new Error(`Key/binary XHR failed: ${safeLogUrl(url)}`));
+    };
+    xhr.ontimeout = () => {
+      logDiag('warn', 'XHR_BIN', `Timeout (${xhr.timeout}ms): GET ${safeLogUrl(url)}`);
+      reject(new Error(`Key/binary XHR timeout: ${safeLogUrl(url)}`));
+    };
     xhr.send();
   });
 }

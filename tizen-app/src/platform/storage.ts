@@ -212,10 +212,12 @@ export function saveDeadIptvUrls(urls: string[]): void {
 }
 
 const memLogs: DiagnosticLogEntry[] = readJson<DiagnosticLogEntry[]>(KEYS.logs, []);
+const criticalLogs: DiagnosticLogEntry[] = memLogs.filter((l) => l.level !== 'info').slice(0, 200);
 let logsFlushTimer: number | null = null;
 let globalCaptureInstalled = false;
 let diagCaptureDebug = false;
-const MAX_DIAG_LOGS = 400;
+const MAX_DIAG_LOGS = 500;
+const MAX_CRITICAL_LOGS = 200;
 
 export function setDiagCaptureDebug(enabled: boolean): void {
   diagCaptureDebug = enabled;
@@ -230,6 +232,8 @@ export function redactSecrets(input: string): string {
   return String(input || '')
     .replace(/([?&;]__hdnea__=)[^&;\s"')]+/gi, '$1[REDACTED]')
     .replace(/([?&;/]hdnea=)[^&;\s/"')]+/gi, '$1[REDACTED]')
+    .replace(/([?&;]hdnts=)[^&;\s/"')]+/gi, '$1[REDACTED]')
+    .replace(/([?&;](?:token|sig|signature|auth|key)=)[^&;\s/"')]+/gi, '$1[REDACTED]')
     .replace(/("?(?:accessToken|refreshToken|ssoToken|ssotoken|authtoken|authToken|cookie|authorization|jct|pxe)"?\s*[:=]\s*"?)[^"&,\s}]+/gi, '$1[REDACTED]')
     .replace(/\b(?:\+?91[-\s]?)?[6-9]\d{9}\b/g, '[PHONE]');
 }
@@ -251,10 +255,14 @@ export function flushDiagLogsNow(): void {
 }
 
 export function logDiag(level: DiagnosticLogEntry['level'], tag: string, message: string): void {
-  const safeMsg = redactSecrets(message);
+  const safeMsg = redactSecrets(message).slice(0, 900);
   const entry: DiagnosticLogEntry = { ts: Date.now(), level, tag, message: safeMsg };
   memLogs.unshift(entry);
   if (memLogs.length > MAX_DIAG_LOGS) memLogs.length = MAX_DIAG_LOGS;
+  if (level !== 'info') {
+    criticalLogs.unshift(entry);
+    if (criticalLogs.length > MAX_CRITICAL_LOGS) criticalLogs.length = MAX_CRITICAL_LOGS;
+  }
   scheduleLogsFlush();
   if (level === 'error') {
     origConsoleError(`[${tag}] ${safeMsg}`);
@@ -285,19 +293,31 @@ function stringifyConsoleArgs(args: unknown[]): string {
       return String(a);
     })
     .join(' ')
-    .slice(0, 600);
+    .slice(0, 700);
 }
 
-/** Captures uncaught JS errors, rejected Promises, and third-party hls.js/shaka console warnings/errors. */
+/** Captures uncaught JS errors, rejected Promises, network/visibility changes, and third-party warnings/errors. */
 export function installGlobalErrorCapture(): void {
   if (globalCaptureInstalled || typeof window === 'undefined') return;
   globalCaptureInstalled = true;
 
   window.addEventListener('error', (ev) => {
+    // Capture broken media/image/script resource loads separately when target isn't window.
+    const target = ev.target as HTMLElement | null;
+    if (target && target !== (window as unknown as HTMLElement) && 'tagName' in target) {
+      const src =
+        (target as HTMLImageElement).currentSrc ||
+        (target as HTMLImageElement).src ||
+        '';
+      if (target.tagName !== 'IMG') {
+        logDiag('warn', 'RESOURCE', `${target.tagName} load error: ${src.slice(0, 180)}`);
+      }
+      return;
+    }
     const loc = ev.filename ? ` (${ev.filename.split('/').pop()}:${ev.lineno}:${ev.colno})` : '';
     const msg = ev.message || (ev.error instanceof Error ? ev.error.message : 'Uncaught error');
     logDiag('error', 'RUNTIME', `${msg}${loc}`);
-  });
+  }, true);
 
   window.addEventListener('unhandledrejection', (ev) => {
     const reason = ev.reason;
@@ -310,7 +330,13 @@ export function installGlobalErrorCapture(): void {
     logDiag('error', 'PROMISE', msg);
   });
 
+  window.addEventListener('online', () => logDiag('info', 'SYSTEM', 'Network status: ONLINE'));
+  window.addEventListener('offline', () => logDiag('warn', 'SYSTEM', 'Network status: OFFLINE'));
   window.addEventListener('pagehide', flushDiagLogsNow);
+  document.addEventListener('visibilitychange', () => {
+    logDiag('info', 'SYSTEM', `App visibility: ${document.visibilityState}`);
+    if (document.visibilityState === 'hidden') flushDiagLogsNow();
+  });
 
   console.error = (...args: unknown[]) => {
     origConsoleError(...args);
@@ -333,8 +359,13 @@ export function getDiagLogs(): DiagnosticLogEntry[] {
   return memLogs;
 }
 
+export function getCriticalDiagLogs(): DiagnosticLogEntry[] {
+  return criticalLogs;
+}
+
 export function clearDiagLogs(): void {
   memLogs.length = 0;
+  criticalLogs.length = 0;
   if (logsFlushTimer !== null) {
     window.clearTimeout(logsFlushTimer);
     logsFlushTimer = null;
@@ -342,11 +373,26 @@ export function clearDiagLogs(): void {
   localStorage.removeItem(KEYS.logs);
 }
 
+export function getStorageUsageKb(): number {
+  try {
+    let bytes = 0;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i) || '';
+      const v = localStorage.getItem(k) || '';
+      bytes += (k.length + v.length) * 2;
+    }
+    return Math.round(bytes / 1024);
+  } catch {
+    return 0;
+  }
+}
+
 export function formatDiagReport(meta: Record<string, string | number | boolean>): string {
   const lines: string[] = [
     '=== JTV Live (Samsung Tizen) Diagnostic Log Report ===',
     `Generated: ${new Date().toISOString()}`,
-    `Verbose Capture: ${diagCaptureDebug ? 'ON' : 'OFF (errors/warnings still recorded)'}`,
+    `Verbose Capture: ${diagCaptureDebug ? 'ON' : 'OFF (errors/warnings/system events still recorded)'}`,
+    `LocalStorageUsed: ~${getStorageUsageKb()} KB`,
     '',
     '--- Device & App Snapshot ---',
   ];
@@ -354,14 +400,23 @@ export function formatDiagReport(meta: Record<string, string | number | boolean>
     lines.push(`${k}: ${redactSecrets(String(v))}`);
   }
   lines.push('');
-  lines.push(`--- Log Entries (${memLogs.length}, oldest -> newest) ---`);
+  lines.push(`--- Errors & Warnings Summary (${criticalLogs.length}, newest -> oldest) ---`);
+  if (criticalLogs.length === 0) {
+    lines.push('(no errors or warnings recorded)');
+  } else {
+    for (const entry of criticalLogs.slice(0, 80)) {
+      const ts = new Date(entry.ts).toISOString().slice(11, 23);
+      lines.push(`[${ts}] [${entry.level.toUpperCase()}] [${entry.tag}] ${entry.message}`);
+    }
+  }
+  lines.push('');
+  lines.push(`--- Recent Timeline (${memLogs.length}, oldest -> newest) ---`);
   const chrono = [...memLogs].reverse();
   if (chrono.length === 0) {
     lines.push('(no entries recorded yet)');
   } else {
     for (const entry of chrono) {
-      const d = new Date(entry.ts);
-      const ts = d.toISOString().slice(11, 23);
+      const ts = new Date(entry.ts).toISOString().slice(11, 23);
       lines.push(`[${ts}] [${entry.level.toUpperCase()}] [${entry.tag}] ${entry.message}`);
     }
   }

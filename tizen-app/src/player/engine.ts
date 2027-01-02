@@ -9,6 +9,7 @@ import {
 import type { StreamSource } from '../api/types';
 import { loadPreferredAudioLang, logDiag, logDiagDebug, type StreamQuality } from '../platform/storage';
 import { setScreenSaverEnabled } from '../platform/tizen';
+import { AvPlayAdapter, hasForbiddenBrowserHeaders, isAvPlayAvailable } from './avplay';
 
 export interface QualityOption {
   id: string;
@@ -45,10 +46,29 @@ const FORBIDDEN_XHR_HEADERS = new Set([
 
 // Only attach Jio auth headers on manifests & AES-128 keys — NEVER on .ts/.m4s media segments,
 // because extra custom headers trigger slow CORS OPTIONS preflights on every segment request.
-function needsAuthHeaders(url: string): boolean {
-  if (!/jio\.com|jiotv/i.test(url)) return false;
+function needsAuthHeaders(url: string, isExternal: boolean): boolean {
   if (/\.(ts|m4s|mp4|aac|cmfv|cmfa)(\?|$)/i.test(url)) return false;
+  if (isExternal) return true;
+  if (!/jio\.com|jiotv/i.test(url)) return false;
   return true;
+}
+
+function getHlsErrorUrl(data: {
+  url?: string;
+  frag?: { url?: string };
+  context?: { url?: string };
+}): string {
+  return data.frag?.url || data.context?.url || data.url || '';
+}
+
+function safeShortUrl(raw: string): string {
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return raw.split('?')[0].slice(0, 180);
+  }
 }
 
 // Minimal type facade for shaka-player dynamic import so strict TS builds stay clean across versions.
@@ -82,7 +102,7 @@ interface ShakaPlayerInstance {
   }>;
   selectAudioTrack?: (audioTrack: unknown, safeMargin?: number) => void;
   selectAudioLanguage?: (lang: string) => void;
-  addEventListener: (name: string, fn: (ev: { detail?: { code?: number; message?: string; data?: unknown[] } }) => void) => void;
+  addEventListener: (name: string, fn: (ev: { detail?: { code?: number; category?: number; message?: string; data?: unknown[] } }) => void) => void;
 }
 
 interface ShakaModule {
@@ -133,7 +153,8 @@ export class DualStreamPlayer {
   private hls: Hls | null = null;
   private shaka: ShakaPlayerInstance | null = null;
   private shakaMod: ShakaModule | null = null;
-  private activeKind: 'hls' | 'dash' | 'native' | 'none' = 'none';
+  private avplay: AvPlayAdapter;
+  private activeKind: 'hls' | 'dash' | 'native' | 'avplay' | 'none' = 'none';
   private preferredQuality: StreamQuality = 'auto';
   private activeQualityId = 'auto';
   private activeAudioId = '';
@@ -147,11 +168,26 @@ export class DualStreamPlayer {
   private hlsNetworkRecoveries = 0;
   private lastMediaErrorAt = 0;
   private autoAudioApplied = false;
+  private triedAvPlay = false;
+  private alternateIdx = 0;
   private loadSeq = 0;
 
   constructor(video: HTMLVideoElement, callbacks: PlayerCallbacks) {
     this.video = video;
     this.cb = callbacks;
+    this.avplay = new AvPlayAdapter(
+      (status, detail) => {
+        if (this.activeKind !== 'avplay') return;
+        if (status === 'playing') setScreenSaverEnabled(false);
+        this.cb.onStatus(status, detail);
+      },
+      (detail) => {
+        if (this.activeKind !== 'avplay' || !this.currentSource) return;
+        this.activeKind = 'none';
+        if (this.tryNextAlternate(this.loadSeq)) return;
+        this.cb.onStatus('error', detail);
+      },
+    );
 
     this.video.addEventListener('playing', () => {
       this.clearWaitingTimer();
@@ -258,6 +294,7 @@ export class DualStreamPlayer {
   }
 
   public isPaused(): boolean {
+    if (this.activeKind === 'avplay') return this.avplay.isPaused();
     return this.video.paused;
   }
 
@@ -274,6 +311,55 @@ export class DualStreamPlayer {
     this.applyQuality(q);
   }
 
+  private tryAvPlayFallback(source: StreamSource, reason: string): boolean {
+    if (this.triedAvPlay || source.kind !== 'hls' || !isAvPlayAvailable()) return false;
+    this.triedAvPlay = true;
+    logDiag('warn', 'AVPLAY', `Trying Samsung AVPlay fallback (${reason})`);
+    if (this.hls) {
+      try {
+        this.hls.destroy();
+      } catch {
+        // Ignore teardown error.
+      }
+      this.hls = null;
+    }
+    this.clearWaitingTimer();
+    this.stopWatchdog();
+    this.video.pause();
+    this.video.removeAttribute('src');
+    this.activeKind = 'avplay';
+    this.cb.onEngineInfo?.('Samsung AVPlay (native)');
+    const started = this.avplay.openAndPlay(source.url, source.headers);
+    if (!started) {
+      this.activeKind = 'none';
+      return false;
+    }
+    return true;
+  }
+
+  private tryNextAlternate(seq: number): boolean {
+    const src = this.currentSource;
+    const alts = src?.alternateStreams;
+    if (!src || !alts || this.alternateIdx >= alts.length) return false;
+    const next = alts[this.alternateIdx];
+    this.alternateIdx += 1;
+    logDiag('warn', 'ADDON', `Trying alternate stream #${this.alternateIdx}/${alts.length} (${safeShortUrl(next.url)})`);
+    const nextSource: StreamSource = {
+      ...src,
+      kind: next.kind,
+      url: next.url,
+      headers: next.headers,
+    };
+    this.triedAvPlay = false;
+    this.currentSource = nextSource;
+    if (nextSource.kind === 'dash') {
+      void this.loadDashShaka(nextSource, seq);
+    } else {
+      void this.loadHls(nextSource, seq);
+    }
+    return true;
+  }
+
   public async load(source: StreamSource): Promise<void> {
     const seq = ++this.loadSeq;
     const reuseWarmShaka = source.kind === 'dash' && this.shaka !== null && this.activeKind === 'dash';
@@ -286,9 +372,19 @@ export class DualStreamPlayer {
     this.hlsNetworkRecoveries = 0;
     this.lastMediaErrorAt = 0;
     this.autoAudioApplied = false;
+    this.triedAvPlay = false;
+    this.alternateIdx = 0;
     this.activeQualityId = this.preferredQuality !== 'auto' ? this.preferredQuality : 'auto';
     this.activeAudioId = '';
     this.cb.onStatus('loading', source.kind === 'dash' ? 'Opening DASH stream…' : 'Opening HLS stream…');
+
+    const isExternal = source.sourceType === 'iptv' || source.sourceType === 'addon';
+    // When an external/addon HLS stream requires User-Agent/Referer/Cookie headers (blocked by Chromium XHR),
+    // go straight to Samsung's native AVPlay when running on TV.
+    if (isExternal && source.kind === 'hls' && hasForbiddenBrowserHeaders(source.headers) && isAvPlayAvailable()) {
+      if (this.tryAvPlayFallback(source, 'forbidden browser headers present')) return;
+    }
+
     this.startWatchdog(source.channelId, seq);
 
     if (source.kind === 'dash') {
@@ -301,9 +397,11 @@ export class DualStreamPlayer {
   private async loadHls(source: StreamSource, seq: number): Promise<void> {
     this.activeKind = 'hls';
     const isPartner = isPartnerStream(source.url);
+    const isExternal = source.sourceType === 'iptv' || source.sourceType === 'addon';
     this.cb.onEngineInfo?.(isPartner ? 'hls.js (partner live buffer)' : 'hls.js (resilient live)');
 
     if (!Hls.isSupported()) {
+      if (this.tryAvPlayFallback(source, 'hls.js unsupported')) return;
       this.activeKind = 'native';
       this.cb.onEngineInfo?.('Native <video> HLS');
       this.video.src = source.url;
@@ -343,12 +441,12 @@ export class DualStreamPlayer {
       maxBufferHole: 0.6,
       nudgeOffset: 0.2,
       nudgeMaxRetry: 10,
-      fragLoadingMaxRetry: 6,
+      fragLoadingMaxRetry: isExternal ? 3 : 6,
       fragLoadingRetryDelay: 500,
       fragLoadingTimeOut: isPartner ? 8000 : 12000,
-      levelLoadingMaxRetry: 6,
+      levelLoadingMaxRetry: isExternal ? 3 : 6,
       levelLoadingRetryDelay: 600,
-      manifestLoadingMaxRetry: 6,
+      manifestLoadingMaxRetry: isExternal ? 3 : 6,
       manifestLoadingRetryDelay: 600,
       manifestLoadingTimeOut: isPartner ? 8000 : 11000,
       loader: TokenAwareHlsLoader,
@@ -359,7 +457,7 @@ export class DualStreamPlayer {
       abrEwmaFastLive: 3.0,
       abrEwmaSlowLive: 12.0,
       xhrSetup: (xhr, url) => {
-        if (!needsAuthHeaders(url)) return;
+        if (!needsAuthHeaders(url, isExternal)) return;
         for (const [k, v] of Object.entries(source.headers)) {
           if (!v || FORBIDDEN_XHR_HEADERS.has(k.toLowerCase())) continue;
           try {
@@ -400,19 +498,40 @@ export class DualStreamPlayer {
 
     hls.on(Hls.Events.ERROR, (_ev, data) => {
       if (seq !== this.loadSeq || this.hls !== hls) return;
+      const errUrl = safeShortUrl(getHlsErrorUrl(data));
       if (!data.fatal) {
         logDiagDebug(
           'HLS_WARN',
-          `${data.details || 'non-fatal'} (HTTP ${data.response?.code ?? 'N/A'}) — ${data.url || ''}`,
+          `${data.details || 'non-fatal'} (HTTP ${data.response?.code ?? 'N/A'}) — ${errUrl}`,
         );
         return;
       }
       const status = data.response?.code;
       const detail = data.details || 'HLS error';
-      logDiag('error', 'HLS', `${detail} (HTTP ${status ?? 'N/A'}) — ${data.url || ''}`);
+      const bodySnippet =
+        typeof data.response?.text === 'string' && data.response.text.trim()
+          ? ` | body=${data.response.text.trim().slice(0, 140).replace(/\s+/g, ' ')}`
+          : '';
+      logDiag('error', 'HLS', `${detail} (HTTP ${status ?? 'N/A'}) — ${errUrl}${bodySnippet}`);
 
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR && (status === 403 || status === 410)) {
-        if (this.cb.onTokenExpired?.(source.channelId, `HTTP ${status}`)) {
+        if (!isExternal && this.cb.onTokenExpired?.(source.channelId, `HTTP ${status}`)) {
+          return;
+        }
+        // On Tizen TV, Samsung AVPlay avoids Chromium Origin/CORS blocks on external/addon HLS streams!
+        if (isExternal && status === 403 && this.tryAvPlayFallback(source, `${detail} HTTP 403`)) {
+          return;
+        }
+        if (isExternal && this.tryNextAlternate(seq)) {
+          return;
+        }
+        if (isExternal) {
+          this.cb.onStatus(
+            'error',
+            status === 403
+              ? 'Server rejected this addon/IPTV stream (HTTP 403). It may require a specific Referer/User-Agent, be geo-blocked, or have an expired token.'
+              : 'Addon/IPTV stream is no longer available (HTTP 410).',
+          );
           return;
         }
         if (this.cb.onFatalPlaybackError?.(source.channelId, `HTTP ${status}`, status === 410)) {
@@ -445,6 +564,9 @@ export class DualStreamPlayer {
         return;
       }
 
+      if (isExternal && this.tryNextAlternate(seq)) {
+        return;
+      }
       if (this.cb.onFatalPlaybackError?.(source.channelId, `${detail}${status ? ` (HTTP ${status})` : ''}`, isGone)) {
         return;
       }
@@ -486,9 +608,17 @@ export class DualStreamPlayer {
         player.addEventListener('error', (ev) => {
           if (this.shaka !== player || !this.currentSource) return;
           const code = ev.detail?.code;
+          const cat = ev.detail?.category;
           const msg = ev.detail?.message || 'Shaka playback error';
-          logDiag('error', 'SHAKA', `Code ${code}: ${msg}`);
+          const failUri = Array.isArray(ev.detail?.data) && typeof ev.detail.data[0] === 'string'
+            ? safeShortUrl(ev.detail.data[0])
+            : '';
           const httpStatus = Array.isArray(ev.detail?.data) ? Number(ev.detail?.data[1]) : 0;
+          logDiag(
+            'error',
+            'SHAKA',
+            `Code ${code}${cat !== undefined ? ` cat=${cat}` : ''}${httpStatus >= 100 ? ` HTTP=${httpStatus}` : ''}: ${msg}${failUri ? ` — ${failUri}` : ''}`,
+          );
           if (code === 1001 && (httpStatus === 403 || httpStatus === 410)) {
             if (this.cb.onTokenExpired?.(this.currentSource.channelId, `Shaka 1001 / HTTP ${httpStatus}`)) {
               return;
@@ -568,7 +698,6 @@ export class DualStreamPlayer {
           bufferingGoal: isPartner ? 30 : 24,
           rebufferingGoal: 2.5,
           bufferBehind: 16,
-          smallGapLimit: 2.0,
           ignoreTextStreamFailures: true,
           disableTextPrefetch: true,
           segmentPrefetchLimit: 2,
@@ -857,6 +986,10 @@ export class DualStreamPlayer {
   }
 
   public togglePlayPause(): void {
+    if (this.activeKind === 'avplay') {
+      this.avplay.togglePlayPause();
+      return;
+    }
     if (this.video.paused) {
       void this.safePlay();
     } else {
@@ -865,6 +998,9 @@ export class DualStreamPlayer {
   }
 
   public getSeekInfo(): { canRewind: boolean; canForward: boolean; behindLiveSec: number } {
+    if (this.activeKind === 'avplay') {
+      return { canRewind: true, canForward: true, behindLiveSec: 0 };
+    }
     const seekable = this.video.seekable;
     if (!seekable || seekable.length === 0) {
       return { canRewind: false, canForward: false, behindLiveSec: 0 };
@@ -881,6 +1017,18 @@ export class DualStreamPlayer {
   }
 
   public seekRelative(deltaSeconds: number): { sought: boolean; atLiveEdge: boolean; message: string } {
+    if (this.activeKind === 'avplay') {
+      const ok = this.avplay.seekRelative(deltaSeconds);
+      return {
+        sought: ok,
+        atLiveEdge: !ok && deltaSeconds > 0,
+        message: ok
+          ? deltaSeconds < 0
+            ? `Rewind ${Math.abs(deltaSeconds)}s`
+            : `Forward ${deltaSeconds}s`
+          : 'Seek unavailable on this stream',
+      };
+    }
     const seekable = this.video.seekable;
     if (!seekable || seekable.length === 0) {
       return {
@@ -924,6 +1072,9 @@ export class DualStreamPlayer {
     this.currentSource = null;
     this.latestHdneaToken = '';
     this.hasPlayedOnce = false;
+    if (this.avplay.isActive()) {
+      this.avplay.stopAndClose();
+    }
     if (!keepWarmShaka) {
       setScreenSaverEnabled(true);
     }
