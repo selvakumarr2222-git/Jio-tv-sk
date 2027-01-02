@@ -7,7 +7,7 @@ import {
   replaceHdneaToken,
 } from '../api/streamCache';
 import type { StreamSource } from '../api/types';
-import { loadPreferredAudioLang, logDiag, type StreamQuality } from '../platform/storage';
+import { loadPreferredAudioLang, logDiag, logDiagDebug, type StreamQuality } from '../platform/storage';
 import { setScreenSaverEnabled } from '../platform/tizen';
 
 export interface QualityOption {
@@ -171,9 +171,20 @@ export class DualStreamPlayer {
         this.cb.onStatus('paused');
       }
     });
+    this.video.addEventListener('error', () => {
+      const err = this.video.error;
+      if (!err) return;
+      logDiag(
+        'error',
+        'VIDEO',
+        `MediaError code=${err.code}${err.message ? ` (${err.message})` : ''} readyState=${this.video.readyState} networkState=${this.video.networkState}`,
+      );
+    });
+
     // Debounce waiting spinner so tiny 100-400ms live frame jitters don't flash "Buffering…".
     this.video.addEventListener('waiting', () => {
       if (!this.currentSource || this.video.paused) return;
+      logDiagDebug('VIDEO', `waiting (readyState=${this.video.readyState})`);
       this.clearWaitingTimer();
       this.waitingTimer = window.setTimeout(() => {
         if (this.currentSource && !this.video.paused && this.video.readyState < 3) {
@@ -388,7 +399,14 @@ export class DualStreamPlayer {
     });
 
     hls.on(Hls.Events.ERROR, (_ev, data) => {
-      if (!data.fatal || seq !== this.loadSeq || this.hls !== hls) return;
+      if (seq !== this.loadSeq || this.hls !== hls) return;
+      if (!data.fatal) {
+        logDiagDebug(
+          'HLS_WARN',
+          `${data.details || 'non-fatal'} (HTTP ${data.response?.code ?? 'N/A'}) — ${data.url || ''}`,
+        );
+        return;
+      }
       const status = data.response?.code;
       const detail = data.details || 'HLS error';
       logDiag('error', 'HLS', `${detail} (HTTP ${status ?? 'N/A'}) — ${data.url || ''}`);

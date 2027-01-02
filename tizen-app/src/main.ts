@@ -34,7 +34,11 @@ import {
 import { clearFocusHighlight, focusElement, getActiveFocusable, moveFocus } from './platform/focus';
 import {
   clearDiagLogs,
+  downloadDiagLogFile,
+  flushDiagLogsNow,
+  formatDiagReport,
   getDiagLogs,
+  installGlobalErrorCapture,
   loadCachedIptvChannels,
   loadCredentials,
   loadDeadIptvUrls,
@@ -48,6 +52,7 @@ import {
   loadRecents,
   loadSettings,
   logDiag,
+  logDiagDebug,
   pushRecent,
   saveCachedIptvChannels,
   saveDeadIptvUrls,
@@ -58,6 +63,7 @@ import {
   saveLearnedAudioLanguages,
   savePreferredAudioLang,
   saveSettings,
+  setDiagCaptureDebug,
   type AppSettings,
   type AppTheme,
   type AspectMode,
@@ -106,6 +112,9 @@ const state = {
   manageRespectLangFilter: true,
   backupText: '',
   backupError: '',
+  diagFilter: 'all' as 'all' | 'errors' | 'player' | 'network',
+  diagShowReport: false,
+  diagReportText: '',
   epgWindowStartMs: getDefaultEpgWindowStart(),
   guideChannelLimit: 40,
   selectedEpgProg: null as EpgProgram | null,
@@ -401,6 +410,50 @@ function updateSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K
   if (key === 'theme') {
     applyTheme(value as AppTheme);
   }
+  if (key === 'debugLogs') {
+    setDiagCaptureDebug(Boolean(value));
+  }
+}
+
+function buildDiagnosticReportText(): string {
+  const info = state.tizenInfo;
+  const videoEl = document.getElementById('player-video') as HTMLVideoElement | null;
+  const meta: Record<string, string | number | boolean> = {
+    AppVersion: 'v0.9.0',
+    Environment: info?.isTizen ? 'Samsung Tizen TV' : 'Web Preview',
+    Model: info?.model || 'Unknown',
+    TizenVersion: info?.platformVersion || 'Unknown',
+    WebApis_AVPlay: `${info?.hasWebApis ? 'yes' : 'no'} / ${info?.hasAvPlay ? 'yes' : 'no'}`,
+    WidevineEME: info?.hasWidevineSupport ? 'yes' : 'no',
+    Viewport: `${window.innerWidth}x${window.innerHeight} (dpr=${window.devicePixelRatio || 1})`,
+    Mode: state.demoMode ? 'Demo' : state.signedIn ? 'SignedIn' : 'SignedOut',
+    ActiveTab: state.tab,
+    Theme_TextScale: `${state.settings.theme} / ${state.settings.textScale}`,
+    Languages: state.settings.languages.join(', ') || 'All',
+    Quality_Aspect: `${state.settings.quality} / ${state.settings.aspectMode}`,
+    ApiVersionCode: state.settings.customApiVersion,
+    ChannelsTotal: `${state.channels.length} (base=${state.baseChannels.length}, iptvSources=${state.iptvSources.length}, hidden=${state.hiddenIds.length}, favs=${state.favorites.length}, deadIptv=${state.deadIptvUrls.length})`,
+    PlayerOpen: state.playerOpen,
+    PlayerChannel: state.playerChannel
+      ? `#${state.playerChannel.number} ${state.playerChannel.name} [${state.playerChannel.sourceType || 'jiotv'}]`
+      : 'none',
+    PlayerStatus: `${state.playerStatus} (${state.playerEngineLabel})`,
+    PlayerMessage: state.playerMessage || 'none',
+    VideoState: videoEl
+      ? `ready=${videoEl.readyState} network=${videoEl.networkState} paused=${videoEl.paused} time=${videoEl.currentTime.toFixed(1)}s res=${videoEl.videoWidth}x${videoEl.videoHeight} err=${videoEl.error?.code ?? 'none'}`
+      : 'none',
+    UserAgent: info?.userAgent || navigator.userAgent,
+  };
+  return formatDiagReport(meta);
+}
+
+function captureBugSnapshot(note: string): void {
+  const ch = state.playerChannel
+    ? `#${state.playerChannel.number} ${state.playerChannel.name} (${state.playerStatus} / ${state.playerEngineLabel})`
+    : `tab=${state.tab}`;
+  logDiag('warn', 'BUG_MARK', `${note} | ${ch}${state.playerMessage ? ` | msg=${state.playerMessage}` : ''}`);
+  flushDiagLogsNow();
+  showToast('Bug snapshot saved to Diagnostics logs', 2200);
 }
 
 function scheduleSleepTimer(minutes: number): void {
@@ -825,6 +878,9 @@ function buildShellIfNeeded(): void {
       const prev = state.playerStatus;
       state.playerStatus = status;
       state.playerMessage = detail || '';
+      if (prev !== status) {
+        logDiagDebug('PLAYER', `status ${prev} -> ${status}${detail ? ` (${detail})` : ''}`);
+      }
       updatePlayerStatusCard();
       if (!state.playerOpen) return;
       if (status === 'playing') {
@@ -1397,7 +1453,19 @@ function renderSettingsTab(): string {
   }
   const availLangs = Array.from(langSet).sort();
   const langList = availLangs.length > 0 ? availLangs : Object.values(LANGUAGE_NAMES).slice(0, 10);
-  const logs = getDiagLogs().slice(0, 20);
+  const allLogs = getDiagLogs();
+  const errorCount = allLogs.filter((l) => l.level === 'error').length;
+  const filteredLogs = allLogs.filter((l) => {
+    if (state.diagFilter === 'errors') return l.level === 'error' || l.level === 'warn';
+    if (state.diagFilter === 'player') {
+      return ['PLAYER', 'HLS', 'HLS_WARN', 'SHAKA', 'VIDEO', 'WATCHDOG', 'RECOVER', 'TOKEN', 'AUDIO', 'PLAYBACK'].includes(l.tag);
+    }
+    if (state.diagFilter === 'network') {
+      return ['XHR', 'IPTV', 'PRELOAD', 'API', 'AUTH', 'BACKUP'].includes(l.tag);
+    }
+    return true;
+  });
+  const logs = filteredLogs.slice(0, 60);
   const info = state.tizenInfo;
 
   const mq = state.manageQuery.trim().toLowerCase();
@@ -1426,7 +1494,7 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.8.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.9.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -1744,13 +1812,23 @@ function renderSettingsTab(): string {
         </section>
 
         <section class="settings-card" style="grid-column: 1 / -1">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem">
-            <h3 style="margin:0">Samsung Tizen TV Diagnostics</h3>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+            <h3 style="margin:0">Samsung Tizen TV Diagnostics <span class="row-count">(${allLogs.length} logs · ${errorCount} errors)</span></h3>
             <div class="pill-group">
+              <button id="btn-toggle-debug-logs" class="opt-pill ${state.settings.debugLogs ? 'is-selected' : ''}" data-focusable="true">
+                ${state.settings.debugLogs ? '✓ Capture Logs: ON' : 'Capture Logs: OFF'}
+              </button>
+              <button id="btn-mark-bug" class="btn-secondary" data-focusable="true">Mark Bug</button>
+              <button id="btn-copy-logs" class="btn-primary" data-focusable="true">Copy Logs</button>
+              <button id="btn-export-logs" class="btn-secondary" data-focusable="true">Export .TXT</button>
+              <button id="btn-toggle-log-report" class="opt-pill ${state.diagShowReport ? 'is-selected' : ''}" data-focusable="true">
+                ${state.diagShowReport ? 'Hide Report' : 'Show Report'}
+              </button>
               <button id="btn-reprobe-tv" class="opt-pill" data-focusable="true">Re-check TV</button>
               <button id="btn-clear-logs" class="opt-pill" data-focusable="true">Clear Logs</button>
             </div>
           </div>
+          <div class="setting-hint">Tokens & phone numbers are automatically masked before saving/exporting. Tip: press the <strong>Blue</strong> button on your Samsung remote anytime to mark a bug while watching.</div>
           <dl class="diag-kv">
             <dt>Environment</dt><dd>${info?.isTizen ? 'Samsung Tizen TV Runtime' : 'Desktop / Web Preview'}</dd>
             <dt>Model / Platform</dt><dd>${escapeHtml(info?.model || '—')} · Tizen ${escapeHtml(info?.platformVersion || '—')}</dd>
@@ -1758,16 +1836,37 @@ function renderSettingsTab(): string {
             <dt>Widevine EME</dt><dd>${info?.hasWidevineSupport ? 'Supported (com.widevine.alpha)' : 'Not available on this origin'}</dd>
             <dt>User-Agent</dt><dd>${escapeHtml(info?.userAgent || navigator.userAgent)}</dd>
           </dl>
+          ${
+            state.diagShowReport
+              ? `<textarea id="input-diag-report" class="backup-textarea" readonly data-tv-input="true" data-focusable="true"
+                  placeholder="Diagnostic report appears here — press OK to select/copy.">${escapeHtml(state.diagReportText || buildDiagnosticReportText())}</textarea>`
+              : ''
+          }
+          <div class="pill-group">
+            ${(
+              [
+                { id: 'all', label: `All (${allLogs.length})` },
+                { id: 'errors', label: `Errors & Warns (${allLogs.filter((l) => l.level !== 'info').length})` },
+                { id: 'player', label: 'Player' },
+                { id: 'network', label: 'Network & IPTV' },
+              ] as const
+            )
+              .map(
+                (f) => `<button class="opt-pill ${state.diagFilter === f.id ? 'is-selected' : ''}"
+                data-diag-filter="${f.id}" data-focusable="true">${f.label}</button>`,
+              )
+              .join('')}
+          </div>
           <div class="diag-log-box">
             ${
               logs.length === 0
-                ? '<span class="log-info">No diagnostic events recorded yet. Play a channel to inspect XHR / HLS / Shaka status.</span>'
+                ? '<span class="log-info">No matching diagnostic events yet. Turn on Capture Logs, reproduce the bug, then Copy Logs or Export .TXT.</span>'
                 : logs
                     .map(
                       (l) =>
                         `<div class="log-${l.level}">[${new Date(l.ts).toLocaleTimeString('en-IN', {
                           hour12: false,
-                        })}] [${escapeHtml(l.tag)}] ${escapeHtml(l.message)}</div>`,
+                        })}] [${l.level.toUpperCase()}] [${escapeHtml(l.tag)}] ${escapeHtml(l.message)}</div>`,
                     )
                     .join('')
             }
@@ -2419,14 +2518,94 @@ function wireShellEvents(): void {
     await restoreFromBackupRaw(raw);
   });
 
+  document.getElementById('btn-toggle-debug-logs')?.addEventListener('click', () => {
+    const next = !state.settings.debugLogs;
+    updateSetting('debugLogs', next);
+    logDiag('info', 'DIAG', `Verbose log capture turned ${next ? 'ON' : 'OFF'}`);
+    showToast(next ? 'Capturing detailed logs (errors always logged)' : 'Verbose logs off (errors still logged)');
+    renderApp(false);
+  });
+
+  document.getElementById('btn-mark-bug')?.addEventListener('click', () => {
+    captureBugSnapshot('Manual snapshot from Settings');
+    if (state.diagShowReport) {
+      state.diagReportText = buildDiagnosticReportText();
+    }
+    renderApp(false);
+  });
+
+  document.getElementById('btn-copy-logs')?.addEventListener('click', async () => {
+    flushDiagLogsNow();
+    const report = buildDiagnosticReportText();
+    state.diagReportText = report;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report);
+        copied = true;
+      }
+    } catch {
+      // Fallback below.
+    }
+    if (!copied) {
+      state.diagShowReport = true;
+      renderApp(false);
+      const ta = document.getElementById('input-diag-report') as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.removeAttribute('readonly');
+        ta.select();
+        try {
+          copied = document.execCommand('copy');
+        } catch {
+          copied = false;
+        }
+        ta.setAttribute('readonly', 'true');
+      }
+    } else {
+      renderApp(false);
+    }
+    showToast(copied ? 'Diagnostic logs copied to clipboard' : 'Report shown below — copy manually');
+  });
+
+  document.getElementById('btn-export-logs')?.addEventListener('click', () => {
+    flushDiagLogsNow();
+    const report = buildDiagnosticReportText();
+    state.diagReportText = report;
+    try {
+      const filename = downloadDiagLogFile(report);
+      showToast(`Saved ${filename}`);
+    } catch {
+      state.diagShowReport = true;
+      showToast('Report shown below — copy manually');
+    }
+    renderApp(false);
+  });
+
+  document.getElementById('btn-toggle-log-report')?.addEventListener('click', () => {
+    state.diagShowReport = !state.diagShowReport;
+    if (state.diagShowReport) {
+      state.diagReportText = buildDiagnosticReportText();
+    }
+    renderApp(false);
+  });
+
+  shell.querySelectorAll<HTMLElement>('[data-diag-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.diagFilter = (btn.dataset.diagFilter as typeof state.diagFilter) || 'all';
+      renderApp(false);
+    });
+  });
+
   document.getElementById('btn-reprobe-tv')?.addEventListener('click', async () => {
     state.tizenInfo = await getTizenDiagnostics();
+    if (state.diagShowReport) state.diagReportText = buildDiagnosticReportText();
     renderApp(false);
     showToast('Updated TV diagnostics');
   });
 
   document.getElementById('btn-clear-logs')?.addEventListener('click', () => {
     clearDiagLogs();
+    state.diagReportText = '';
     showToast('Cleared diagnostic logs');
     renderApp(false);
   });
@@ -3304,6 +3483,13 @@ function bindGlobalKeys(): void {
 
     if (action === 'unknown') return;
 
+    // Quick bug-report snapshot via Samsung remote Blue key (never interrupts watching).
+    if (action === 'blue') {
+      e.preventDefault();
+      captureBugSnapshot('Remote Blue key snapshot');
+      return;
+    }
+
     // Player controls when fullscreen video is open.
     if (state.playerOpen) {
       if (state.playerLeftDrawerOpen) {
@@ -3639,6 +3825,8 @@ function bindGlobalKeys(): void {
 }
 
 async function init(): Promise<void> {
+  installGlobalErrorCapture();
+  setDiagCaptureDebug(state.settings.debugLogs);
   applyTextScale(state.settings.textScale);
   applyTheme(state.settings.theme);
   loadWebApisIfTizen();

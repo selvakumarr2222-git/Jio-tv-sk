@@ -213,25 +213,120 @@ export function saveDeadIptvUrls(urls: string[]): void {
 
 const memLogs: DiagnosticLogEntry[] = readJson<DiagnosticLogEntry[]>(KEYS.logs, []);
 let logsFlushTimer: number | null = null;
+let globalCaptureInstalled = false;
+let diagCaptureDebug = false;
+const MAX_DIAG_LOGS = 400;
+
+export function setDiagCaptureDebug(enabled: boolean): void {
+  diagCaptureDebug = enabled;
+}
+
+export function isDiagCaptureDebug(): boolean {
+  return diagCaptureDebug;
+}
+
+/** Mask auth tokens, Akamai signatures, cookies, and mobile numbers so logs are safe to share. */
+export function redactSecrets(input: string): string {
+  return String(input || '')
+    .replace(/([?&;]__hdnea__=)[^&;\s"')]+/gi, '$1[REDACTED]')
+    .replace(/([?&;/]hdnea=)[^&;\s/"')]+/gi, '$1[REDACTED]')
+    .replace(/("?(?:accessToken|refreshToken|ssoToken|ssotoken|authtoken|authToken|cookie|authorization|jct|pxe)"?\s*[:=]\s*"?)[^"&,\s}]+/gi, '$1[REDACTED]')
+    .replace(/\b(?:\+?91[-\s]?)?[6-9]\d{9}\b/g, '[PHONE]');
+}
 
 function scheduleLogsFlush(): void {
   if (logsFlushTimer !== null) return;
   logsFlushTimer = window.setTimeout(() => {
     logsFlushTimer = null;
     writeJson(KEYS.logs, memLogs);
-  }, 1500);
+  }, 1000);
+}
+
+export function flushDiagLogsNow(): void {
+  if (logsFlushTimer !== null) {
+    window.clearTimeout(logsFlushTimer);
+    logsFlushTimer = null;
+  }
+  writeJson(KEYS.logs, memLogs);
 }
 
 export function logDiag(level: DiagnosticLogEntry['level'], tag: string, message: string): void {
-  const entry: DiagnosticLogEntry = { ts: Date.now(), level, tag, message };
+  const safeMsg = redactSecrets(message);
+  const entry: DiagnosticLogEntry = { ts: Date.now(), level, tag, message: safeMsg };
   memLogs.unshift(entry);
-  if (memLogs.length > 80) memLogs.length = 80;
+  if (memLogs.length > MAX_DIAG_LOGS) memLogs.length = MAX_DIAG_LOGS;
   scheduleLogsFlush();
   if (level === 'error') {
-    console.error(`[${tag}] ${message}`);
+    origConsoleError(`[${tag}] ${safeMsg}`);
   } else if (level === 'warn') {
-    console.warn(`[${tag}] ${message}`);
+    origConsoleWarn(`[${tag}] ${safeMsg}`);
   }
+}
+
+export function logDiagDebug(tag: string, message: string): void {
+  if (!diagCaptureDebug) return;
+  logDiag('info', tag, message);
+}
+
+const origConsoleError = console.error.bind(console);
+const origConsoleWarn = console.warn.bind(console);
+
+function stringifyConsoleArgs(args: unknown[]): string {
+  return args
+    .map((a) => {
+      if (a instanceof Error) return `${a.name}: ${a.message}`;
+      if (typeof a === 'object' && a !== null) {
+        try {
+          return JSON.stringify(a);
+        } catch {
+          return String(a);
+        }
+      }
+      return String(a);
+    })
+    .join(' ')
+    .slice(0, 600);
+}
+
+/** Captures uncaught JS errors, rejected Promises, and third-party hls.js/shaka console warnings/errors. */
+export function installGlobalErrorCapture(): void {
+  if (globalCaptureInstalled || typeof window === 'undefined') return;
+  globalCaptureInstalled = true;
+
+  window.addEventListener('error', (ev) => {
+    const loc = ev.filename ? ` (${ev.filename.split('/').pop()}:${ev.lineno}:${ev.colno})` : '';
+    const msg = ev.message || (ev.error instanceof Error ? ev.error.message : 'Uncaught error');
+    logDiag('error', 'RUNTIME', `${msg}${loc}`);
+  });
+
+  window.addEventListener('unhandledrejection', (ev) => {
+    const reason = ev.reason;
+    const msg =
+      reason instanceof Error
+        ? `${reason.name}: ${reason.message}`
+        : typeof reason === 'string'
+          ? reason
+          : stringifyConsoleArgs([reason]);
+    logDiag('error', 'PROMISE', msg);
+  });
+
+  window.addEventListener('pagehide', flushDiagLogsNow);
+
+  console.error = (...args: unknown[]) => {
+    origConsoleError(...args);
+    const text = stringifyConsoleArgs(args);
+    if (!/^\[[A-Z0-9_]+\]\s/.test(text)) {
+      logDiag('error', 'CONSOLE', text);
+    }
+  };
+
+  console.warn = (...args: unknown[]) => {
+    origConsoleWarn(...args);
+    const text = stringifyConsoleArgs(args);
+    if (!/^\[[A-Z0-9_]+\]\s/.test(text)) {
+      logDiag('warn', 'CONSOLE', text);
+    }
+  };
 }
 
 export function getDiagLogs(): DiagnosticLogEntry[] {
@@ -245,4 +340,45 @@ export function clearDiagLogs(): void {
     logsFlushTimer = null;
   }
   localStorage.removeItem(KEYS.logs);
+}
+
+export function formatDiagReport(meta: Record<string, string | number | boolean>): string {
+  const lines: string[] = [
+    '=== JTV Live (Samsung Tizen) Diagnostic Log Report ===',
+    `Generated: ${new Date().toISOString()}`,
+    `Verbose Capture: ${diagCaptureDebug ? 'ON' : 'OFF (errors/warnings still recorded)'}`,
+    '',
+    '--- Device & App Snapshot ---',
+  ];
+  for (const [k, v] of Object.entries(meta)) {
+    lines.push(`${k}: ${redactSecrets(String(v))}`);
+  }
+  lines.push('');
+  lines.push(`--- Log Entries (${memLogs.length}, oldest -> newest) ---`);
+  const chrono = [...memLogs].reverse();
+  if (chrono.length === 0) {
+    lines.push('(no entries recorded yet)');
+  } else {
+    for (const entry of chrono) {
+      const d = new Date(entry.ts);
+      const ts = d.toISOString().slice(11, 23);
+      lines.push(`[${ts}] [${entry.level.toUpperCase()}] [${entry.tag}] ${entry.message}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function downloadDiagLogFile(reportText: string): string {
+  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+  const filename = `jtv-logs-${stamp}.txt`;
+  const blob = new Blob([reportText], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
 }
