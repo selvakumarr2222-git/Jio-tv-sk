@@ -1658,7 +1658,7 @@ fun PlayerScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 DrawerOptionRow(
-                    label = "TV Compatibility Video Mode (fixes Aspect Ratio on older TVs)",
+                    label = "TV Compatibility Video Mode (TextureView — may reduce DRM HD)",
                     selected = preferences.useCompatibilityVideoView,
                     onClick = {
                         onToggleCompatibilityVideoView(!preferences.useCompatibilityVideoView)
@@ -2058,17 +2058,10 @@ private fun applyPlayerAspectRatio(
         return
     }
 
-    // SurfaceView path (DRM L1 & 4K UHD): keep contentFrame bounded to MATCH_PARENT so Amlogic/low-end
-    // hw-composers never get off-screen overscan SurfaceView sizes or double-scaling blur on SD/low-quality streams.
+    // SurfaceView path (DRM L1 & 4K UHD): keep contentFrame bounded to MATCH_PARENT and NEVER
+    // mutate exoPlayer.videoScalingMode dynamically mid-stream — calling MediaCodec.setVideoScalingMode()
+    // live on low-end Amlogic TVs disconnects/reconnects the surface and forces decoder/quality drops!
     view.resizeMode = resizeMode
-    val desiredScalingMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
-        C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
-    } else {
-        C.VIDEO_SCALING_MODE_SCALE_TO_FIT
-    }
-    if (exoPlayer.videoScalingMode != desiredScalingMode) {
-        runCatching { exoPlayer.videoScalingMode = desiredScalingMode }
-    }
     if (contentFrame != null) {
         contentFrame.setResizeMode(resizeMode)
         if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FILL) {

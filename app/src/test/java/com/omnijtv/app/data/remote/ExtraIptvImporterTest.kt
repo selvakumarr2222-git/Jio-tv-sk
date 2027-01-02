@@ -57,4 +57,11 @@ class ExtraIptvImporterTest {
         assertEquals(AppLanguage.TAMIL, tamilScriptStream.language)
         assertEquals("application/dash+xml", tamilScriptStream.mimeType)
     }
+
+    @Test
+    fun `prioritizes Tamil and default language addon genre options`() {
+        val options = listOf("Hindi", "Sports", "South Tamil", "Telugu", "Tamil", "English", "tam")
+        val picked = ExtraIptvImporter.prioritizeGenreOptions(options, AppLanguage.TELUGU)
+        assertEquals(listOf("South Tamil", "Tamil", "Telugu", "tam"), picked)
+    }
 }

@@ -41,8 +41,11 @@ data class ExtraImportResult(
  */
 object ExtraIptvImporter {
 
-    private const val MAX_ADDON_CHANNELS = 400
-    private const val MAX_ADDON_CATALOGS = 12
+    private const val MAX_ADDON_CHANNELS = 1_000
+    private const val MAX_ADDON_CATALOGS = 20
+    private const val MAX_PAGES_PER_CATALOG = 8
+    private const val MIN_PAGE_FOR_PAGINATION = 50
+    private val supportedAddonTypes = setOf("tv", "channel", "channels", "live", "iptv", "other")
 
     fun normalizeLink(rawUrl: String): String {
         val trimmed = rawUrl.trim()
@@ -289,35 +292,51 @@ object ExtraIptvImporter {
         }
         val manifestName = manifest.optString("name").trim()
         val catalogs = manifest.optJSONArray("catalogs") ?: return ApiResult.Error("Addon manifest has no catalogs.")
-        data class AddonCatalog(val type: String, val id: String, val name: String)
+        data class AddonCatalog(
+            val type: String,
+            val id: String,
+            val name: String,
+            val hasSkip: Boolean,
+            val genreOptions: List<String>
+        )
+        val allValidCatalogs = mutableListOf<AddonCatalog>()
         val tvCatalogs = mutableListOf<AddonCatalog>()
         for (i in 0 until catalogs.length()) {
             val cat = catalogs.optJSONObject(i) ?: continue
             val type = cat.optString("type").trim()
             val id = cat.optString("id").trim()
             val catName = cat.optString("name").trim()
-            if (type.isNotEmpty() && id.isNotEmpty()) {
-                if (type.equals("tv", true) || type.equals("channel", true) || type.equals("live", true)) {
-                    tvCatalogs.add(AddonCatalog(type, id, catName))
+            if (type.isEmpty() || id.isEmpty()) continue
+            var hasSkip = false
+            val genreOptions = mutableListOf<String>()
+            val extraArr = cat.optJSONArray("extra")
+            if (extraArr != null) {
+                for (j in 0 until extraArr.length()) {
+                    val ex = extraArr.optJSONObject(j) ?: continue
+                    val exName = ex.optString("name").trim().lowercase()
+                    if (exName == "skip") hasSkip = true
+                    if (exName == "genre") {
+                        genreOptions += jsonArrayToList(ex.optJSONArray("options"))
+                    }
                 }
             }
+            val parsedCat = AddonCatalog(type, id, catName, hasSkip, genreOptions.distinct())
+            allValidCatalogs.add(parsedCat)
+            if (type.lowercase() in supportedAddonTypes) {
+                tvCatalogs.add(parsedCat)
+            }
         }
-        if (tvCatalogs.isEmpty() && catalogs.length() > 0) {
-            val first = catalogs.optJSONObject(0)
-            val t = first?.optString("type").orEmpty()
-            val id = first?.optString("id").orEmpty()
-            val catName = first?.optString("name").orEmpty()
-            if (t.isNotEmpty() && id.isNotEmpty()) tvCatalogs.add(AddonCatalog(t, id, catName))
-        }
-        if (tvCatalogs.isEmpty()) {
+        val selectedCatalogs = tvCatalogs.ifEmpty { allValidCatalogs }
+        if (selectedCatalogs.isEmpty()) {
             return ApiResult.Error("Addon contains no Live TV / channel catalogs.")
         }
 
         // Prioritize catalogs mentioning Tamil or the user's default language so they are never truncated
-        val prioritizedCatalogs = tvCatalogs.sortedByDescending { cat ->
-            val label = "${cat.name} ${cat.id}".lowercase()
+        val prioritizedCatalogs = selectedCatalogs.sortedByDescending { cat ->
+            val label = "${cat.name} ${cat.id} ${cat.genreOptions.joinToString(" ")}".lowercase()
             when {
-                label.contains("tamil") || Regex("""\bta(m)?\b""").containsMatchIn(label) -> 3
+                cat.name.lowercase().contains("tamil") || cat.id.lowercase().contains("tamil") -> 4
+                cat.genreOptions.any { it.contains("tamil", true) } -> 3
                 label.contains(defaultLanguage.displayName.lowercase()) -> 2
                 else -> 0
             }
@@ -326,32 +345,76 @@ object ExtraIptvImporter {
         data class AddonMeta(val type: String, val metaId: String, val obj: JSONObject, val catalogLabel: String)
         val metas = mutableListOf<AddonMeta>()
         val seenMetaIds = mutableSetOf<String>()
-        for (cat in prioritizedCatalogs.take(MAX_ADDON_CATALOGS)) {
-            if (metas.size >= MAX_ADDON_CHANNELS) break
-            val catUrl = "$baseUrl/catalog/${encodePath(cat.type)}/${encodePath(cat.id)}.json"
-            val catResp = JioTvGoClient.fetchUrlText(catUrl)
-            if (catResp is ApiResult.Success) {
+
+        suspend fun fetchCatalogPages(cat: AddonCatalog, genreOption: String?, labelOverride: String) {
+            var skip = 0
+            var pagesFetched = 0
+            while (pagesFetched < MAX_PAGES_PER_CATALOG && metas.size < MAX_ADDON_CHANNELS) {
+                val extraParts = mutableListOf<String>()
+                if (!genreOption.isNullOrBlank()) extraParts += "genre=${encodePath(genreOption)}"
+                if (skip > 0) extraParts += "skip=$skip"
+                val catUrl = if (extraParts.isEmpty()) {
+                    "$baseUrl/catalog/${encodePath(cat.type)}/${encodePath(cat.id)}.json"
+                } else {
+                    "$baseUrl/catalog/${encodePath(cat.type)}/${encodePath(cat.id)}/${extraParts.joinToString("&")}.json"
+                }
+                val catResp = JioTvGoClient.fetchUrlText(catUrl)
+                if (catResp !is ApiResult.Success) break
                 val arr = runCatching { JSONObject(catResp.data.trimStart('\uFEFF')).optJSONArray("metas") }.getOrNull()
-                if (arr != null) {
-                    val catLabel = listOf(cat.name, cat.id).filter { it.isNotBlank() }.joinToString(" ")
-                    for (i in 0 until arr.length()) {
-                        if (metas.size >= MAX_ADDON_CHANNELS) break
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val metaId = obj.optString("id").trim()
-                        if (metaId.isNotEmpty() && seenMetaIds.add(metaId)) {
-                            metas.add(AddonMeta(cat.type, metaId, obj, catLabel))
-                        }
+                    ?: break
+                if (arr.length() == 0) break
+
+                var addedThisPage = 0
+                for (i in 0 until arr.length()) {
+                    if (metas.size >= MAX_ADDON_CHANNELS) break
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val metaId = obj.optString("id").trim()
+                    if (metaId.isNotEmpty() && seenMetaIds.add(metaId)) {
+                        metas.add(AddonMeta(cat.type, metaId, obj, labelOverride))
+                        addedThisPage++
                     }
                 }
+                pagesFetched++
+                val shouldPaginate = (cat.hasSkip || arr.length() >= MIN_PAGE_FOR_PAGINATION) && addedThisPage > 0
+                if (!shouldPaginate) break
+                skip += arr.length()
+            }
+        }
+
+        val genreQueriesUsed = mutableListOf<String>()
+        for (cat in prioritizedCatalogs.take(MAX_ADDON_CATALOGS)) {
+            if (metas.size >= MAX_ADDON_CHANNELS) break
+            val baseLabel = listOf(cat.name, cat.id).filter { it.isNotBlank() }.joinToString(" ")
+            val matchingGenres = prioritizeGenreOptions(cat.genreOptions, defaultLanguage)
+            if (matchingGenres.isNotEmpty()) {
+                for (g in matchingGenres) {
+                    if (metas.size >= MAX_ADDON_CHANNELS) break
+                    genreQueriesUsed += g
+                    fetchCatalogPages(cat, g, listOf(g, baseLabel).filter { it.isNotBlank() }.joinToString(" "))
+                }
+            }
+            if (metas.size < MAX_ADDON_CHANNELS) {
+                fetchCatalogPages(cat, null, baseLabel)
             }
         }
         if (metas.isEmpty()) {
             return ApiResult.Error("Addon catalog returned no Live TV channels.")
         }
 
-        val semaphore = Semaphore(4)
+        // Resolve Tamil / default-language metas FIRST so huge addons never drop them on timeout/cap
+        val prioritizedMetas = metas.sortedByDescending { meta ->
+            val obj = meta.obj
+            val hint = "${meta.catalogLabel} ${obj.optString("name")} ${extractLanguageHint(obj)} ${jsonArrayToList(obj.optJSONArray("genres")).joinToString(" ")}".lowercase()
+            when {
+                hint.contains("tamil") || Regex("""\bta(m)?\b""").containsMatchIn(hint) -> 3
+                hint.contains(defaultLanguage.displayName.lowercase()) -> 2
+                else -> 0
+            }
+        }
+
+        val semaphore = Semaphore(6)
         val resolvedRaw = coroutineScope {
-            metas.map { meta ->
+            prioritizedMetas.map { meta ->
                 async {
                     try {
                         val metaObj = meta.obj
@@ -446,7 +509,34 @@ object ExtraIptvImporter {
             usedNumbers.add(nextNum)
             ch.copy(id = id, channelNumber = nextNum++, isFavorite = id in existingFavorites)
         }
+        val tamilCount = numbered.count { it.language == AppLanguage.TAMIL }
+        com.omnijtv.app.core.util.OmniDiagnosticsLogger.log(
+            "ADDON",
+            "Loaded \"$manifestName\": catalogs=${selectedCatalogs.size}, genres=${genreQueriesUsed.take(6)}, metas=${metas.size}, playable=${numbered.size}, tamil=$tamilCount"
+        )
         return ApiResult.Success(ExtraImportResult(ExtraSourceKind.LIVE_TV_ADDON, numbered, manifestUrl))
+    }
+
+    /**
+     * Picks genre options matching Tamil or the user's preferred language FIRST so huge multi-language
+     * Stremio Live TV addons (like CNCVerse) fetch 100% of Tamil channels before any cap or pagination.
+     */
+    internal fun prioritizeGenreOptions(
+        options: List<String>,
+        defaultLanguage: AppLanguage
+    ): List<String> {
+        val defLower = defaultLanguage.displayName.lowercase()
+        return options
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .filter { opt ->
+                val l = opt.lowercase()
+                l.contains("tamil") ||
+                    Regex("""\bta(m)?\b""").containsMatchIn(l) ||
+                    (defLower.isNotBlank() && l.contains(defLower))
+            }
+            .distinctBy { it.lowercase() }
+            .sortedByDescending { it.contains("tamil", ignoreCase = true) }
     }
 
     internal fun pickStreamUrlFromAddonJson(rawJson: String): String {
