@@ -178,7 +178,15 @@ export class DualStreamPlayer {
     this.avplay = new AvPlayAdapter(
       (status, detail) => {
         if (this.activeKind !== 'avplay') return;
-        if (status === 'playing') setScreenSaverEnabled(false);
+        if (status === 'playing') {
+          setScreenSaverEnabled(false);
+          const avTracks = this.avplay.getAudioTracks();
+          if (avTracks.length > 0) {
+            this.maybeApplyPreferredAudio(avTracks);
+            if (!this.activeAudioId) this.activeAudioId = avTracks[0].id;
+            this.cb.onTracks?.([{ id: 'auto', label: 'Auto', height: 0, bandwidth: 0 }], avTracks);
+          }
+        }
         this.cb.onStatus(status, detail);
       },
       (detail) => {
@@ -432,16 +440,16 @@ export class DualStreamPlayer {
       lowLatencyMode: false,
       startFragPrefetch: true,
       liveDurationInfinity: true,
-      liveSyncDurationCount: isPartner ? 7 : 5,
-      liveMaxLatencyDurationCount: isPartner ? 16 : 14,
-      maxBufferLength: isPartner ? 30 : 28,
-      maxMaxBufferLength: 60,
-      backBufferLength: 18,
+      liveSyncDurationCount: isExternal ? 8 : isPartner ? 7 : 6,
+      liveMaxLatencyDurationCount: isExternal ? 20 : isPartner ? 18 : 16,
+      maxBufferLength: isExternal ? 40 : isPartner ? 34 : 32,
+      maxMaxBufferLength: 75,
+      backBufferLength: 20,
       highBufferWatchdogPeriod: 2,
-      maxBufferHole: 0.6,
-      nudgeOffset: 0.2,
-      nudgeMaxRetry: 10,
-      fragLoadingMaxRetry: isExternal ? 3 : 6,
+      maxBufferHole: 0.8,
+      nudgeOffset: 0.25,
+      nudgeMaxRetry: 12,
+      fragLoadingMaxRetry: isExternal ? 5 : 6,
       fragLoadingRetryDelay: 500,
       fragLoadingTimeOut: isPartner ? 8000 : 12000,
       levelLoadingMaxRetry: isExternal ? 3 : 6,
@@ -674,8 +682,8 @@ export class DualStreamPlayer {
         drmConfig.servers = { 'com.widevine.alpha': source.licenseUrl };
         drmConfig.advanced = {
           'com.widevine.alpha': {
-            videoRobustness: robustness.video,
-            audioRobustness: robustness.audio,
+            videoRobustness: [robustness.video],
+            audioRobustness: [robustness.audio],
           },
         };
       } else if (isWarmReuse) {
@@ -700,9 +708,9 @@ export class DualStreamPlayer {
           clearBufferSwitch: false,
         },
         streaming: {
-          bufferingGoal: isPartner ? 30 : 24,
-          rebufferingGoal: 2.5,
-          bufferBehind: 16,
+          bufferingGoal: isPartner ? 34 : 30,
+          rebufferingGoal: 3.0,
+          bufferBehind: 20,
           ignoreTextStreamFailures: true,
           disableTextPrefetch: true,
           segmentPrefetchLimit: 2,
@@ -942,6 +950,12 @@ export class DualStreamPlayer {
 
   public selectAudioTrack(id: string): void {
     try {
+      if (this.activeKind === 'avplay') {
+        if (this.avplay.selectAudioTrack(id)) {
+          this.activeAudioId = id;
+        }
+        return;
+      }
       if (this.activeKind === 'hls' && this.hls) {
         const idx = Number(id);
         if (Number.isFinite(idx)) {

@@ -11,6 +11,8 @@ interface SamsungAvPlay {
   setDisplayMethod?: (mode: string) => void;
   setStreamingProperty?: (property: string, value: string) => void;
   setBufferingParam?: (option: string, unit: string, value: number) => void;
+  getTotalTrackInfo?: () => Array<{ type?: string; index?: number; extra_info?: string | Record<string, unknown> }>;
+  setSelectTrack?: (type: string, index: number) => void;
   setListener: (listener: {
     onbufferingstart?: () => void;
     onbufferingprogress?: (percent: number) => void;
@@ -145,8 +147,8 @@ export class AvPlayAdapter {
         // Optional on some firmware.
       }
       try {
-        av.setBufferingParam?.('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 3);
-        av.setBufferingParam?.('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
+        av.setBufferingParam?.('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
+        av.setBufferingParam?.('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 6);
       } catch {
         // Ignore if unsupported.
       }
@@ -283,6 +285,49 @@ export class AvPlayAdapter {
         this.paused = true;
         this.onStatus('paused');
       }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public getAudioTracks(): Array<{ id: string; label: string; language: string }> {
+    const av = getAvPlay();
+    if (!av || !this.active || typeof av.getTotalTrackInfo !== 'function') return [];
+    try {
+      const raw = av.getTotalTrackInfo() || [];
+      return raw
+        .filter((t) => t.type === 'AUDIO' && typeof t.index === 'number')
+        .map((t, pos) => {
+          let lang = '';
+          if (typeof t.extra_info === 'string') {
+            try {
+              const parsed = JSON.parse(t.extra_info) as { language?: string };
+              lang = parsed.language || '';
+            } catch {
+              lang = '';
+            }
+          } else if (t.extra_info && typeof t.extra_info === 'object') {
+            lang = String((t.extra_info as { language?: unknown }).language || '');
+          }
+          return {
+            id: String(t.index),
+            label: lang ? lang.toUpperCase() : `Audio ${pos + 1}`,
+            language: lang,
+          };
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  public selectAudioTrack(indexId: string): boolean {
+    const av = getAvPlay();
+    const idx = Number(indexId);
+    if (!av || !this.active || !Number.isFinite(idx) || typeof av.setSelectTrack !== 'function') return false;
+    try {
+      av.setSelectTrack('AUDIO', idx);
+      logDiag('info', 'AVPLAY', `Switched audio track to index ${idx}`);
       return true;
     } catch {
       return false;

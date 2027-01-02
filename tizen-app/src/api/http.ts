@@ -31,7 +31,8 @@ const FORBIDDEN_HEADERS = new Set([
 function safeLogUrl(raw: string): string {
   try {
     const u = new URL(raw);
-    return `${u.protocol}//${u.host}${u.pathname}`;
+    const p = u.pathname.length > 120 ? `${u.pathname.slice(0, 96)}…(${u.pathname.length}c)` : u.pathname;
+    return `${u.protocol}//${u.host}${p}`;
   } catch {
     return raw.split('?')[0].slice(0, 140);
   }

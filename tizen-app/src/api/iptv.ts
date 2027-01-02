@@ -1,4 +1,5 @@
 import { xhrRequest } from './http';
+import { inferAudioLanguages } from './constants';
 import { logDiag } from '../platform/storage';
 import type { Channel, IptvSource, StreamSource } from './types';
 
@@ -7,6 +8,9 @@ const TAMIL_CHANNEL_PATTERN =
   /\b(tamil|tamizh|tam|sun\s*tv|sun\s*music|sun\s*news|sun\s*life|ktv|adithya|chutti|vijay\s*(tv|super|takkar|music)|star\s*vijay|zee\s*tamil|zee\s*thirai|colors\s*tamil|kalaignar|isai\s*aruvi|sirippoli|seithigal|murasu|chithiram|jaya\s*(tv|max|plus|movies)|polimer|thanthi|puthiya\s*thalaimurai|puthuyugam|raj\s*(tv|news|musix|digital)|makkal\s*tv|vasanth\s*tv|captain\s*(tv|news)|sathiyam|news\s*7\s*tamil|news\s*18\s*tamil|news\s*j|vendhar|mega\s*tv|peppers?\s*tv|dd\s*podhigai|dd\s*tamil|podhigai|malai\s*murasu|moon\s*tv|velicham|win\s*tv|imayam|angel\s*tv\s*tamil|sony\s*yay\s*tamil|star\s*sports\s*1\s*tamil|sony\s*sports\s*ten\s*4|discovery\s*tamil|nat\s*geo\s*tamil|nick\s*tamil|pogo\s*tamil|cn\s*tamil|hungama\s*tamil|disney\s*tamil|kalignar|thalaivar|kollywood|mei\s*alai|mei\s*oli|oli\s*tv|ibc\s*(tamil|bakthi)|thalaa\s*tv|marutam|madha\s*tv|nambikkai|sankara\s*tv|suriya\s*tv|subin\s*tv|vaanavil|thendral|mk\s*six|tunes\s*6|m\s*nadu|me24)\b/i;
 
 const TAMIL_LANG_TOKEN = /(?:^|[\s,;|/()_-])(tamil|tamizh|tam|ta|ta-in)(?:$|[\s,;|/()_-])/i;
+// Guard against false positives like "KTV Bangla", "Sun Marathi", "Sun Telugu", "Vijay Kannada".
+const OTHER_REGIONAL_LANG_PATTERN =
+  /\b(bangla|bengali|telugu|malayalam|kannada|hindi|marathi|gujarati|punjabi|odia|oriya|assamese|bhojpuri|urdu|nepali|sinhala)\b/i;
 
 export function isValidHttpUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -19,10 +23,21 @@ export function isValidHttpUrl(raw: string): boolean {
   }
 }
 
-export function isTamilChannel(name: string, group = '', language = ''): boolean {
+export function isTamilChannel(
+  name: string,
+  group = '',
+  language = '',
+  extraAudioHint = '',
+): boolean {
   if (language && TAMIL_LANG_TOKEN.test(language)) return true;
+  if (extraAudioHint && /\btamil\b|\btamizh\b/i.test(extraAudioHint)) return true;
   if (group && /\btamil\b|\btamizh\b/i.test(group)) return true;
+  if (name && /\btamil\b|\btamizh\b/i.test(name)) return true;
+  // Reject names explicitly branded for another regional language (e.g. "KTV Bangla", "Sun Telugu").
+  if (name && OTHER_REGIONAL_LANG_PATTERN.test(name)) return false;
   if (name && TAMIL_CHANNEL_PATTERN.test(name)) return true;
+  // Include pan-India multi-audio channels that carry Tamil audio (Disney, Hungama, Nick, Pogo, etc.).
+  if (name && inferAudioLanguages(name, language).includes('Tamil')) return true;
   return false;
 }
 
@@ -244,12 +259,28 @@ interface AddonMeta {
   logo?: string;
   genres?: string[];
   language?: string;
+  audioLanguages?: string[];
   description?: string;
-  streams?: Array<{ url?: string; title?: string }>;
+  streams?: Array<{ url?: string; title?: string; name?: string; description?: string }>;
 }
 
 interface AddonCatalogResponse {
   metas?: AddonMeta[];
+}
+
+function extractAddonAudioHint(meta: AddonMeta): string {
+  const parts: string[] = [];
+  if (meta.language) parts.push(meta.language);
+  if (Array.isArray(meta.audioLanguages)) parts.push(meta.audioLanguages.join(' '));
+  if (meta.description) parts.push(meta.description);
+  if (Array.isArray(meta.streams)) {
+    for (const s of meta.streams) {
+      if (s.title) parts.push(s.title);
+      if (s.name) parts.push(s.name);
+      if (s.description) parts.push(s.description);
+    }
+  }
+  return parts.join(' ');
 }
 
 function getAddonBaseUrl(url: string): string {
@@ -300,7 +331,12 @@ async function fetchAddonChannels(source: IptvSource, startNumber = 9501): Promi
       if (!name) continue;
       const genreStr = (meta.genres || []).join(', ');
       const langStr = meta.language || '';
-      const isTamil = isTamilChannel(name, genreStr, langStr);
+      const audioHint = extractAddonAudioHint(meta);
+      const inferred = inferAudioLanguages(name, langStr);
+      const hasTamilAudio =
+        /\btamil\b|\btamizh\b/i.test(audioHint) ||
+        inferred.includes('Tamil');
+      const isTamil = hasTamilAudio || isTamilChannel(name, genreStr, langStr, audioHint);
       if (source.tamilOnly && !isTamil) continue;
 
       const directUrl = meta.streams?.find((s) => s.url && /^https?:\/\//i.test(s.url))?.url;
@@ -310,6 +346,7 @@ async function fetchAddonChannels(source: IptvSource, startNumber = 9501): Promi
 
       const category = (meta.genres && meta.genres[0]) || source.categoryFallback || 'Live TV Addon';
       const language = isTamil ? 'Tamil' : langStr || source.languageFallback || 'Other';
+      const audioLangs = Array.from(new Set([...(meta.audioLanguages || []), ...inferred, language].filter(Boolean)));
 
       out.push({
         id,
@@ -319,7 +356,7 @@ async function fetchAddonChannels(source: IptvSource, startNumber = 9501): Promi
         category,
         languageId: isTamil ? 8 : 99,
         language,
-        audioLanguages: [language],
+        audioLanguages: audioLangs,
         logoUrl: meta.logo || meta.poster || '',
         isHd: /\b(hd|fhd|1080|4k|uhd)\b/i.test(name),
         isCatchupAvailable: false,
@@ -475,6 +512,9 @@ function collectAddonStreamHeaders(
   return out;
 }
 
+const addonStreamCache = new Map<number, { source: StreamSource; expiresAt: number }>();
+const hostCooldownUntil = new Map<string, number>();
+
 export async function resolveExternalStream(channel: Channel): Promise<StreamSource> {
   if (channel.directStreamUrl) {
     return {
@@ -488,8 +528,30 @@ export async function resolveExternalStream(channel: Channel): Promise<StreamSou
   }
 
   if (channel.sourceType === 'addon' && channel.addonBaseUrl && channel.addonMetaId) {
+    const cached = addonStreamCache.get(channel.id);
+    if (cached && Date.now() < cached.expiresAt) {
+      logDiag('info', 'ADDON', `Cache hit for ${channel.name}`);
+      return cached.source;
+    }
+
+    let addonHost = channel.addonBaseUrl;
+    try {
+      addonHost = new URL(channel.addonBaseUrl).hostname;
+    } catch {
+      // Keep raw string.
+    }
+    const cooldownEnd = hostCooldownUntil.get(addonHost) || 0;
+    if (Date.now() < cooldownEnd) {
+      const waitSec = Math.max(1, Math.ceil((cooldownEnd - Date.now()) / 1000));
+      throw new Error(`Addon server rate-limited (HTTP 429). Please wait ${waitSec}s and try again.`);
+    }
+
     const streamEndpoint = `${channel.addonBaseUrl}/stream/tv/${encodeURIComponent(channel.addonMetaId)}.json`;
     const res = await xhrRequest({ url: streamEndpoint, timeoutMs: 12000 });
+    if (res.status === 429) {
+      hostCooldownUntil.set(addonHost, Date.now() + 6000);
+      throw new Error('Addon server rate-limited (HTTP 429). Wait a few seconds before switching channels.');
+    }
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`Addon stream lookup returned HTTP ${res.status}`);
     }
@@ -524,7 +586,7 @@ export async function resolveExternalStream(channel: Channel): Promise<StreamSou
     } catch {
       // Ignore invalid URL parse during logging.
     }
-    return {
+    const resolved: StreamSource = {
       channelId: channel.id,
       kind: inferStreamType(primaryUrl),
       url: primaryUrl,
@@ -533,6 +595,8 @@ export async function resolveExternalStream(channel: Channel): Promise<StreamSou
       sourceType: 'addon',
       alternateStreams: alternates.length > 0 ? alternates : undefined,
     };
+    addonStreamCache.set(channel.id, { source: resolved, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return resolved;
   }
 
   throw new Error('No playable stream URL configured for this channel');

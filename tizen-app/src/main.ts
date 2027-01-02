@@ -40,6 +40,7 @@ import {
   getDiagLogs,
   installGlobalErrorCapture,
   loadCachedIptvChannels,
+  loadCachedIptvChannelsFromIdb,
   loadCredentials,
   loadDeadIptvUrls,
   loadDefaultIptvSeeded,
@@ -127,6 +128,7 @@ const state = {
   logModalErrorsOnly: true,
   epgWindowStartMs: getDefaultEpgWindowStart(),
   guideChannelLimit: 40,
+  liveListLimit: 150,
   selectedEpgProg: null as EpgProgram | null,
 
   baseChannels: [] as Channel[],
@@ -370,7 +372,8 @@ function getNowAndNext(channel: Channel): { now?: EpgProgram; next?: EpgProgram;
 
 function logoMarkup(ch: Channel, sizeClass = ''): string {
   if (ch.logoUrl) {
-    return `<div class="ch-logo ${sizeClass}"><img src="${escapeHtml(ch.logoUrl)}" alt="" loading="lazy" onerror="this.remove();this.parentElement.textContent='${escapeHtml(initialsFor(ch.name))}'" /></div>`;
+    const safeInitials = escapeHtml(initialsFor(ch.name)).replace(/'/g, '&#39;');
+    return `<div class="ch-logo ${sizeClass}"><img src="${escapeHtml(ch.logoUrl)}" alt="" loading="lazy" onerror="var p=this.parentElement;if(p){this.remove();p.textContent='${safeInitials}';}" /></div>`;
   }
   return `<div class="ch-logo ${sizeClass}">${escapeHtml(initialsFor(ch.name))}</div>`;
 }
@@ -440,7 +443,7 @@ function buildDiagnosticReportText(): string {
     })
     .join('; ');
   const meta: Record<string, string | number | boolean> = {
-    AppVersion: 'v0.12.0',
+    AppVersion: 'v0.13.0',
     Environment: info?.isTizen ? 'Samsung Tizen TV' : 'Web Preview',
     Model: info?.model || 'Unknown',
     Firmware: info?.firmware || 'Unknown',
@@ -1496,6 +1499,8 @@ function renderLiveTab(filtered: Channel[]): string {
     state.selectedCategory = 'All';
   }
   const visible = filterByCategory(filtered, state.selectedCategory);
+  const shown = visible.slice(0, state.liveListLimit);
+  const remainingCount = Math.max(0, visible.length - shown.length);
 
   return `
     <header class="stage-header">
@@ -1523,9 +1528,9 @@ function renderLiveTab(filtered: Channel[]): string {
           visible.length === 0
             ? `<div class="empty-state"><h3>No channels here</h3><p>Hold OK on any channel to add it to Favourites, or adjust your language filter in Settings.</p></div>`
             : state.settings.viewMode === 'grid'
-              ? `<div class="channel-row">${visible.map((c) => renderChannelCard(c, 'live-list', 'lg')).join('')}</div>`
+              ? `<div class="channel-row">${shown.map((c) => renderChannelCard(c, 'live-list', 'lg')).join('')}</div>`
               : `<div class="channel-list">
-                  ${visible
+                  ${shown
                     .map((ch) => {
                       const { now } = getNowAndNext(ch);
                       const isFav = state.favorites.includes(ch.id);
@@ -1549,6 +1554,15 @@ function renderLiveTab(filtered: Channel[]): string {
                     })
                     .join('')}
                 </div>`
+        }
+        ${
+          remainingCount > 0
+            ? `<div style="display:flex;justify-content:center;padding:1rem 0 1.4rem">
+                <button id="btn-live-more" class="btn-secondary" data-focusable="true" data-focus-group="live-list">
+                  Show More (${remainingCount} remaining)
+                </button>
+              </div>`
+            : ''
         }
       </div>
     </div>
@@ -1667,35 +1681,43 @@ function renderGuideTab(filtered: Channel[]): string {
   `;
 }
 
-function renderSearchTab(filtered: Channel[]): string {
+function getSearchMatches(): Channel[] {
   const q = state.searchQuery.trim().toLowerCase();
-  const matches = q
-    ? filtered.filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.category.toLowerCase().includes(q) ||
-          getChannelLanguages(c).some((l) => l.toLowerCase().includes(q)) ||
-          String(c.number).includes(q),
-      )
-    : filtered.slice(0, 24);
+  const pool = getVisibleChannels();
+  if (!q) return getFilteredChannels().slice(0, 30);
+  return pool
+    .filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.category.toLowerCase().includes(q) ||
+        getChannelLanguages(c).some((l) => l.toLowerCase().includes(q)) ||
+        String(c.number).includes(q),
+    )
+    .slice(0, 60);
+}
+
+function buildSearchResultsHtml(matches: Channel[]): string {
+  return matches.length === 0
+    ? `<div class="empty-state"><h3>No matching channels</h3><p>Try another name, language, or channel number.</p></div>`
+    : `<div class="channel-row">${matches.map((c) => renderChannelCard(c, 'search-grid', 'sr')).join('')}</div>`;
+}
+
+function renderSearchTab(_filtered: Channel[]): string {
+  const matches = getSearchMatches();
 
   return `
     <header class="stage-header">
       <h1 class="stage-title">Search</h1>
-      <div class="stage-meta"><span>${matches.length} ${matches.length === 1 ? 'result' : 'results'}</span></div>
+      <div class="stage-meta"><span id="search-result-count">${matches.length} ${matches.length === 1 ? 'result' : 'results'}</span></div>
     </header>
     <div class="search-bar-row">
       <input id="input-search" class="tv-input" type="text" readonly data-tv-input="true"
-             placeholder="Search channel name, number, language, or genre…"
+             placeholder="Press OK to type channel name, number, language, or genre…"
              value="${escapeHtml(state.searchQuery)}" data-focusable="true" data-focus-group="search-bar" />
       <button id="btn-clear-search" class="btn-secondary" data-focusable="true" data-focus-group="search-bar">Clear</button>
     </div>
-    <div class="stage-scroll">
-      ${
-        matches.length === 0
-          ? `<div class="empty-state"><h3>No matching channels</h3><p>Try another name, language, or channel number.</p></div>`
-          : `<div class="channel-row">${matches.map((c) => renderChannelCard(c, 'search-grid', 'sr')).join('')}</div>`
-      }
+    <div id="search-results-container" class="stage-scroll">
+      ${buildSearchResultsHtml(matches)}
     </div>
   `;
 }
@@ -1772,7 +1794,7 @@ function renderSettingsTab(): string {
       <h1 class="stage-title">Settings & Diagnostics</h1>
       <div class="stage-meta" style="display:flex;align-items:center;gap:0.75rem">
         <button id="btn-jump-logs-top" class="btn-primary" style="padding:0.42rem 0.9rem;font-size:0.84rem" data-focusable="true">Logs &amp; QR (${errorCount} err)</button>
-        <span>v0.12.0 · Samsung Tizen 10</span>
+        <span>v0.13.0 · Samsung Tizen 10</span>
       </div>
     </header>
     <div class="stage-scroll">
@@ -2359,26 +2381,46 @@ function wireShellEvents(): void {
     });
   });
 
-  // Search
+  document.getElementById('btn-live-more')?.addEventListener('click', () => {
+    state.liveListLimit += 150;
+    renderApp(false);
+  });
+
+  // Search — update results in-place so the focused input NEVER gets destroyed or locked back to readonly!
   const searchInput = document.getElementById('input-search') as HTMLInputElement | null;
+  const bindSearchCardClicks = (container: Element): void => {
+    container.querySelectorAll<HTMLElement>('[data-channel-id]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const chId = Number(card.dataset.channelId);
+        if (chId === okHeldSuppressChannelId && Date.now() < okHeldSuppressUntil) return;
+        const ch = state.channels.find((c) => c.id === chId);
+        if (ch) void openPlayer(ch, getSearchMatches());
+      });
+    });
+  };
   searchInput?.addEventListener('input', () => {
     state.searchQuery = searchInput.value;
-    const pos = searchInput.selectionStart ?? state.searchQuery.length;
-    renderApp(false);
-    const next = document.getElementById('input-search') as HTMLInputElement | null;
-    if (next) {
-      focusElement(next, false);
-      try {
-        next.setSelectionRange(pos, pos);
-      } catch {
-        // Ignore
-      }
+    const matches = getSearchMatches();
+    const countEl = document.getElementById('search-result-count');
+    if (countEl) countEl.textContent = `${matches.length} ${matches.length === 1 ? 'result' : 'results'}`;
+    const box = document.getElementById('search-results-container');
+    if (box) {
+      box.innerHTML = buildSearchResultsHtml(matches);
+      bindSearchCardClicks(box);
     }
   });
   document.getElementById('btn-clear-search')?.addEventListener('click', () => {
     state.searchQuery = '';
-    renderApp(false);
-    focusElement(document.getElementById('input-search'), false);
+    if (searchInput) searchInput.value = '';
+    const matches = getSearchMatches();
+    const countEl = document.getElementById('search-result-count');
+    if (countEl) countEl.textContent = `${matches.length} ${matches.length === 1 ? 'result' : 'results'}`;
+    const box = document.getElementById('search-results-container');
+    if (box) {
+      box.innerHTML = buildSearchResultsHtml(matches);
+      bindSearchCardClicks(box);
+    }
+    if (searchInput) focusElement(searchInput, false);
   });
 
   // Settings
@@ -3027,6 +3069,10 @@ function scheduleZapPreload(currentChannel: Channel, playlist: Channel[]): void 
           const latestToken = loadCredentials()?.accessToken || tokenAtStart;
           if (streamCache.put(target.id, src, latestToken)) {
             logDiag('info', 'PRELOAD', `Pre-resolved #${target.number} ${target.name} for fast zap.`);
+            // Warm DNS/TLS/CDN edge for the next/previous channel manifest quietly without blocking playback.
+            if (typeof fetch === 'function' && src.url) {
+              void fetch(src.url, { method: 'GET', mode: 'no-cors', credentials: 'omit' }).catch(() => {});
+            }
           }
         } catch {
           // Ignore silent prefetch errors so active playback is never affected.
@@ -3587,20 +3633,30 @@ function renderPlayerRightDrawer(focusFirst = true): void {
           .join('')}
       </div>
     </div>
-    ${
-      state.playerAudioTracks.length > 1
-        ? `<div>
-            <div class="field-label">Audio / Language</div>
-            <div class="pill-group">
+    <div>
+      <div class="field-label">Audio / Language</div>
+      ${
+        state.playerAudioTracks.length > 1
+          ? `<div class="pill-group">
               ${state.playerAudioTracks
                 .map(
                   (t) => `<button class="opt-pill ${activeAudioId === t.id ? 'is-selected' : ''}" data-opt-audio="${escapeHtml(t.id)}" data-focusable="true" data-focus-group="drawer-opt">${escapeHtml(t.label)}</button>`,
                 )
                 .join('')}
+            </div>`
+          : `<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.4rem">
+              Current stream: ${escapeHtml(state.playerAudioTracks[0]?.label || ch.language || 'Default')} (single audio track)
             </div>
-          </div>`
-        : ''
-    }
+            <div class="pill-group">
+              ${['', 'Tamil', 'English', 'Hindi', 'Telugu', 'Malayalam', 'Kannada']
+                .map(
+                  (lang) => `<button class="opt-pill ${state.preferredAudioLang === lang ? 'is-selected' : ''}"
+                    data-opt-pref-audio="${escapeHtml(lang)}" data-focusable="true" data-focus-group="drawer-opt">${lang || 'Auto'}</button>`,
+                )
+                .join('')}
+            </div>`
+      }
+    </div>
     <div>
       <div class="field-label">Aspect Ratio</div>
       <div class="pill-group">
@@ -3661,6 +3717,15 @@ function renderPlayerRightDrawer(focusFirst = true): void {
         savePreferredAudioLang(norm);
       }
       showToast(`Audio: ${btn.textContent}`);
+      renderPlayerRightDrawer(false);
+    });
+  });
+  el.querySelectorAll<HTMLElement>('[data-opt-pref-audio]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lang = btn.dataset.optPrefAudio || '';
+      state.preferredAudioLang = lang;
+      savePreferredAudioLang(lang);
+      showToast(lang ? `Preferred audio: ${lang}` : 'Preferred audio: Auto');
       renderPlayerRightDrawer(false);
     });
   });
@@ -4239,6 +4304,10 @@ async function init(): Promise<void> {
   }
 
   state.tizenInfo = await getTizenDiagnostics();
+  const idbIptv = await loadCachedIptvChannelsFromIdb<Channel>();
+  if (idbIptv) {
+    state.iptvChannelsBySource = idbIptv;
+  }
   const creds = loadCredentials();
   state.signedIn = Boolean(creds?.accessToken);
   state.demoMode = !state.signedIn && state.settings.demoMode;

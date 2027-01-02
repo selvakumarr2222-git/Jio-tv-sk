@@ -1,3 +1,5 @@
+import { idbGet, idbSet } from './idb';
+
 export interface JioCredentials {
   accessToken: string;
   refreshToken: string;
@@ -191,8 +193,32 @@ export function loadCachedIptvChannels<T>(): Record<string, T[]> {
   return readJson<Record<string, T[]>>(KEYS.iptvChannels, {});
 }
 
+export async function loadCachedIptvChannelsFromIdb<T>(): Promise<Record<string, T[]> | null> {
+  const fromIdb = await idbGet<Record<string, T[]>>(KEYS.iptvChannels);
+  if (fromIdb && Object.keys(fromIdb).length > 0) {
+    // Drop legacy bloated localStorage copy once IndexedDB has it.
+    if (localStorage.getItem(KEYS.iptvChannels) !== null) {
+      localStorage.removeItem(KEYS.iptvChannels);
+    }
+    return fromIdb;
+  }
+  const legacy = readJson<Record<string, T[]>>(KEYS.iptvChannels, {});
+  if (Object.keys(legacy).length > 0) {
+    const saved = await idbSet(KEYS.iptvChannels, legacy);
+    if (saved) localStorage.removeItem(KEYS.iptvChannels);
+    return legacy;
+  }
+  return null;
+}
+
 export function saveCachedIptvChannels<T>(map: Record<string, T[]>): void {
-  writeJson(KEYS.iptvChannels, map);
+  void idbSet(KEYS.iptvChannels, map).then((saved) => {
+    if (saved) {
+      localStorage.removeItem(KEYS.iptvChannels);
+    } else {
+      writeJson(KEYS.iptvChannels, map);
+    }
+  });
 }
 
 export function loadDefaultIptvSeeded(): boolean {

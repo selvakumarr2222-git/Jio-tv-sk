@@ -241,6 +241,7 @@ export async function ensureFreshTokens(forceAccess = false): Promise<JioCredent
           method: 'POST',
           url: JIO_URLS.refreshSso,
           headers: buildAuthHeaders(updated),
+          timeoutMs: 4000,
         });
         if (res.status >= 200 && res.status < 300) {
           const body = JSON.parse(res.responseText) as { ssoToken?: string };
@@ -250,9 +251,15 @@ export async function ensureFreshTokens(forceAccess = false): Promise<JioCredent
             logDiag('info', 'AUTH', 'SSO token refreshed.');
           }
         } else {
-          logDiag('warn', 'AUTH', `SSO refresh HTTP ${res.status}`);
+          // Avoid stalling every channel zap on deprecated/404 loginotp/refresh endpoint.
+          const backoffMs = res.status === 404 || res.status === 405 ? 6 * 60 * 60 * 1000 : 15 * 60 * 1000;
+          updated = { ...updated, lastSsoRefresh: Date.now() - SSO_TOKEN_TTL_MS + backoffMs };
+          saveCredentials(updated);
+          logDiag('warn', 'AUTH', `SSO refresh HTTP ${res.status} — pausing SSO retries temporarily.`);
         }
       } catch (err) {
+        updated = { ...updated, lastSsoRefresh: Date.now() - SSO_TOKEN_TTL_MS + 10 * 60 * 1000 };
+        saveCredentials(updated);
         logDiag('warn', 'AUTH', `SSO refresh failed: ${(err as Error).message}`);
       }
     }
