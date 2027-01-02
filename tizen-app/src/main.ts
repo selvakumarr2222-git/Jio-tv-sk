@@ -78,6 +78,7 @@ import {
   parseBackupText,
   serializeBackupJson,
 } from './platform/backup';
+import { buildQrSvg, uploadRedactedReport } from './platform/shareQr';
 import {
   exitTizenApp,
   getTizenDiagnostics,
@@ -115,6 +116,13 @@ const state = {
   diagFilter: 'all' as 'all' | 'errors' | 'player' | 'network',
   diagShowReport: false,
   diagReportText: '',
+  qrModalOpen: false,
+  qrModalUrl: '',
+  qrModalBusy: false,
+  qrModalError: '',
+  logModalOpen: false,
+  logModalPage: 0,
+  logModalErrorsOnly: true,
   epgWindowStartMs: getDefaultEpgWindowStart(),
   guideChannelLimit: 40,
   selectedEpgProg: null as EpgProgram | null,
@@ -419,7 +427,7 @@ function buildDiagnosticReportText(): string {
   const info = state.tizenInfo;
   const videoEl = document.getElementById('player-video') as HTMLVideoElement | null;
   const meta: Record<string, string | number | boolean> = {
-    AppVersion: 'v0.9.0',
+    AppVersion: 'v0.10.0',
     Environment: info?.isTizen ? 'Samsung Tizen TV' : 'Web Preview',
     Model: info?.model || 'Unknown',
     TizenVersion: info?.platformVersion || 'Unknown',
@@ -454,6 +462,233 @@ function captureBugSnapshot(note: string): void {
   logDiag('warn', 'BUG_MARK', `${note} | ${ch}${state.playerMessage ? ` | msg=${state.playerMessage}` : ''}`);
   flushDiagLogsNow();
   showToast('Bug snapshot saved to Diagnostics logs', 2200);
+}
+
+const LOG_MODAL_PAGE_SIZE = 14;
+let qrUploadSeq = 0;
+
+function closeQrShareModal(): void {
+  state.qrModalOpen = false;
+  state.qrModalBusy = false;
+  const el = document.getElementById('qr-share-modal');
+  if (el) {
+    el.classList.add('is-hidden');
+    el.innerHTML = '';
+  }
+  if (state.logModalOpen) {
+    renderLogViewerModal();
+  } else {
+    focusElement(document.getElementById('btn-share-logs-qr'));
+  }
+}
+
+function renderQrShareModal(): void {
+  const el = document.getElementById('qr-share-modal');
+  if (!el) return;
+  if (!state.qrModalOpen) {
+    el.classList.add('is-hidden');
+    el.innerHTML = '';
+    return;
+  }
+  el.classList.remove('is-hidden');
+  let bodyHtml = '';
+  if (state.qrModalBusy) {
+    bodyHtml = `
+      <div class="qr-code-box" style="display:flex;align-items:center;justify-content:center;color:#111827;font-weight:700;font-size:1rem">
+        Uploading redacted logs…
+      </div>
+      <div style="font-size:0.9rem;color:#a1a1ad">Sending masked diagnostic report to dpaste.com (auto-deletes in 24h).</div>
+    `;
+  } else if (state.qrModalError) {
+    bodyHtml = `
+      <div style="color:#fca5a5;font-size:0.98rem;line-height:1.45;max-width:28rem">
+        ${escapeHtml(state.qrModalError)}
+      </div>
+      <div class="pill-group" style="justify-content:center">
+        <button id="btn-qr-retry" class="btn-primary" data-focusable="true">Retry Upload</button>
+        <button id="btn-qr-fallback-logs" class="btn-secondary" data-focusable="true">Full-Screen View</button>
+      </div>
+    `;
+  } else if (state.qrModalUrl) {
+    bodyHtml = `
+      <div class="qr-code-box">${buildQrSvg(state.qrModalUrl)}</div>
+      <div class="qr-url-pill">${escapeHtml(state.qrModalUrl)}</div>
+      <div style="font-size:0.88rem;color:#cbd5e1;line-height:1.45">
+        Scan with your phone camera, copy the page, and paste it into chat.<br/>
+        <span style="color:#94a3b8">Auto-deletes in 24h · Tokens &amp; phone numbers masked</span>
+      </div>
+    `;
+  }
+
+  el.innerHTML = `
+    <div class="qr-modal-card" role="dialog" aria-modal="true" aria-label="Share Diagnostic Logs via QR Code">
+      <h3 style="margin:0;font-size:1.35rem">Share Logs to Phone</h3>
+      ${bodyHtml}
+      <div class="pill-group" style="justify-content:center;margin-top:0.25rem">
+        <button id="btn-qr-close" class="opt-pill" data-focusable="true">Close (Back)</button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-qr-close')?.addEventListener('click', () => closeQrShareModal());
+  document.getElementById('btn-qr-retry')?.addEventListener('click', () => void openQrShareModal());
+  document.getElementById('btn-qr-fallback-logs')?.addEventListener('click', () => {
+    closeQrShareModal();
+    openLogViewerModal();
+  });
+
+  const preferred =
+    document.getElementById('btn-qr-close') ||
+    document.getElementById('btn-qr-retry') ||
+    el.querySelector<HTMLElement>('[data-focusable="true"]');
+  if (preferred) focusElement(preferred);
+}
+
+async function openQrShareModal(): Promise<void> {
+  flushDiagLogsNow();
+  const report = buildDiagnosticReportText();
+  state.diagReportText = report;
+  state.qrModalOpen = true;
+  state.qrModalBusy = true;
+  state.qrModalError = '';
+  state.qrModalUrl = '';
+  renderQrShareModal();
+  const seq = ++qrUploadSeq;
+  try {
+    const url = await uploadRedactedReport(report, 'JTV Live Diagnostic Log');
+    if (seq !== qrUploadSeq || !state.qrModalOpen) return;
+    state.qrModalUrl = url;
+    state.qrModalBusy = false;
+    logDiag('info', 'DIAG', `Uploaded redacted log report to ${url}`);
+    renderQrShareModal();
+  } catch (err) {
+    if (seq !== qrUploadSeq || !state.qrModalOpen) return;
+    state.qrModalBusy = false;
+    state.qrModalError =
+      err instanceof Error ? err.message : 'Unable to upload logs right now. Try Full-Screen View.';
+    logDiag('warn', 'DIAG', `QR share upload failed: ${state.qrModalError}`);
+    renderQrShareModal();
+  }
+}
+
+function getLogModalEntries() {
+  const all = getDiagLogs();
+  return state.logModalErrorsOnly ? all.filter((l) => l.level !== 'info') : all;
+}
+
+function closeLogViewerModal(): void {
+  state.logModalOpen = false;
+  const el = document.getElementById('diag-fullscreen-modal');
+  if (el) {
+    el.classList.add('is-hidden');
+    el.innerHTML = '';
+  }
+  focusElement(document.getElementById('btn-fullscreen-logs'));
+}
+
+function renderLogViewerModal(preferredFocusId = 'btn-logmodal-close'): void {
+  const el = document.getElementById('diag-fullscreen-modal');
+  if (!el) return;
+  if (!state.logModalOpen) {
+    el.classList.add('is-hidden');
+    el.innerHTML = '';
+    return;
+  }
+  const allLogs = getDiagLogs();
+  const entries = getLogModalEntries();
+  const totalPages = Math.max(1, Math.ceil(entries.length / LOG_MODAL_PAGE_SIZE));
+  if (state.logModalPage >= totalPages) state.logModalPage = totalPages - 1;
+  if (state.logModalPage < 0) state.logModalPage = 0;
+
+  // Show newest entries on Page 1 so taking a single photo captures the latest bug.
+  const newestFirst = [...entries].reverse();
+  const start = state.logModalPage * LOG_MODAL_PAGE_SIZE;
+  const slice = newestFirst.slice(start, start + LOG_MODAL_PAGE_SIZE);
+
+  el.classList.remove('is-hidden');
+  el.innerHTML = `
+    <div class="log-modal-card" role="dialog" aria-modal="true" aria-label="Full-Screen Diagnostic Log Viewer">
+      <div class="log-modal-header">
+        <div>
+          <h3 style="margin:0;font-size:1.3rem">Diagnostic Log Viewer <span class="row-count">(${entries.length} shown · ${allLogs.length} total)</span></h3>
+          <div style="font-size:0.84rem;color:#94a3b8;margin-top:0.18rem">Newest first · Large view for clear TV photos</div>
+        </div>
+        <div class="pill-group">
+          <button id="btn-logmodal-filter" class="opt-pill ${state.logModalErrorsOnly ? 'is-selected' : ''}" data-focusable="true">
+            ${state.logModalErrorsOnly ? 'Showing: Errors & Warns' : 'Showing: All Logs'}
+          </button>
+          <button id="btn-logmodal-qr" class="btn-primary" data-focusable="true">Share QR</button>
+          <button id="btn-logmodal-close" class="opt-pill" data-focusable="true">Close</button>
+        </div>
+      </div>
+      <div class="log-modal-lines" id="log-modal-lines">
+        ${
+          slice.length === 0
+            ? `<div class="log-info" style="padding:1rem 0">${
+                state.logModalErrorsOnly
+                  ? 'No errors or warnings recorded yet. Press "Showing: Errors & Warns" to view all logs.'
+                  : 'No diagnostic events recorded yet.'
+              }</div>`
+            : slice
+                .map(
+                  (l) =>
+                    `<div class="log-${l.level}">[${new Date(l.ts).toLocaleTimeString('en-IN', {
+                      hour12: false,
+                    })}] [${l.level.toUpperCase()}] [${escapeHtml(l.tag)}] ${escapeHtml(l.message)}</div>`,
+                )
+                .join('')
+        }
+      </div>
+      <div class="log-modal-footer">
+        <div class="pill-group">
+          <button id="btn-logmodal-prev" class="opt-pill" data-focusable="true" ${state.logModalPage <= 0 ? 'disabled' : ''}>← Prev</button>
+          <span style="font-weight:700;color:#f5f5f7;padding:0 0.5rem">Page ${state.logModalPage + 1} / ${totalPages}</span>
+          <button id="btn-logmodal-next" class="opt-pill" data-focusable="true" ${state.logModalPage >= totalPages - 1 ? 'disabled' : ''}>Next →</button>
+        </div>
+        <span>Arrows to navigate · CH↑/CH↓ or Prev/Next to flip pages · Back to close</span>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-logmodal-filter')?.addEventListener('click', () => {
+    state.logModalErrorsOnly = !state.logModalErrorsOnly;
+    state.logModalPage = 0;
+    renderLogViewerModal('btn-logmodal-filter');
+  });
+  document.getElementById('btn-logmodal-prev')?.addEventListener('click', () => {
+    if (state.logModalPage > 0) {
+      state.logModalPage -= 1;
+      renderLogViewerModal('btn-logmodal-prev');
+    }
+  });
+  document.getElementById('btn-logmodal-next')?.addEventListener('click', () => {
+    if (state.logModalPage < totalPages - 1) {
+      state.logModalPage += 1;
+      renderLogViewerModal('btn-logmodal-next');
+    }
+  });
+  document.getElementById('btn-logmodal-qr')?.addEventListener('click', () => {
+    void openQrShareModal();
+  });
+  document.getElementById('btn-logmodal-close')?.addEventListener('click', () => closeLogViewerModal());
+
+  const target =
+    document.getElementById(preferredFocusId) ||
+    el.querySelector<HTMLElement>('[data-focusable="true"]:not([disabled])');
+  if (target && !target.hasAttribute('disabled')) {
+    focusElement(target);
+  } else {
+    focusElement(document.getElementById('btn-logmodal-close'));
+  }
+}
+
+function openLogViewerModal(): void {
+  const all = getDiagLogs();
+  const hasErrorsOrWarns = all.some((l) => l.level !== 'info');
+  state.logModalErrorsOnly = hasErrorsOrWarns;
+  state.logModalPage = 0;
+  state.logModalOpen = true;
+  renderLogViewerModal('btn-logmodal-close');
 }
 
 function scheduleSleepTimer(minutes: number): void {
@@ -854,6 +1089,8 @@ function buildShellIfNeeded(): void {
       <div id="player-drawer-right" class="player-drawer-right is-hidden"></div>
     </div>
     <div id="digit-osd" class="digit-osd is-hidden"></div>
+    <div id="diag-fullscreen-modal" class="tv-modal-backdrop is-hidden"></div>
+    <div id="qr-share-modal" class="tv-modal-backdrop is-hidden"></div>
     <div id="tv-toast" class="toast is-hidden"></div>
   `;
 
@@ -1494,7 +1731,7 @@ function renderSettingsTab(): string {
   return `
     <header class="stage-header">
       <h1 class="stage-title">Settings & Diagnostics</h1>
-      <div class="stage-meta"><span>v0.9.0 · Samsung Tizen 10</span></div>
+      <div class="stage-meta"><span>v0.10.0 · Samsung Tizen 10</span></div>
     </header>
     <div class="stage-scroll">
       <div class="settings-grid">
@@ -1818,8 +2055,10 @@ function renderSettingsTab(): string {
               <button id="btn-toggle-debug-logs" class="opt-pill ${state.settings.debugLogs ? 'is-selected' : ''}" data-focusable="true">
                 ${state.settings.debugLogs ? '✓ Capture Logs: ON' : 'Capture Logs: OFF'}
               </button>
+              <button id="btn-share-logs-qr" class="btn-primary" data-focusable="true">Share QR</button>
+              <button id="btn-fullscreen-logs" class="btn-secondary" data-focusable="true">Full-Screen View</button>
               <button id="btn-mark-bug" class="btn-secondary" data-focusable="true">Mark Bug</button>
-              <button id="btn-copy-logs" class="btn-primary" data-focusable="true">Copy Logs</button>
+              <button id="btn-copy-logs" class="btn-secondary" data-focusable="true">Copy Logs</button>
               <button id="btn-export-logs" class="btn-secondary" data-focusable="true">Export .TXT</button>
               <button id="btn-toggle-log-report" class="opt-pill ${state.diagShowReport ? 'is-selected' : ''}" data-focusable="true">
                 ${state.diagShowReport ? 'Hide Report' : 'Show Report'}
@@ -1828,7 +2067,7 @@ function renderSettingsTab(): string {
               <button id="btn-clear-logs" class="opt-pill" data-focusable="true">Clear Logs</button>
             </div>
           </div>
-          <div class="setting-hint">Tokens & phone numbers are automatically masked before saving/exporting. Tip: press the <strong>Blue</strong> button on your Samsung remote anytime to mark a bug while watching.</div>
+          <div class="setting-hint">Tokens & phone numbers are automatically masked before saving, viewing, or uploading. Use <strong>Share QR</strong> to scan your log on your phone (24h auto-expiry), or <strong>Full-Screen View</strong> for a crisp TV photo. Press <strong>Blue</strong> on your Samsung remote anytime while watching to mark a bug.</div>
           <dl class="diag-kv">
             <dt>Environment</dt><dd>${info?.isTizen ? 'Samsung Tizen TV Runtime' : 'Desktop / Web Preview'}</dd>
             <dt>Model / Platform</dt><dd>${escapeHtml(info?.model || '—')} · Tizen ${escapeHtml(info?.platformVersion || '—')}</dd>
@@ -2524,6 +2763,14 @@ function wireShellEvents(): void {
     logDiag('info', 'DIAG', `Verbose log capture turned ${next ? 'ON' : 'OFF'}`);
     showToast(next ? 'Capturing detailed logs (errors always logged)' : 'Verbose logs off (errors still logged)');
     renderApp(false);
+  });
+
+  document.getElementById('btn-share-logs-qr')?.addEventListener('click', () => {
+    void openQrShareModal();
+  });
+
+  document.getElementById('btn-fullscreen-logs')?.addEventListener('click', () => {
+    openLogViewerModal();
   });
 
   document.getElementById('btn-mark-bug')?.addEventListener('click', () => {
@@ -3487,6 +3734,58 @@ function bindGlobalKeys(): void {
     if (action === 'blue') {
       e.preventDefault();
       captureBugSnapshot('Remote Blue key snapshot');
+      return;
+    }
+
+    // Modal trap: QR Share stacks above Full-Screen Log Viewer.
+    if (state.qrModalOpen) {
+      const scope = document.getElementById('qr-share-modal');
+      if (action === 'back') {
+        e.preventDefault();
+        closeQrShareModal();
+        return;
+      }
+      if (scope && (action === 'left' || action === 'right' || action === 'up' || action === 'down')) {
+        e.preventDefault();
+        moveFocus(action, scope);
+        return;
+      }
+      if (action === 'ok') return;
+      e.preventDefault();
+      return;
+    }
+
+    if (state.logModalOpen) {
+      const scope = document.getElementById('diag-fullscreen-modal');
+      if (action === 'back') {
+        e.preventDefault();
+        closeLogViewerModal();
+        return;
+      }
+      if (action === 'ch_up' || action === 'ch_down') {
+        e.preventDefault();
+        const btn = document.getElementById(
+          action === 'ch_up' ? 'btn-logmodal-prev' : 'btn-logmodal-next',
+        ) as HTMLButtonElement | null;
+        if (btn && !btn.disabled) btn.click();
+        return;
+      }
+      if (scope && (action === 'left' || action === 'right' || action === 'up' || action === 'down')) {
+        e.preventDefault();
+        const before = getActiveFocusable(scope);
+        const moved = moveFocus(action, scope);
+        if (!moved && (action === 'up' || action === 'down')) {
+          const linesEl = document.getElementById('log-modal-lines');
+          if (linesEl) {
+            linesEl.scrollBy({ top: action === 'down' ? 140 : -140, behavior: 'smooth' });
+          }
+        } else if (before && !scope.contains(document.activeElement)) {
+          focusElement(before);
+        }
+        return;
+      }
+      if (action === 'ok') return;
+      e.preventDefault();
       return;
     }
 

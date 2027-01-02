@@ -1862,6 +1862,116 @@ html[data-theme="light"] .backup-textarea {
   color: #111827;
 }
 
+.tv-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: rgba(5, 6, 10, 0.86);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+}
+
+.tv-modal-backdrop.is-hidden {
+  display: none;
+}
+
+.qr-modal-card {
+  width: min(34rem, 92vw);
+  background: #14141b;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius-lg);
+  padding: 1.8rem 2rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  text-align: center;
+  color: #f5f5f7;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.72);
+}
+
+.qr-code-box {
+  width: 15.5rem;
+  height: 15.5rem;
+  padding: 0.7rem;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.qr-code-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.qr-url-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 10px;
+  padding: 0.45rem 0.9rem;
+  word-break: break-all;
+}
+
+.log-modal-card {
+  width: min(76rem, 96vw);
+  height: min(44rem, 92vh);
+  background: #0c0d12;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius-lg);
+  padding: 1.25rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  color: #f5f5f7;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.75);
+}
+
+.log-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.log-modal-lines {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: #07080c;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  padding: 0.9rem 1.1rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.log-modal-lines .log-info { color: #cbd5e1; }
+.log-modal-lines .log-warn { color: #fcd34d; }
+.log-modal-lines .log-error { color: #fca5a5; }
+
+.log-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: #a1a1ad;
+}
+
 /* Compact viewport adaptation (for laptop previews) */
 @media (max-width: 980px) {
   :root {
