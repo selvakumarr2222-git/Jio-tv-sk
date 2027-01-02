@@ -557,6 +557,11 @@ export class DualStreamPlayer {
 
       // Soft network recovery before tearing down playback.
       const isGone = status === 404 || status === 410;
+      if (isExternal && data.type === Hls.ErrorTypes.NETWORK_ERROR && !isGone && (!status || status === 0)) {
+        if (this.tryAvPlayFallback(source, `${detail} CORS/network`)) {
+          return;
+        }
+      }
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !isGone && this.hlsNetworkRecoveries < 2) {
         this.hlsNetworkRecoveries += 1;
         logDiag('warn', 'HLS', `Soft network recovery #${this.hlsNetworkRecoveries} via startLoad()`);

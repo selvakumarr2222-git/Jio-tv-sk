@@ -37,7 +37,7 @@ npm install
 npm run package
 ```
 
-Output: `out/JTV-Tizen-0.11.0-unsigned.wgt` (plus SHA-256 hash).
+Output: `out/JTV-Tizen-0.12.0-unsigned.wgt` (plus SHA-256 hash).
 
 For local browser preview:
 ```bash
@@ -47,7 +47,7 @@ npm run dev
 ## Install on a 2026 Samsung TV (Tizen 10)
 1. On the TV, press **Home → Apps**, scroll down to **App Settings**, then type **`12345`** on the remote.
 2. Turn **Developer Mode ON**, enter the IP address of your phone or PC, then power-cycle the TV (hold Power ~2 seconds).
-3. Sideload `out/JTV-Tizen-0.11.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
+3. Sideload `out/JTV-Tizen-0.12.0-unsigned.wgt` using **Apps2Samsung** (handles free Samsung account certificate + DUID signing automatically), or with Tizen Studio CLI:
    ```bash
    TIZEN_PROFILE=<your-profile> npm run package
    ```

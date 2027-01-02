@@ -1989,14 +1989,28 @@ html[data-theme="light"] .backup-textarea {
   }
 }
 
-/* Samsung AVPlay renders on a hardware plane behind Chromium; make layers transparent while active. */
+/* Samsung AVPlay renders on a hardware plane behind Chromium; hide #shell-root and make layers transparent while active. */
 html.avplay-active,
 body.avplay-active,
+html.avplay-active #app,
 #player-layer.avplay-active {
   background: transparent !important;
+  background-color: transparent !important;
+}
+html.avplay-active #shell-root {
+  display: none !important;
 }
 #player-layer.avplay-active #player-video {
-  opacity: 0;
+  display: none !important;
+}
+#av-player-obj {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: -1;
+  pointer-events: none;
+  background: transparent;
 }
 
 .settings-jump-bar {

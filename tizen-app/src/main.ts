@@ -440,7 +440,7 @@ function buildDiagnosticReportText(): string {
     })
     .join('; ');
   const meta: Record<string, string | number | boolean> = {
-    AppVersion: 'v0.11.0',
+    AppVersion: 'v0.12.0',
     Environment: info?.isTizen ? 'Samsung Tizen TV' : 'Web Preview',
     Model: info?.model || 'Unknown',
     Firmware: info?.firmware || 'Unknown',
@@ -1772,7 +1772,7 @@ function renderSettingsTab(): string {
       <h1 class="stage-title">Settings & Diagnostics</h1>
       <div class="stage-meta" style="display:flex;align-items:center;gap:0.75rem">
         <button id="btn-jump-logs-top" class="btn-primary" style="padding:0.42rem 0.9rem;font-size:0.84rem" data-focusable="true">Logs &amp; QR (${errorCount} err)</button>
-        <span>v0.11.0 · Samsung Tizen 10</span>
+        <span>v0.12.0 · Samsung Tizen 10</span>
       </div>
     </header>
     <div class="stage-scroll">
