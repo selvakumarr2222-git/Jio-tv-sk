@@ -2010,7 +2010,8 @@ private fun applyPlayerAspectRatio(
         return
     }
 
-    // SurfaceView path (DRM L1 & 4K UHD): explicit pixel bounds + Media3 scaling mode
+    // SurfaceView path (DRM L1 & 4K UHD): keep contentFrame bounded to MATCH_PARENT so Amlogic/low-end
+    // hw-composers never get off-screen overscan SurfaceView sizes or double-scaling blur on SD/low-quality streams.
     view.resizeMode = resizeMode
     val desiredScalingMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
         C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
@@ -2027,22 +2028,19 @@ private fun applyPlayerAspectRatio(
         } else if (hasDims && videoInfo.effectiveAspectRatio > 0f) {
             contentFrame.setAspectRatio(videoInfo.effectiveAspectRatio)
         }
-        if (spec.widthPx > 0 && spec.heightPx > 0) {
+        val lp = contentFrame.layoutParams
+        if (lp == null ||
+            lp.width != FrameLayout.LayoutParams.MATCH_PARENT ||
+            lp.height != FrameLayout.LayoutParams.MATCH_PARENT
+        ) {
             contentFrame.layoutParams = FrameLayout.LayoutParams(
-                spec.widthPx,
-                spec.heightPx,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
                 Gravity.CENTER
             )
         }
         contentFrame.requestLayout()
-        contentFrame.invalidate()
     }
-    surfaceView?.requestLayout()
     view.requestLayout()
-    view.post {
-        contentFrame?.requestLayout()
-        surfaceView?.requestLayout()
-        view.requestLayout()
-    }
 }
 

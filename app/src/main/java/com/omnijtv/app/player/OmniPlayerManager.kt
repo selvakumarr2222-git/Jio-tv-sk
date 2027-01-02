@@ -81,6 +81,11 @@ class OmniPlayerManager(private val context: Context) {
     private var currentChannel: Channel? = null
     private var retryJob: Job? = null
     private var transitionJob: Job? = null
+    private var stallWatchdogJob: Job? = null
+    private var stallRecoveryCount = 0
+    private var lastProgressPosMs = -1L
+    private var lastProgressAtMs = 0L
+    private var bufferingStartedAtMs = 0L
     private var useWidevineL3Fallback = false
     private var l1RebuildAttempted = false
     private var useHlsFallback = false
@@ -424,6 +429,11 @@ class OmniPlayerManager(private val context: Context) {
         lastLive404AtMs = 0L
         retryJob?.cancel()
         transitionJob?.cancel()
+        stallWatchdogJob?.cancel()
+        stallRecoveryCount = 0
+        lastProgressPosMs = -1L
+        lastProgressAtMs = 0L
+        bufferingStartedAtMs = 0L
 
         // Ensure ExoPlayer instance exists so PlayerScreen binds immediately on mount
         val player = getOrCreatePlayer(preferences)
@@ -456,6 +466,7 @@ class OmniPlayerManager(private val context: Context) {
             )
         val previousDrm = lastChannelWasDrm
         val isDrmTransition = previousDrm != null && previousDrm != nextIsDrm
+        val isDrmToDrmOnLowRam = isLowRamOrAmlogic && previousDrm == true && nextIsDrm
         lastChannelWasDrm = nextIsDrm
 
         audioEnhancer.updateSettings(
@@ -482,18 +493,23 @@ class OmniPlayerManager(private val context: Context) {
             p.setMediaItem(mediaItem)
             p.prepare()
             p.playWhenReady = true
+            startStallWatchdog()
         }
 
-        // On Amlogic/low-RAM TVs (e.g. Mi TV), switching between non-DRM IPTV and Widevine L1 DRM
-        // on the SAME frame crashes `OMX.amlogic.avc.decoder.awesome.secure`. Stopping cleanly and
-        // giving the HAL 220 ms to release the previous decoder lets Widevine L1 succeed at FULL HD!
-        if (isDrmTransition) {
-            OmniDiagnosticsLogger.log("PLAYER", "DRM transition (nextDrm=$nextIsDrm) -> releasing previous codec")
+        // On Amlogic/low-RAM TVs (e.g. Mi TV), switching between codecs or back-to-back Widevine L1
+        // channels on the SAME frame exhausts the single `OMX.amlogic.avc.decoder.awesome.secure`
+        // slot. Stopping cleanly and giving the HAL 180-220 ms prevents DECODER_INIT_FAILED!
+        if (isDrmTransition || isDrmToDrmOnLowRam) {
+            val releaseDelayMs = if (isDrmTransition) 220L else 180L
+            OmniDiagnosticsLogger.log(
+                "PLAYER",
+                "Codec release (transition=$isDrmTransition, nextDrm=$nextIsDrm, wait=${releaseDelayMs}ms)"
+            )
             player.stop()
             player.clearMediaItems()
             if (isLowRamOrAmlogic) {
                 transitionJob = scope.launch {
-                    delay(220L)
+                    delay(releaseDelayMs)
                     val livePlayer = exoPlayer ?: return@launch
                     if (currentChannel?.id != channel.id) return@launch
                     prepareAndPlay(livePlayer)
@@ -669,6 +685,7 @@ class OmniPlayerManager(private val context: Context) {
     fun stopPlayback(fromLifecycle: Boolean = false) {
         retryJob?.cancel()
         transitionJob?.cancel()
+        stallWatchdogJob?.cancel()
         deferredColdStart = null
         wasStoppedByLifecycle = fromLifecycle && currentChannel != null
         currentChannel = null
@@ -683,10 +700,87 @@ class OmniPlayerManager(private val context: Context) {
     fun release() {
         retryJob?.cancel()
         transitionJob?.cancel()
+        stallWatchdogJob?.cancel()
         preloader.clear()
         internetWatch.stop()
         currentChannel = null
         releasePlayerOnly()
+    }
+
+    /**
+     * Lightweight 3s watchdog that catches silent mid-stream freezes on low-end Amlogic TVs
+     * (e.g. Sun TV HD stuck in STATE_BUFFERING or frozen frame with no onPlayerError fired).
+     * 1st recovery: silent seekToDefaultPosition() + prepare().
+     * 2nd recovery (if still stuck on JioTV MPD): clean rebuild straight to crisp non-DRM HD HLS.
+     */
+    private fun startStallWatchdog() {
+        stallWatchdogJob?.cancel()
+        stallWatchdogJob = scope.launch {
+            while (true) {
+                delay(3_000L)
+                val ch = currentChannel ?: break
+                val p = exoPlayer ?: break
+                if (isOffline || _playbackState.value.errorMessage != null) continue
+                if (!p.playWhenReady) {
+                    bufferingStartedAtMs = 0L
+                    lastProgressAtMs = 0L
+                    continue
+                }
+
+                val now = System.currentTimeMillis()
+                val stalled = when (p.playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        lastProgressAtMs = 0L
+                        if (bufferingStartedAtMs == 0L) bufferingStartedAtMs = now
+                        (now - bufferingStartedAtMs) >= 12_000L
+                    }
+                    Player.STATE_READY -> {
+                        bufferingStartedAtMs = 0L
+                        val pos = p.currentPosition
+                        if (pos != lastProgressPosMs || lastProgressAtMs == 0L) {
+                            lastProgressPosMs = pos
+                            lastProgressAtMs = now
+                            false
+                        } else {
+                            (now - lastProgressAtMs) >= 10_000L
+                        }
+                    }
+                    else -> false
+                }
+
+                if (stalled) {
+                    bufferingStartedAtMs = 0L
+                    lastProgressAtMs = 0L
+                    stallRecoveryCount++
+                    val hasHlsAlt = !useHlsFallback && buildHlsFallbackUrl(ch.streamUrl) != null
+                    if (stallRecoveryCount == 1) {
+                        OmniDiagnosticsLogger.log("WATCHDOG", "Stall #1 on #${ch.channelNumber} ${ch.name} -> live edge re-sync")
+                        p.seekToDefaultPosition()
+                        p.prepare()
+                        p.playWhenReady = true
+                    } else if (hasHlsAlt) {
+                        OmniDiagnosticsLogger.log("WATCHDOG", "Stall #$stallRecoveryCount on #${ch.channelNumber} ${ch.name} -> switching to HD HLS")
+                        useHlsFallback = true
+                        stallRecoveryCount = 0
+                        releasePlayerOnly()
+                        delay(if (isLowRamOrAmlogic) 450L else 150L)
+                        if (currentChannel?.id != ch.id) break
+                        val rebuilt = buildPlayer(currentPreferences).also {
+                            exoPlayer = it
+                            _activePlayerFlow.value = it
+                        }
+                        rebuilt.setMediaItem(buildMediaItem(ch))
+                        rebuilt.prepare()
+                        rebuilt.playWhenReady = true
+                    } else if (stallRecoveryCount <= 3) {
+                        OmniDiagnosticsLogger.log("WATCHDOG", "Stall #$stallRecoveryCount on #${ch.channelNumber} ${ch.name} -> re-preparing")
+                        p.seekToDefaultPosition()
+                        p.prepare()
+                        p.playWhenReady = true
+                    }
+                }
+            }
+        }
     }
 
     private fun releasePlayerOnly() {
@@ -988,8 +1082,11 @@ class OmniPlayerManager(private val context: Context) {
                     delay(backoffMs)
                     val ch = currentChannel ?: return@launch
                     val activePlayer = if (rebuildPlayerBeforeRetry) {
-                        OmniDiagnosticsLogger.log("PLAYER", "Rebuilding ExoPlayer cleanly (l1Retry=$l1RebuildAttempted, hls=$useHlsFallback, l3=$useWidevineL3Fallback)")
+                        val halReleaseMs = if (isLowRamOrAmlogic) 450L else 150L
+                        OmniDiagnosticsLogger.log("PLAYER", "Rebuilding ExoPlayer cleanly (l1Retry=$l1RebuildAttempted, hls=$useHlsFallback, l3=$useWidevineL3Fallback, halWait=${halReleaseMs}ms)")
                         releasePlayerOnly()
+                        delay(halReleaseMs)
+                        if (currentChannel?.id != ch.id) return@launch
                         buildPlayer(currentPreferences).also {
                             exoPlayer = it
                             _activePlayerFlow.value = it
