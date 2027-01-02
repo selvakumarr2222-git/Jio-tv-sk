@@ -1245,7 +1245,8 @@ fun PlayerScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxHeight(0.88f)
-                    .widthIn(min = 310.dp, max = 400.dp),
+                    .padding(end = 16.dp)
+                    .widthIn(min = 340.dp, max = 520.dp),
                 shape = floatingShape,
                 color = OmniColors.Surface.copy(alpha = 0.94f),
                 border = BorderStroke(1.5.dp, OmniColors.PrimaryGold.copy(alpha = 0.85f)),
@@ -1267,7 +1268,7 @@ fun PlayerScreen(
                                 fontSize = scaledSp(20f)
                             )
                             Text(
-                                text = "OK switch • Up for categories • Right/Back close",
+                                text = "Left: categories • OK: switch • Right/Back: close",
                                 color = OmniColors.TextMuted,
                                 fontSize = scaledSp(10.5f),
                                 maxLines = 1,
@@ -1282,98 +1283,145 @@ fun PlayerScreen(
                         }
                     }
 
-                    if (drawerCategories.size > 1) {
-                        Spacer(Modifier.height(8.dp))
-                        androidx.compose.foundation.lazy.LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(end = 6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(drawerCategories, key = { it.name }) { cat ->
-                                val isCatSelected = cat == selectedDrawerCategory
-                                var catFocused by remember { mutableStateOf(false) }
-                                Surface(
-                                    onClick = { selectedDrawerCategory = cat },
-                                    shape = RoundedCornerShape(50),
-                                    color = when {
-                                        isCatSelected -> OmniColors.PrimaryGold
-                                        catFocused -> OmniColors.SurfaceElevated
-                                        else -> OmniColors.Background
-                                    },
-                                    border = BorderStroke(
-                                        if (catFocused) 2.dp else 1.dp,
-                                        when {
-                                            catFocused -> Color.White
-                                            isCatSelected -> OmniColors.PrimaryGold
-                                            else -> OmniColors.BorderSubtle
-                                        }
-                                    ),
-                                    modifier = Modifier.onFocusChanged { catFocused = it.isFocused }
-                                ) {
-                                    Text(
-                                        text = cat.label,
-                                        color = if (isCatSelected) OmniColors.OnPrimaryGold else OmniColors.TextPrimary,
-                                        fontWeight = if (isCatSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        fontSize = scaledSp(12f),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (drawerCategories.size > 1) {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
+                                modifier = Modifier
+                                    .width(128.dp)
+                                    .fillMaxHeight()
+                                    .background(
+                                        OmniColors.Background.copy(alpha = 0.55f),
+                                        RoundedCornerShape(14.dp)
                                     )
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                                            runCatching { drawerFocus.requestFocus() }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                            ) {
+                                items(drawerCategories, key = { it.name }) { cat ->
+                                    val isCatSelected = cat == selectedDrawerCategory
+                                    var catFocused by remember { mutableStateOf(false) }
+                                    val catCount = if (cat == ChannelCategory.ALL) {
+                                        categoryCounts[ChannelCategory.ALL] ?: allChannels.size
+                                    } else {
+                                        categoryCounts[cat] ?: 0
+                                    }
+                                    Surface(
+                                        onClick = { selectedDrawerCategory = cat },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = when {
+                                            isCatSelected -> OmniColors.PrimaryGold
+                                            catFocused -> OmniColors.SurfaceElevated
+                                            else -> Color.Transparent
+                                        },
+                                        border = if (catFocused) {
+                                            BorderStroke(2.dp, Color.White)
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onFocusChanged { catFocused = it.isFocused }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = cat.label,
+                                                color = if (isCatSelected) OmniColors.OnPrimaryGold else OmniColors.TextPrimary,
+                                                fontWeight = if (isCatSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                fontSize = scaledSp(12f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (catCount > 0) {
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = catCount.toString(),
+                                                    color = if (isCatSelected) OmniColors.OnPrimaryGold.copy(alpha = 0.8f) else OmniColors.TextMuted,
+                                                    fontSize = scaledSp(10.5f),
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(10.dp))
-                    LazyColumn(
-                        state = drawerListState,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
-                                onCloseQuickDrawer()
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    ) {
-                        items(drawerChannels, key = { it.channel.id }, contentType = { "quick_drawer_ch" }) { item ->
-                            val ch = item.channel
-                            FocusableCard(
-                                onClick = { onSelectChannel(ch) },
-                                isSelected = ch.id == channel?.id,
-                                cornerRadius = 14.dp,
-                                modifier = if (ch.id == targetDrawerId) Modifier.focusRequester(drawerFocus) else Modifier
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                        LazyColumn(
+                            state = drawerListState,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                                        onCloseQuickDrawer()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                        ) {
+                            items(drawerChannels, key = { it.channel.id }, contentType = { "quick_drawer_ch" }) { item ->
+                                val ch = item.channel
+                                FocusableCard(
+                                    onClick = { onSelectChannel(ch) },
+                                    isSelected = ch.id == channel?.id,
+                                    cornerRadius = 14.dp,
+                                    modifier = if (ch.id == targetDrawerId) Modifier.focusRequester(drawerFocus) else Modifier
                                 ) {
-                                    ChannelNumberPill(
-                                        number = ch.channelNumber,
-                                        highlighted = ch.id == channel?.id
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ch.name,
-                                            color = OmniColors.TextPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = scaledSp(15f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ChannelNumberPill(
+                                            number = ch.channelNumber,
+                                            highlighted = ch.id == channel?.id
                                         )
-                                        item.currentProgram?.let { prog ->
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = prog.title,
-                                                color = OmniColors.SecondaryCyan,
-                                                fontSize = scaledSp(12f),
+                                                text = ch.name,
+                                                color = OmniColors.TextPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = scaledSp(15f),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            item.currentProgram?.let { prog ->
+                                                Text(
+                                                    text = prog.title,
+                                                    color = OmniColors.SecondaryCyan,
+                                                    fontSize = scaledSp(12f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
