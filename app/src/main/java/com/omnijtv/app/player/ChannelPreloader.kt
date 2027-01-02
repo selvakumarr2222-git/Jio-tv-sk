@@ -241,7 +241,7 @@ class ChannelPreloader {
 
     companion object {
         private const val SETTLE_DELAY_MS = 700L
-        private const val LOW_RAM_SETTLE_DELAY_MS = 900L
+        private const val LOW_RAM_SETTLE_DELAY_MS = 2_500L
         private const val REDIRECT_TTL_MS = 25_000L
         private const val MANIFEST_TTL_MS = 6_000L
         private const val MAX_REDIRECTS = 5

@@ -57,22 +57,51 @@ class OmniJtvApplication : Application(), ImageLoaderFactory {
         val am = getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager
         val mem = android.app.ActivityManager.MemoryInfo()
         am?.getMemoryInfo(mem)
-        val isLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..2_200_000_000L)
+        val isUltraLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..1_300_000_000L)
+        val isLowRam = isUltraLowRam || (mem.totalMem in 1L..2_200_000_000L)
         return ImageLoader.Builder(this)
             .allowRgb565(true)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(if (isLowRam) 0.14 else 0.22)
+                    .maxSizePercent(
+                        when {
+                            isUltraLowRam -> 0.07
+                            isLowRam -> 0.12
+                            else -> 0.22
+                        }
+                    )
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("logo_cache"))
-                    .maxSizeBytes((if (isLowRam) 32L else 64L) * 1024L * 1024L)
+                    .maxSizeBytes(
+                        when {
+                            isUltraLowRam -> 20L
+                            isLowRam -> 32L
+                            else -> 64L
+                        } * 1024L * 1024L
+                    )
                     .build()
             }
             .respectCacheHeaders(false)
             .crossfade(false)
             .build()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW ||
+            level >= TRIM_MEMORY_UI_HIDDEN ||
+            level >= TRIM_MEMORY_BACKGROUND
+        ) {
+            runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
     }
 }

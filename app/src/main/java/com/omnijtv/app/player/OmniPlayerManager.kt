@@ -86,8 +86,12 @@ class OmniPlayerManager(private val context: Context) {
     private var useHlsFallback = false
     private var skipForcedMimeFallback = false
     private var forceSoftwareVideoFallback = false
-    private var lastChannelWasDrm = false
+    private var lastChannelWasDrm: Boolean? = null
     private var isOffline = false
+    @Volatile
+    private var isPlayerViewAttached = false
+    private var deferredColdStart: Pair<Channel, UserPreferences>? = null
+    private var wasStoppedByLifecycle = false
     private var behindLiveRecoveries = 0
     private var lastBehindLiveAtMs = 0L
     private var live404Recoveries = 0
@@ -284,6 +288,7 @@ class OmniPlayerManager(private val context: Context) {
             .setLoadControl(loadControl)
             .setBandwidthMeter(bandwidthMeter)
             .setLivePlaybackSpeedControl(livePlaybackSpeedControl)
+            .setDetachSurfaceTimeoutMs(3_000L)
             .build()
             .apply {
                 playWhenReady = true
@@ -295,16 +300,26 @@ class OmniPlayerManager(private val context: Context) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val mem = android.app.ActivityManager.MemoryInfo()
         am?.getMemoryInfo(mem)
-        val isUltraLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..1_600_000_000L)
+        val isExtremeLowRam = am?.isLowRamDevice == true || (mem.totalMem in 1L..1_300_000_000L)
+        val isUltraLowRam = isExtremeLowRam || (mem.totalMem in 1L..1_600_000_000L)
         val isLowRam = isUltraLowRam || (mem.totalMem in 1L..2_200_000_000L)
-        // Tighter memory & back-buffer caps on 1-2 GB TVs eliminate GC pauses during channel switching
+        // Tighter memory & back-buffer caps on 1-2 GB TVs eliminate GC pauses & LMK kills
         val maxBufferBytes = when {
+            isExtremeLowRam -> 10 * 1024 * 1024
             isUltraLowRam -> 16 * 1024 * 1024
-            isLowRam -> 24 * 1024 * 1024
+            isLowRam -> 20 * 1024 * 1024
             else -> 48 * 1024 * 1024
         }
-        val backBufferMs = if (isUltraLowRam) 4_000 else 8_000
-        val effectiveMaxBufferMs = if (isUltraLowRam) profile.maxBufferMs.coerceAtMost(20_000) else profile.maxBufferMs
+        val backBufferMs = when {
+            isExtremeLowRam -> 2_000
+            isUltraLowRam -> 4_000
+            else -> 8_000
+        }
+        val effectiveMaxBufferMs = when {
+            isExtremeLowRam -> profile.maxBufferMs.coerceAtMost(12_000)
+            isUltraLowRam -> profile.maxBufferMs.coerceAtMost(20_000)
+            else -> profile.maxBufferMs
+        }
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 profile.minBufferMs.coerceAtMost(effectiveMaxBufferMs),
@@ -368,9 +383,33 @@ class OmniPlayerManager(private val context: Context) {
         preloader.scheduleNeighbors(activeChannel, neighbors, enabled, isLowRam = isLowRamOrAmlogic)
     }
 
-    fun playChannel(channel: Channel, preferences: UserPreferences) {
+    fun onPlayerViewAttached() {
+        isPlayerViewAttached = true
+        val pending = deferredColdStart ?: return
+        deferredColdStart = null
+        val (ch, prefs) = pending
+        OmniDiagnosticsLogger.log("PLAYER", "Surface attached -> starting deferred cold-start #${ch.channelNumber} ${ch.name}")
+        playChannel(ch, prefs, deferUntilViewAttached = false)
+    }
+
+    fun onPlayerViewDetached() {
+        isPlayerViewAttached = false
+    }
+
+    fun hasStoppedForLifecycle(): Boolean = wasStoppedByLifecycle
+
+    fun clearLifecycleStopFlag() {
+        wasStoppedByLifecycle = false
+    }
+
+    fun playChannel(
+        channel: Channel,
+        preferences: UserPreferences,
+        deferUntilViewAttached: Boolean = false
+    ) {
         currentPreferences = preferences
         currentChannel = channel
+        wasStoppedByLifecycle = false
         useWidevineL3Fallback = false
         l1RebuildAttempted = false
         // If user enabled "Prefer HLS (HD, no DRM)" and this JioTV MPD channel has an HLS stream,
@@ -386,19 +425,8 @@ class OmniPlayerManager(private val context: Context) {
         retryJob?.cancel()
         transitionJob?.cancel()
 
-        val nextIsDrm = !useHlsFallback && (
-            channel.drmLicenseUrl.isNotBlank() ||
-                channel.mimeType == MimeTypes.APPLICATION_MPD ||
-                channel.streamUrl.contains("/live/mpd/", ignoreCase = true)
-            )
-        val isDrmTransition = lastChannelWasDrm != nextIsDrm
-        lastChannelWasDrm = nextIsDrm
-
+        // Ensure ExoPlayer instance exists so PlayerScreen binds immediately on mount
         val player = getOrCreatePlayer(preferences)
-        audioEnhancer.updateSettings(
-            voiceBoost = preferences.voiceEnhancementEnabled,
-            volumeLevelling = preferences.volumeLevellingEnabled
-        )
         _playbackState.update {
             it.copy(
                 isBuffering = true,
@@ -410,6 +438,30 @@ class OmniPlayerManager(private val context: Context) {
                 subtitleTracks = emptyList()
             )
         }
+
+        // On cold start ("play last channel on open"), wait until PlayerView's SurfaceView is
+        // mounted before initializing Widevine L1 DRM — otherwise Android 9 / Amlogic TVs show a
+        // permanent black screen until you back out and re-open the channel!
+        if (deferUntilViewAttached && !isPlayerViewAttached) {
+            deferredColdStart = channel to preferences
+            OmniDiagnosticsLogger.log("PLAYER", "Deferring cold-start #${channel.channelNumber} ${channel.name} until Surface attaches")
+            return
+        }
+        deferredColdStart = null
+
+        val nextIsDrm = !useHlsFallback && (
+            channel.drmLicenseUrl.isNotBlank() ||
+                channel.mimeType == MimeTypes.APPLICATION_MPD ||
+                channel.streamUrl.contains("/live/mpd/", ignoreCase = true)
+            )
+        val previousDrm = lastChannelWasDrm
+        val isDrmTransition = previousDrm != null && previousDrm != nextIsDrm
+        lastChannelWasDrm = nextIsDrm
+
+        audioEnhancer.updateSettings(
+            voiceBoost = preferences.voiceEnhancementEnabled,
+            volumeLevelling = preferences.volumeLevellingEnabled
+        )
 
         // Reset to global quality + audio priority on channel change
         player.trackSelectionParameters = PlayerTrackAndAspectHelper.applyQualityAndAudioPreferences(
@@ -614,12 +666,18 @@ class OmniPlayerManager(private val context: Context) {
         playChannel(channel, currentPreferences)
     }
 
-    fun stopPlayback() {
+    fun stopPlayback(fromLifecycle: Boolean = false) {
         retryJob?.cancel()
         transitionJob?.cancel()
+        deferredColdStart = null
+        wasStoppedByLifecycle = fromLifecycle && currentChannel != null
         currentChannel = null
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
+    }
+
+    fun trimMemory() {
+        preloader.clear()
     }
 
     fun release() {
@@ -784,6 +842,10 @@ class OmniPlayerManager(private val context: Context) {
 
         override fun onPlayerError(error: PlaybackException) {
             val channel = currentChannel
+            if (channel == null && error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT) {
+                OmniDiagnosticsLogger.log("PLAYER", "Ignored detach timeout after stop (${error.message})")
+                return
+            }
             val errorDetail = buildErrorDetail(error)
             OmniDiagnosticsLogger.log(
                 "PLAYER_ERR",

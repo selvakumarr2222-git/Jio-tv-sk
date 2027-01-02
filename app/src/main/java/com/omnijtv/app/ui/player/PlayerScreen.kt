@@ -116,6 +116,7 @@ import com.omnijtv.app.R
 import com.omnijtv.app.core.model.AppLanguage
 import com.omnijtv.app.core.model.AspectRatioMode
 import com.omnijtv.app.core.model.Channel
+import com.omnijtv.app.core.model.ChannelCategory
 import com.omnijtv.app.core.model.ChannelWithEpg
 import com.omnijtv.app.core.model.UserPreferences
 import com.omnijtv.app.core.model.VideoQuality
@@ -194,7 +195,9 @@ fun PlayerScreen(
     onSwapChannelNumbers: (Channel, Channel) -> Unit = { _, _ -> },
     onResetChannelNumber: (String) -> Unit = {},
     onModalOpenChange: (Boolean) -> Unit = {},
-    onInputFocusChange: (Boolean) -> Unit = {}
+    onInputFocusChange: (Boolean) -> Unit = {},
+    onPlayerViewAttached: () -> Unit = {},
+    onPlayerViewDetached: () -> Unit = {}
 ) {
     // Always keep player overlays cinema-dark high-contrast over live video, even in Light theme
     CompositionLocalProvider(LocalOmniPalette provides DarkOmniPalette) {
@@ -210,6 +213,17 @@ fun PlayerScreen(
     // Pause HUD auto-hide & remote channel step while any drawer or number-editor modal is open
     LaunchedEffect(activeDrawer, editNumberDialogOpen) {
         onModalOpenChange(activeDrawer != PlayerDrawerPanel.NONE || editNumberDialogOpen)
+    }
+
+    // Signal ExoPlayer once PlayerView's SurfaceView has mounted so deferred cold-start DRM never
+    // starts rendering to a missing surface (fixes black screen on "Play last channel on open").
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onPlayerViewDetached() }
+    }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        onPlayerViewAttached()
     }
 
     val computedResizeMode = PlayerTrackAndAspectHelper.resolveResizeMode(
@@ -1111,7 +1125,7 @@ fun PlayerScreen(
         }
 
         // Quick Channel Drawer (Floating rounded box — opened by D-pad Left, Red button, or Mode B Up/Down)
-        // Moving Up/Down only highlights; channel changes ONLY on OK press. Back/Right closes without changing.
+        // Includes compact category filter pills! Moving Up/Down only highlights; channel changes ONLY on OK press.
         if (quickChannelDrawerOpen) {
             BackHandler(enabled = !editNumberDialogOpen && activeDrawer == PlayerDrawerPanel.NONE) {
                 onCloseQuickDrawer()
@@ -1128,9 +1142,87 @@ fun PlayerScreen(
         ) {
             val drawerFocus = remember { FocusRequester() }
             val drawerListState = androidx.compose.foundation.lazy.rememberLazyListState()
-            val targetDrawerId = channel?.id ?: allChannels.firstOrNull()?.channel?.id
+            var selectedDrawerCategory by remember { mutableStateOf(ChannelCategory.ALL) }
+
+            val epgLookup = remember(allChannels) {
+                allChannels.associateBy { it.channel.id }
+            }
+            val hiddenIds = remember(preferences.hiddenChannelIds, preferences.deadIptvChannelIds) {
+                preferences.hiddenChannelIds + preferences.deadIptvChannelIds
+            }
+            val categoryCounts = remember(
+                masterChannels,
+                preferences.appLanguage,
+                preferences.freeToAirOnly,
+                preferences.groupLanguagesTogether,
+                preferences.includeMultiAudioInFilter,
+                hiddenIds,
+                preferences.customCategoryChannelIds
+            ) {
+                if (masterChannels.isEmpty()) {
+                    emptyMap()
+                } else {
+                    com.omnijtv.app.ui.viewmodel.ChannelIndexEngine.computeCategoryCounts(
+                        allChannels = masterChannels,
+                        languageFilter = preferences.appLanguage,
+                        freeToAirOnly = preferences.freeToAirOnly,
+                        groupLanguagesTogether = preferences.groupLanguagesTogether,
+                        includeMultiAudio = preferences.includeMultiAudioInFilter,
+                        hiddenChannelIds = hiddenIds,
+                        customCategoryChannelIds = preferences.customCategoryChannelIds
+                    )
+                }
+            }
+            val drawerCategories = remember(categoryCounts) {
+                if (categoryCounts.isEmpty()) {
+                    listOf(ChannelCategory.ALL)
+                } else {
+                    ChannelCategory.entries.filter { cat ->
+                        cat == ChannelCategory.ALL || (categoryCounts[cat] ?: 0) > 0
+                    }
+                }
+            }
+            val drawerChannels = remember(
+                selectedDrawerCategory,
+                allChannels,
+                masterChannels,
+                preferences.appLanguage,
+                preferences.freeToAirOnly,
+                preferences.groupLanguagesTogether,
+                preferences.includeMultiAudioInFilter,
+                hiddenIds,
+                preferences.customChannelOrder,
+                preferences.customCategoryChannelIds,
+                preferences.preferredChannelSources
+            ) {
+                if (selectedDrawerCategory == ChannelCategory.ALL || masterChannels.isEmpty()) {
+                    allChannels
+                } else {
+                    com.omnijtv.app.ui.viewmodel.ChannelIndexEngine.filterChannels(
+                        allChannels = masterChannels,
+                        epgByChannel = emptyMap(),
+                        languageFilter = preferences.appLanguage,
+                        categoryFilter = selectedDrawerCategory,
+                        freeToAirOnly = preferences.freeToAirOnly,
+                        groupLanguagesTogether = preferences.groupLanguagesTogether,
+                        includeMultiAudio = preferences.includeMultiAudioInFilter,
+                        hiddenChannelIds = hiddenIds,
+                        customChannelOrder = preferences.customChannelOrder,
+                        customCategoryChannelIds = preferences.customCategoryChannelIds,
+                        preferredChannelSources = preferences.preferredChannelSources
+                    ).map { item ->
+                        epgLookup[item.channel.id]?.copy(
+                            channel = item.channel,
+                            alternateSources = item.alternateSources
+                        ) ?: item
+                    }
+                }
+            }
+
+            val targetDrawerId = drawerChannels.firstOrNull { it.channel.id == channel?.id }?.channel?.id
+                ?: drawerChannels.firstOrNull()?.channel?.id
             LaunchedEffect(Unit) {
-                val activeIdx = allChannels.indexOfFirst { it.channel.id == targetDrawerId }
+                val activeIdx = drawerChannels.indexOfFirst { it.channel.id == targetDrawerId }
                 if (activeIdx >= 0) {
                     drawerListState.scrollToItem(index = activeIdx, scrollOffset = -120)
                 }
@@ -1138,6 +1230,12 @@ fun PlayerScreen(
                 withFrameNanos { }
                 runCatching { drawerFocus.requestFocus() }
             }
+            LaunchedEffect(selectedDrawerCategory) {
+                if (drawerChannels.isNotEmpty()) {
+                    drawerListState.scrollToItem(0)
+                }
+            }
+
             val floatingShape = RoundedCornerShape(
                 topStart = 18.dp,
                 bottomStart = 18.dp,
@@ -1146,23 +1244,15 @@ fun PlayerScreen(
             )
             Surface(
                 modifier = Modifier
-                    .fillMaxHeight(0.86f)
-                    .widthIn(min = 290.dp, max = 370.dp)
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
-                            onCloseQuickDrawer()
-                            true
-                        } else {
-                            false
-                        }
-                    },
+                    .fillMaxHeight(0.88f)
+                    .widthIn(min = 310.dp, max = 400.dp),
                 shape = floatingShape,
                 color = OmniColors.Surface.copy(alpha = 0.94f),
                 border = BorderStroke(1.5.dp, OmniColors.PrimaryGold.copy(alpha = 0.85f)),
                 shadowElevation = if (com.omnijtv.app.ui.theme.LocalIsLowRamTv.current) 0.dp else 18.dp
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1177,9 +1267,9 @@ fun PlayerScreen(
                                 fontSize = scaledSp(20f)
                             )
                             Text(
-                                text = "OK to switch • Right/Back to close",
+                                text = "OK switch • Up for categories • Right/Back close",
                                 color = OmniColors.TextMuted,
-                                fontSize = scaledSp(11f),
+                                fontSize = scaledSp(10.5f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1191,13 +1281,64 @@ fun PlayerScreen(
                             Icon(Icons.Rounded.Close, contentDescription = "Close", tint = OmniColors.TextPrimary)
                         }
                     }
+
+                    if (drawerCategories.size > 1) {
+                        Spacer(Modifier.height(8.dp))
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(end = 6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(drawerCategories, key = { it.name }) { cat ->
+                                val isCatSelected = cat == selectedDrawerCategory
+                                var catFocused by remember { mutableStateOf(false) }
+                                Surface(
+                                    onClick = { selectedDrawerCategory = cat },
+                                    shape = RoundedCornerShape(50),
+                                    color = when {
+                                        isCatSelected -> OmniColors.PrimaryGold
+                                        catFocused -> OmniColors.SurfaceElevated
+                                        else -> OmniColors.Background
+                                    },
+                                    border = BorderStroke(
+                                        if (catFocused) 2.dp else 1.dp,
+                                        when {
+                                            catFocused -> Color.White
+                                            isCatSelected -> OmniColors.PrimaryGold
+                                            else -> OmniColors.BorderSubtle
+                                        }
+                                    ),
+                                    modifier = Modifier.onFocusChanged { catFocused = it.isFocused }
+                                ) {
+                                    Text(
+                                        text = cat.label,
+                                        color = if (isCatSelected) OmniColors.OnPrimaryGold else OmniColors.TextPrimary,
+                                        fontWeight = if (isCatSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = scaledSp(12f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(10.dp))
                     LazyColumn(
                         state = drawerListState,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp)
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                                onCloseQuickDrawer()
+                                true
+                            } else {
+                                false
+                            }
+                        }
                     ) {
-                        items(allChannels, key = { it.channel.id }, contentType = { "quick_drawer_ch" }) { item ->
+                        items(drawerChannels, key = { it.channel.id }, contentType = { "quick_drawer_ch" }) { item ->
                             val ch = item.channel
                             FocusableCard(
                                 onClick = { onSelectChannel(ch) },

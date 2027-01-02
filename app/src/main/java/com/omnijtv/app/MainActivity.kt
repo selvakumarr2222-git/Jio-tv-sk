@@ -402,7 +402,9 @@ class MainActivity : ComponentActivity() {
                                 onSwapChannelNumbers = viewModel::swapChannelNumbers,
                                 onResetChannelNumber = viewModel::resetChannelNumber,
                                 onModalOpenChange = viewModel::setPlayerModalOpen,
-                                onInputFocusChange = viewModel::setTextInputFocused
+                                onInputFocusChange = viewModel::setTextInputFocused,
+                                onPlayerViewAttached = { viewModel.playerManager.onPlayerViewAttached() },
+                                onPlayerViewDetached = { viewModel.playerManager.onPlayerViewDetached() }
                             )
                         }
 
@@ -650,11 +652,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.resumeActiveChannelIfStopped()
+    }
+
     override fun onStop() {
         super.onStop()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (!isChangingConfigurations && !inPip && viewModel.currentScreen.value == AppScreen.PLAYER) {
-            viewModel.playerManager.stopPlayback()
+            viewModel.playerManager.stopPlayback(fromLifecycle = true)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level >= TRIM_MEMORY_BACKGROUND) {
+            viewModel.playerManager.trimMemory()
         }
     }
 

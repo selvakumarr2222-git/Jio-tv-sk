@@ -314,6 +314,7 @@ class MainViewModel(
     private val pendingEpgPrograms = mutableListOf<EpgProgram>()
     private var pendingEpgFlushJob: Job? = null
     private var lastAutoRecoveryAttemptMs = 0L
+    private var lastSilentEpgSyncMs = 0L
 
     private var dialerTimeoutJob: Job? = null
     private var hudAutoHideJob: Job? = null
@@ -363,7 +364,7 @@ class MainViewModel(
                         _homeFocusRestoreTrigger.update { it + 1 }
                     }
                     if (prefs.autoPlayLastChannel && lastChannel != null) {
-                        tuneToChannel(lastChannel, openPlayer = true)
+                        tuneToChannel(lastChannel, openPlayer = true, deferUntilViewAttached = true)
                     }
                     if (!didAttemptStartupEpgSync && prefs.channelSourceType == ChannelSourceType.JIOTV_GO) {
                         didAttemptStartupEpgSync = true
@@ -396,7 +397,7 @@ class MainViewModel(
                     isJioLoggedIn &&
                     primaryCount <= 30 &&
                     !_isSourceBusy.value &&
-                    (now - lastAutoRecoveryAttemptMs) >= 30_000L
+                    (now - lastAutoRecoveryAttemptMs) >= 90_000L
                 ) {
                     lastAutoRecoveryAttemptMs = now
                     syncJioTvGoPlaylist(
@@ -514,6 +515,10 @@ class MainViewModel(
             return
         }
         if (_isEpgSyncing.value) return
+        val nowMs = System.currentTimeMillis()
+        if (silent && (nowMs - lastSilentEpgSyncMs) in 1L..300_000L) {
+            return
+        }
         val serverUrl = prefs.jiotvGoServerUrl.ifBlank { EmbeddedJioTvGoService.LOCAL_SERVER_URL }
         viewModelScope.launch {
             _isEpgSyncing.value = true
@@ -522,6 +527,7 @@ class MainViewModel(
             when (val res = EpgSyncManager.fetchBulkXmltvEpg(serverUrl, idMap)) {
                 is ApiResult.Success -> {
                     if (res.data.isNotEmpty()) {
+                        lastSilentEpgSyncMs = System.currentTimeMillis()
                         channelRepository.replaceAllEpg(res.data)
                         channelEpgFetchTimestamps.clear()
                         val msg = "Updated live TV guide (${res.data.size} programs)."
@@ -678,11 +684,23 @@ class MainViewModel(
         }
     }
 
+    fun resumeActiveChannelIfStopped() {
+        val ch = _activeChannel.value ?: return
+        if (_currentScreen.value == AppScreen.PLAYER && playerManager.hasStoppedForLifecycle()) {
+            playerManager.clearLifecycleStopFlag()
+            playerManager.playChannel(ch, preferences.value, deferUntilViewAttached = true)
+        }
+    }
+
     /**
      * Tunes directly to [channel] (preserving user's browsing language filter) and displays
      * a subtle cross-language badge if the channel differs from the active browsing filter.
      */
-    fun tuneToChannel(channel: Channel, openPlayer: Boolean = true) {
+    fun tuneToChannel(
+        channel: Channel,
+        openPlayer: Boolean = true,
+        deferUntilViewAttached: Boolean = false
+    ) {
         val prefs = preferences.value
         val outgoing = _activeChannel.value
         val outgoingNumber = if (outgoing != null && outgoing.id != channel.id) {
@@ -709,7 +727,7 @@ class MainViewModel(
         _playerHudVisible.value = false
         hudAutoHideJob?.cancel()
         showInfoBannerTemporarily()
-        playerManager.playChannel(channel, prefs)
+        playerManager.playChannel(channel, prefs, deferUntilViewAttached = deferUntilViewAttached)
         // While resting on this channel, quietly warm Next (+1) and Previous (-1) channels
         // when Settings -> Fast channel switching is enabled.
         val displayed = homeUiState.value.displayedChannels.map { it.channel }
